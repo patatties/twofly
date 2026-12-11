@@ -42,6 +42,7 @@ const wchar_t* const kFeatures[] = {
     L"1 lobby-browser voor Steam, LAN en internet",
     L"hosten vanuit TwoFly",
     L"automatische updates",
+    L"games bijwerken vanuit TwoFly",
     L"debuglogs naar Discord",
     L"0 CD's die je moet branden",
 };
