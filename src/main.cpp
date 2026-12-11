@@ -1919,6 +1919,15 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
         WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), v.data(), (DWORD)v.size(), &w, nullptr);
         return 0;
     }
+    // Test of the feedback request without UI and without sending: only with TWOFLY_FEEDBACK_DRYRUN=1.
+    if (argc >= 2 && std::wstring(argv[1]) == L"--feedback-dryrun" && Env(L"TWOFLY_FEEDBACK_DRYRUN") == L"1") {
+        auto files = feedback::CollectLogs({util::LogDir()});
+        std::wstring zip = util::DataDir() + L"\\cache\\feedback-logs.zip";
+        std::string err;
+        bool ok = feedback::Zip(files, zip) && feedback::Send("**TwoFly v" TWOFLY_VERSION "** · test\nDry-run", zip, &err);
+        DeleteFileW(zip.c_str());
+        return ok ? 0 : 1;
+    }
     g_inst = inst;
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     util::Log(std::string("start, versie ") + TWOFLY_VERSION);

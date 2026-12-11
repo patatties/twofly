@@ -20,8 +20,13 @@
   GitHub-release `vX.Y.Z` met `TwoFly.exe`, kopiëren naar beide mappen, en controleren dat OneDrive het bestand
   echt heeft gesynchroniseerd (het staat dan bij Peter tussen de games). Nooit iets starten of testen vanaf `W:`.
 - Versie zichtbaar: onderaan elk scherm staat `twofly vX.Y.Z`.
-- Auto-update bij starten: nog te bouwen (zie README, "Not yet in the prototype").
-- Status alleen in `Documenten\My Games\TwoFly` (logs, cache, uitgepakte steam_api.dll). Niets in het register,
+- Auto-update bij starten: `src/update.cpp`, incrementeel via `twofly-manifest.txt` in de laatste release (zie Releasen).
+- Mappen bij Peter: `OneDrive\games\TwoFly.exe` bovenaan, de games in `OneDrive\games\Games\` (CoD4 in
+  `Games\CoD4 MW Online\`). TwoFly zoekt in `Games\` (twee niveaus) en naast zichzelf (een niveau).
+- TwoFly sluit of minimaliseert nooit door een actie; alleen de gebruiker sluit het venster. Een draaiende game
+  staat in een balk onder de tabs (gevolgd via een job object). De Steam-worker blijft draaien naast een game.
+- Status alleen in `Documenten\My Games\TwoFly` (logs, cache, uitgepakte steam_api.dll, favorites.txt, host.ini,
+  twofly.ini). Niets in het register,
   niets naast de exe.
 - Steam: alles als Spacewar (AppID 480). De lobby-tags van de games staan in `src/games.cpp`.
 - Testen op de achtergrond: `TWOFLY_TESTMODE=1` (geen focus), `TWOFLY_TAB=games|join|host`,
@@ -29,3 +34,31 @@
   Start bij een test nooit een game zonder dat de gebruiker erom vraagt.
 - De games zelf worden niet aangepast vanuit dit repo: TwoFly start ze met de opdrachtregel die ze al kennen.
 - Bouwen: `powershell -ExecutionPolicy Bypass -File tools\build.ps1` (llvm-mingw, 32-bit, statisch).
+
+## Releasen
+
+Alleen de release-agent doet dit (nooit iets starten of testen vanaf `W:`).
+
+1. `VERSION` ophogen (gewoon `X.Y.Z`, geen `-dev`: dev-builds werken zichzelf nooit bij).
+2. Openingsscherm bijwerken: aantal games en de 'TwoFly bevat'-lijst (`kFeatures` bovenin `src/main.cpp`)
+   passen bij deze release; README ("What each game can do", "Not yet") ook.
+3. Bouwen: `powershell -ExecutionPolicy Bypass -File tools\build.ps1`.
+4. Manifest: `powershell -ExecutionPolicy Bypass -File tools\make-manifest.ps1` schrijft `dist\twofly-manifest.txt`
+   (LF-regeleinden):
+   - `version X.Y.Z`
+   - `launcher X.Y.Z <sha256> <grootte> TwoFly.exe`
+   - `file <sha256> <grootte> <pad onder My Games\TwoFly> <assetnaam>` voor elk bestand in `dist\data\` (nu geen)
+   - optioneel `feedback <discord-webhook>` (`-Feedback <url>`) om de ingebouwde webhook te vervangen.
+5. GitHub-release `vX.Y.Z` op `patatties/twofly` met als assets `TwoFly.exe`, `twofly-manifest.txt` en elk
+   `file`-asset met precies de assetnaam uit het manifest. De release moet "latest" zijn, geen pre-release en geen
+   draft: TwoFly haalt `releases/latest/download/twofly-manifest.txt`.
+6. De exe uit de release kopiëren naar `OneDrive\games\TwoFly.exe` en `W:\games\TwoFly.exe`, en controleren dat
+   OneDrive hem heeft gesynchroniseerd.
+
+Hoe de update werkt: bij elke start (op een thread, splash meteen zichtbaar, 3 s time-outs, offline = gewoon
+doorgaan) vergelijkt TwoFly elk bestand uit het manifest op grootte en SHA-256 en downloadt alleen wat verschilt
+naar `My Games\TwoFly\update-staging` (alles-of-niets). De exe wordt alleen vervangen als zijn hash verschilt en de
+release niet ouder is: `<exe>.new` -> exe, exe -> `<exe>.old` (bij fouten terug), herstart met dezelfde opdrachtregel
+en `TWOFLY_SELFUPDATED=1` op hetzelfde tabblad; de volgende start ruimt `.old` op. Nooit bij `-dev`,
+`TWOFLY_SELFUPDATED=1` of `TWOFLY_NOUPDATE=1`. Lokaal testen: `TWOFLY_UPDATE_URL=<map met manifest en assets>` op
+een kopie van de exe in een tijdelijke map.

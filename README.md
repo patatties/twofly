@@ -6,34 +6,74 @@
 [generals-zero-hour-online](https://github.com/patatties/generals-zero-hour-online),
 [gta2-online](https://github.com/patatties/gta2-online) and [fifa98-online](https://github.com/patatties/fifa98-online).
 
-The opening screen is a tribute to the TwoFly CD-ROM from the nineties. After "Ik accepteer dit" there are three tabs:
+The opening screen is a tribute to the TwoFly CD-ROM from the nineties. After "Ik accepteer dit" there are four tabs:
 
-- **GAMES**: every game in the folder, its version against the newest GitHub release, and SPELEN
-  (start without the game's own pre-launcher) or Instellingen (open the game's own pre-launcher).
-- **JOIN**: the Steam lobbies of all games together, friends first, with a filter per game.
-  JOIN starts the right game straight into that lobby.
-- **HOST**: pick a game and open it where you host.
+- **GAMES**: every game in the folder, its version against the newest GitHub release, SPELEN (start without the
+  game's own pre-launcher), Instellingen (open the game's own pre-launcher) and UPDATEN when an update is ready.
+- **JOIN**: one list of Steam lobbies, LAN games and internet servers of all games, with a game filter and a
+  source filter (ALLES, STEAM, LAN, INTERNET, FAVORIETEN). Favourites (button, right-click menu or
+  Adres... for an ip:port) stay listed with their saved name when they are offline. JOIN starts the right game
+  straight into that lobby or server where the game allows it.
+- **HOST**: per game a form with only the settings that game takes from the command line (name, map, game type,
+  max players, password, who may join, network); HOST starts the game straight into hosting. The last choices
+  are kept per game (not the password).
+- **INSTELLINGEN**: TwoFly's own update (check and install), the log folder, and "debuglogs sturen" to the
+  makers' Discord channel (a dialog shows exactly what leaves the computer first).
+
+TwoFly never closes or minimises itself. While a game runs, a bar under the tabs shows which game, how it was
+started and for how long; the lists stay live. TwoFly follows the whole process tree of a game (a job object), so
+stub exes that hand over to the real game (CoD4 launcher -> iw3mp.exe, Generals launcher) are tracked correctly.
 
 TwoFly does not change the games. It starts their exe with the command line each game already understands.
 
 ## Use
 
-Put `TwoFly.exe` in the folder with the game exe's (also one level of subfolders is scanned) and start it.
-Everything TwoFly writes goes to `Documents\My Games\TwoFly` (logs, cache, the extracted `steam_api.dll`).
+Folder layout (as in `OneDrive\games`):
+
+```
+TwoFly.exe
+Games\CoD2Online.exe, DeathRally.exe, FIFA98.exe, generals.exe, GTA2.exe
+Games\CoD4 MW Online\CoD4 MW 1.7.exe
+```
+
+TwoFly looks in `Games\` (two folder levels deep) and, for the old layout, next to itself (one level deep).
+Everything TwoFly writes goes to `Documents\My Games\TwoFly`: logs (folder can be moved in INSTELLINGEN,
+`twofly.ini`), cache, the extracted `steam_api.dll`, `favorites.txt`, `host.ini`.
+
+TwoFly updates itself at start from the latest GitHub release of this repo (see `src/update.h`). Off with
+`TWOFLY_NOUPDATE=1`; never for versions containing `-dev`.
 
 ## How it works
 
 | Part | File | What |
 |---|---|---|
-| Window | `src/main.cpp` | Win32, self-drawn, DPI aware. Opening screen, tabs, game cards, lobby list, host panel |
-| Games | `src/games.cpp` | Built-in profile per game (exe pattern, repo, Steam lobby tag, play/join/host command lines), folder scan, version from the exe, newest release from the GitHub API (cached 15 min) |
-| Steam | `src/steamworker.cpp` | `TwoFly.exe --steam-worker` runs as a child process as Spacewar (AppID 480, like the games), lists the lobbies of every game tag plus friends' lobbies and their "connect" string, and prints them as lines. TwoFly stops it before a game starts and picks it up again when you come back |
+| Window | `src/main.cpp` | Win32, self-drawn, DPI aware. Opening screen, tabs, game cards, server list, host form, settings |
+| Games | `src/games.cpp` | Built-in profile per game (exe pattern, repo, Steam lobby tag, play/join/host command lines, log folders, version file), folder scan, version from the exe or My Games, newest release from the GitHub API (cached 15 min), host form fields and command lines, address joins |
+| Steam | `src/steamworker.cpp` | `TwoFly.exe --steam-worker` runs as a child process as Spacewar (AppID 480, like the games), lists the lobbies of every game tag plus friends' lobbies and their "connect" string, and prints them as lines. Read-only (no lobby, no rich presence, no networking), so it keeps running next to a game |
+| LAN / internet | `src/servers.cpp` | CoD4 and CoD2 master servers and LAN (Quake 3 `getservers`/`getinfo`), GTA2 Online LAN query, Death Rally and Generals LAN announcements (listen only), favourites file |
+| Self-update | `src/update.cpp` | Incremental: `twofly-manifest.txt` of the latest release lists every file with SHA-256 and size; only what differs is downloaded, the exe is swapped via `.new`/`.old` and TwoFly restarts |
+| Feedback | `src/feedback.cpp` | Message plus zipped logs (last 1 MB per file, Windows `tar.exe`) to a Discord webhook |
 
 Steam lobby tags: `game=cod4online`, `game=cod2online`, `game=death-rally-online`, `game=gta2-online`,
-`game=fifa98`, and `gzh_room=1` for Generals (friends' rich presence `-steamJoin <account>`).
+`game=fifa98-online`, and `gzh_room=1` for Generals (friends' rich presence `-steamJoin <account>`).
 
-Test switches: `TWOFLY_GAMES_DIR=<folder>`, `TWOFLY_TAB=games|join|host`, `TWOFLY_TESTMODE=1` (no focus),
-`TWOFLY_SCREENSHOT=<file.bmp>` with `TWOFLY_SCREENSHOT_SECONDS=<n>` (saves the window and exits).
+What each game can do from TwoFly today:
+
+| Game | LAN list | Internet list | Join LAN/internet | Join Steam | Host from the form |
+|---|---|---|---|---|---|
+| CoD4 | yes (getinfo broadcast) | yes (Activision + CoD4x masters) | `+connect ip:port` | no (opens the game) | name, map, type, max, password |
+| CoD2 | yes | yes (Activision master) | `+connect ip:port` | `+connect_lobby` | all fields, no invite-only |
+| GTA2 | yes (G2D1 query) | no | `-N` + `GTA2_NET_JOIN=lan:ip` | `-N` + `GTA2_NET_JOIN=steam:id` | password (rest in the game) |
+| Death Rally | yes (listens to adverts) | no | no (opens the game) | `+connect_lobby` (untested) | no |
+| Generals | yes (listens to announces, 11 s) | no | no (opens the game) | `-steamJoin` | no |
+| FIFA 98 | no | no | no | no | no |
+
+Test switches: `TWOFLY_GAMES_DIR=<folder>`, `TWOFLY_TAB=games|join|host|instellingen`,
+`TWOFLY_SOURCE=alles|steam|lan|internet|favorieten`, `TWOFLY_HOSTGAME=<game id>`, `TWOFLY_TESTMODE=1` (no focus),
+`TWOFLY_SCREENSHOT=<file.bmp>` with `TWOFLY_SCREENSHOT_SECONDS=<n>` (saves the window and exits),
+`TWOFLY_NOUPDATE=1`, `TWOFLY_UPDATE_URL=<folder or URL>` (release folder for update tests),
+`TWOFLY_FEEDBACK_DRYRUN=1` (writes the request to `My Games\TwoFly\feedback-dryrun.txt` instead of sending;
+`TwoFly.exe --feedback-dryrun` builds one without UI).
 
 ## Build
 
@@ -41,13 +81,17 @@ Test switches: `TWOFLY_GAMES_DIR=<folder>`, `TWOFLY_TAB=games|join|host`, `TWOFL
 
 ```
 powershell -ExecutionPolicy Bypass -File tools\build.ps1 [-Toolchain <llvm-mingw\bin>]
+powershell -ExecutionPolicy Bypass -File tools\make-manifest.ps1
 ```
 
-Result: `dist\TwoFly.exe`. `res\steam_api.dll` is Valve's 32-bit Steamworks redistributable, as in the game repos.
+Result: `dist\TwoFly.exe` and `dist\twofly-manifest.txt`. `res\steam_api.dll` is Valve's 32-bit Steamworks
+redistributable, as in the game repos.
 
-## Not yet in the prototype
+## Not yet
 
-- Self-update of TwoFly itself (the games keep updating themselves when they start).
-- LAN and internet server lists (only Steam lobbies for now).
-- Host settings (name, map, password, who may join) inside TwoFly: you choose them in the game for now.
-- Joining from the command line is confirmed for CoD2 (`+connect_lobby`); the other games still need a test with a real lobby.
+- Joining a CoD4 Steam lobby from TwoFly (the CoD4 launcher has no command line for it), and LAN/IP joins for
+  Death Rally and Generals: TwoFly opens the game and you pick the game in its own list.
+- Hosting from the form for Death Rally, Generals and FIFA 98, and the GTA2 map/type/bots: chosen in the game.
+- "Who may join" for CoD4 (always public) and invite-only for CoD2.
+- Internet server lists for the games without a master server (they use Steam lobbies), and FIFA 98's LAN list.
+- An update-only switch in the games: UPDATEN opens the game's own launcher, which updates itself at start.
