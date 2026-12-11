@@ -29,7 +29,7 @@
   twofly.ini). Niets in het register, niets naast de exe.
 - Steam: alles als Spacewar (AppID 480). De lobby-tags van de games staan in `src/games.cpp`.
 - Testen op de achtergrond: `TWOFLY_TESTMODE=1` (geen focus), `TWOFLY_TAB=games|join|host|instellingen`,
-  `TWOFLY_SOURCE=alles|steam|lan|internet|favorieten`, `TWOFLY_HOSTGAME=<game id>`, `TWOFLY_NOUPDATE=1`,|join|host`,
+  `TWOFLY_SOURCE=alles|steam|lan|internet|favorieten`, `TWOFLY_HOSTGAME=<game id>`, `TWOFLY_NOUPDATE=1`,
   `TWOFLY_SCREENSHOT=<bestand.bmp>` met `TWOFLY_SCREENSHOT_SECONDS=<n>` (slaat het venster op en sluit).
   Start bij een test nooit een game zonder dat de gebruiker erom vraagt.
 - De games zelf worden niet aangepast vanuit dit repo: TwoFly start ze met de opdrachtregel die ze al kennen.
