@@ -17,14 +17,13 @@ namespace games {
 const std::vector<Profile>& Profiles() {
     static const std::vector<Profile> p = {
         {"cod4", L"Call of Duty 4 Online", L"CoD4*.exe", "cod4-online", "game", "cod4online", L"--play",
-         L"--play +connect_lobby {lobby}", L"",
+         L"", L"",
          L"Opent de launcher van CoD4: kies daar SERVERS en dan HOST.",
          L"Call of Duty 4 - Modern Warfare\\logs;Call of Duty 4 - Modern Warfare\\main",
          L"Call of Duty 4 - Modern Warfare\\mod-version.txt"},
         {"cod2", L"Call of Duty 2 Online", L"CoD2*.exe", "cod2-online", "game", "cod2online", L"",
          L"+connect_lobby {lobby}", L"", L"Opent de launcher van CoD2: host daar een server.",
-         L"CoD2-Online\\logs;CoD2-Online;CoD2-Online\\main", nullptr, nullptr,
-         L"--detect-only"},
+         L"CoD2-Online\\logs;CoD2-Online;CoD2-Online\\main", nullptr, nullptr},
         {"deathrally", L"Death Rally", L"DeathRally*.exe", "death-rally-online", "game", "death-rally-online",
          L"-nolauncher", L"+connect_lobby {lobby}", L"-nolauncher",
          L"Start Death Rally: kies Multiplayer en host daar.", L"Death Rally;Death Rally\\update", nullptr,
@@ -34,10 +33,10 @@ const std::vector<Profile>& Profiles() {
          L"Start Generals: kies Multiplayer, Online en maak een game aan.",
          L"Command and Conquer Generals Zero Hour;Command and Conquer Generals Zero Hour\\Logs", nullptr,
          L"Command and Conquer Generals Zero Hour\\update"},
-        {"gta2", L"GTA2 Online", L"GTA2*.exe", "gta2-online", "game", "gta2-online", L"", L"+connect_lobby {lobby}",
+        {"gta2", L"GTA2 Online", L"GTA2*.exe", "gta2-online", "game", "gta2-online", L"", L"-N",
          L"", L"Start GTA2: kies Network game en host een game.", L"GTA2;GTA2\\update", nullptr, L"GTA2\\update"},
-        {"fifa98", L"FIFA 98 Online", L"FIFA98*.exe", "fifa98-online", "game", "fifa98", L"",
-         L"+connect_lobby {lobby}", L"", L"Start FIFA 98: host een netwerkwedstrijd.", L"@"},
+        {"fifa98", L"FIFA 98 Online", L"FIFA98*.exe", "fifa98-online", "game", "fifa98-online", L"",
+         L"", L"", L"Start FIFA 98: host een netwerkwedstrijd.", L"FIFA 98;@"},
     };
     return p;
 }
@@ -278,6 +277,150 @@ HANDLE Launch(const Game& g, const std::wstring& args, const std::vector<std::pa
     util::Log("gestart: " + shown + envText);
     CloseHandle(pi.hThread);
     return pi.hProcess;
+}
+
+}  // namespace games
+
+namespace games {
+
+namespace {
+
+// Quotes for the game's own command line parser: no quotes or ';' inside a value (the Quake 3 parser of
+// CoD cannot escape them).
+std::wstring Clean(std::wstring s) {
+    std::wstring out;
+    for (wchar_t c : s)
+        if (c != L'"' && c != L';' && c != L'\\' && c >= 32) out.push_back(c);
+    size_t a = out.find_first_not_of(L' ');
+    if (a == std::wstring::npos) return {};
+    return out.substr(a, out.find_last_not_of(L' ') - a + 1);
+}
+
+std::wstring Q(const std::wstring& s) { return L"\"" + Clean(s) + L"\""; }
+
+std::wstring Val(const HostValues& v, const char* k) {
+    auto it = v.find(k);
+    return it == v.end() ? std::wstring() : it->second;
+}
+
+}  // namespace
+
+const HostForm& HostFormFor(const std::string& id) {
+    static std::map<std::string, HostForm> forms = [] {
+        std::map<std::string, HostForm> f;
+        HostForm cod4;
+        cod4.name = cod4.map = cod4.type = cod4.max = cod4.pass = true;
+        cod4.maps = {{L"mp_convoy", L"Ambush"},       {L"mp_backlot", L"Backlot"},     {L"mp_bloc", L"Bloc"},
+                     {L"mp_bog", L"Bog"},             {L"mp_broadcast", L"Broadcast"}, {L"mp_carentan", L"Chinatown"},
+                     {L"mp_countdown", L"Countdown"}, {L"mp_crash", L"Crash"},         {L"mp_creek", L"Creek"},
+                     {L"mp_crossfire", L"Crossfire"}, {L"mp_citystreets", L"District"}, {L"mp_farm", L"Downpour"},
+                     {L"mp_killhouse", L"Killhouse"}, {L"mp_overgrown", L"Overgrown"}, {L"mp_pipeline", L"Pipeline"},
+                     {L"mp_shipment", L"Shipment"},   {L"mp_showdown", L"Showdown"},   {L"mp_strike", L"Strike"},
+                     {L"mp_vacant", L"Vacant"},       {L"mp_cargoship", L"Wet Work"},  {L"mp_crash_snow", L"Winter Crash"}};
+        cod4.types = {{L"war", L"Team Deathmatch"}, {L"dm", L"Free-for-all"},      {L"dom", L"Domination"},
+                      {L"sd", L"Search and Destroy"}, {L"sab", L"Sabotage"},       {L"koth", L"Headquarters"}};
+        cod4.maxes = {2, 4, 6, 8, 10, 12, 14, 16, 18, 24, 32};
+        cod4.defaultMax = 12;
+        cod4.note = L"Wie mag joinen: altijd iedereen (de CoD4-launcher kan nog geen vrienden-lobby vanaf de "
+                    L"opdrachtregel). Steam en LAN staan allebei aan.";
+        f["cod4"] = cod4;
+
+        HostForm cod2;
+        cod2.name = cod2.map = cod2.type = cod2.max = cod2.pass = cod2.who = cod2.net = true;
+        cod2.maps = {{L"mp_breakout", L"Villers-Bocage"}, {L"mp_brecourt", L"Brecourt"},
+                     {L"mp_burgundy", L"Burgundy"},       {L"mp_carentan", L"Carentan"},
+                     {L"mp_dawnville", L"St. Mere Eglise"}, {L"mp_decoy", L"El Alamein"},
+                     {L"mp_downtown", L"Moscow"},         {L"mp_farmhouse", L"Beltot"},
+                     {L"mp_harbor", L"Rostov"},           {L"mp_leningrad", L"Leningrad"},
+                     {L"mp_matmata", L"Matmata"},         {L"mp_railyard", L"Stalingrad"},
+                     {L"mp_rhine", L"Wallendar"},         {L"mp_toujane", L"Toujane"},
+                     {L"mp_trainstation", L"Caen"}};
+        cod2.types = {{L"tdm", L"Team Deathmatch"}, {L"dm", L"Deathmatch"}, {L"sd", L"Search and Destroy"},
+                      {L"ctf", L"Capture the Flag"}, {L"hq", L"Headquarters"}};
+        cod2.whos = {{L"all", L"Iedereen"}, {L"friends", L"Alleen vrienden"}};
+        cod2.nets = {{L"steam", L"Steam (en internet)"}, {L"lan", L"Alleen LAN"}};
+        cod2.maxes = {2, 4, 6, 8, 10, 12, 16, 20, 24, 32, 48, 64};
+        cod2.defaultMax = 16;
+        cod2.note = L"Alleen op uitnodiging kan CoD2 nog niet.";
+        f["cod2"] = cod2;
+
+        HostForm gta2;
+        gta2.pass = true;
+        gta2.note = L"GTA2 opent meteen zijn host-lobby. Map, speltype, politie, tijd en bots kies je daar "
+                    L"(of vooraf in GTA2 Manager); je spelersnaam is de servernaam. Netwerk en wie mag joinen: "
+                    L"zoals in GTA2 Manager ingesteld.";
+        f["gta2"] = gta2;
+
+        HostForm dr;
+        dr.note = L"Death Rally kan nog niet vanaf de opdrachtregel hosten: kies in de game Multiplayer en "
+                  L"\"Initialize A New Game\".";
+        f["deathrally"] = dr;
+        HostForm gen;
+        gen.note = L"Generals kan nog niet vanaf de opdrachtregel hosten: kies in de game Multiplayer en maak "
+                   L"daar een game aan.";
+        f["generals"] = gen;
+        HostForm fifa;
+        fifa.note = L"FIFA 98 kan nog niet vanaf de opdrachtregel hosten: kies in de game een netwerkwedstrijd.";
+        f["fifa98"] = fifa;
+        return f;
+    }();
+    static const HostForm none;
+    auto it = forms.find(id);
+    return it == forms.end() ? none : it->second;
+}
+
+void HostCommand(const Profile& p, const HostValues& v, std::wstring* args, Env* env) {
+    std::string id = p.id;
+    args->clear();
+    env->clear();
+    std::wstring name = Clean(Val(v, "name")), pass = Clean(Val(v, "pass"));
+    if (id == "cod4" || id == "cod2") {
+        if (id == "cod4") *args = L"--play +set sv_punkbuster 0";
+        if (id == "cod2")
+            *args = std::wstring(L"--no-prelauncher ") + (Val(v, "net") == L"lan" ? L"--lan" : L"--steam") +
+                    L" +set net_port 28960";
+        if (!name.empty()) *args += L" +set sv_hostname " + Q(name);
+        if (!Val(v, "type").empty()) *args += L" +set g_gametype " + Clean(Val(v, "type"));
+        if (!Val(v, "max").empty()) *args += L" +set sv_maxclients " + Clean(Val(v, "max"));
+        if (!pass.empty()) *args += L" +set g_password " + Q(pass);
+        if (id == "cod2") {
+            bool lan = Val(v, "net") == L"lan";
+            *args += std::wstring(L" +set steam_host ") + (lan ? L"0" : L"1");
+            *args += std::wstring(L" +set steam_friendsonly ") + (Val(v, "who") == L"friends" ? L"1" : L"0");
+        }
+        *args += L" +map " + Clean(Val(v, "map"));
+        return;
+    }
+    if (id == "gta2") {
+        *args = L"-N";
+        env->push_back({L"GTA2_NET_AUTO", L"host"});
+        if (!pass.empty()) env->push_back({L"GTA2_NET_PASS", pass});
+        return;
+    }
+    *args = p.hostArgs ? p.hostArgs : L"";
+}
+
+bool AddressJoin(const Profile& p, const std::string& address, const std::wstring& password, std::wstring* args,
+                 Env* env) {
+    std::string id = p.id;
+    args->clear();
+    env->clear();
+    std::wstring addr = util::W(address), pass = Clean(password);
+    if (id == "cod4" || id == "cod2") {
+        if (id == "cod4") *args = L"--play ";
+        if (!pass.empty()) *args += L"+set password " + Q(pass) + L" ";
+        *args += L"+connect " + Clean(addr);
+        return true;
+    }
+    if (id == "gta2") {
+        std::wstring host = addr.substr(0, addr.find(L':'));
+        *args = L"-N";
+        env->push_back({L"GTA2_NET_AUTO", L"join"});
+        env->push_back({L"GTA2_NET_JOIN", L"lan:" + host});
+        return true;
+    }
+    *args = p.playArgs ? p.playArgs : L"";
+    return false;
 }
 
 }  // namespace games

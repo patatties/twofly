@@ -3,7 +3,9 @@
 // the command lines to play, join and host), and the scan of the games folder.
 #include <windows.h>
 
+#include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace games {
@@ -16,7 +18,8 @@ struct Profile {
     const char* lobbyKey;      // Steam lobby data key that marks this game's lobbies
     const char* lobbyValue;    //   ... and its value
     const wchar_t* playArgs;   // start without the game's own pre-launcher
-    const wchar_t* joinArgs;   // join a Steam lobby: {lobby} = lobby id, {account} = host's account id
+    const wchar_t* joinArgs;   // join a Steam lobby: {lobby} = lobby id, {account} = host's account id;
+                               // "" = the game cannot join from the command line (start it, pick in the game)
     const wchar_t* hostArgs;   // open the game where you host (its own host screen)
     const wchar_t* hostHow;    // one line for the HOST tab
     const wchar_t* logDirs;    // ';'-separated folders under Documents\My Games with the game's *.log (@ = game folder)
@@ -60,5 +63,36 @@ int CompareVersions(const std::string& a, const std::string& b);
 // process it starts) is put in that job object, so TwoFly can see when the whole game has ended.
 HANDLE Launch(const Game& g, const std::wstring& args, const std::vector<std::pair<std::wstring, std::wstring>>& env = {},
               HANDLE job = nullptr);
+
+
+// ---------------------------------------------------------------- host form and direct joins
+
+using Env = std::vector<std::pair<std::wstring, std::wstring>>;
+
+struct Choice {
+    const wchar_t* id;
+    const wchar_t* label;
+};
+
+// The fields of the HOST form a game can really take from TwoFly. A field that is off is chosen in the game.
+struct HostForm {
+    bool name = false, map = false, type = false, max = false, pass = false, who = false, net = false;
+    std::vector<Choice> maps, types, whos, nets;
+    std::vector<int> maxes;
+    int defaultMax = 0;
+    const wchar_t* note = L"";  // what still has to be chosen in the game
+};
+const HostForm& HostFormFor(const std::string& id);
+
+// Form values by key: name, map, type, max, pass, who, net (ids from the Choice lists).
+using HostValues = std::map<std::string, std::wstring>;
+
+// Command line and environment that start the game straight into hosting with these values.
+void HostCommand(const Profile& p, const HostValues& v, std::wstring* args, Env* env);
+
+// Joins a LAN/internet server by address. false: the game has no way to join from the command line
+// (TwoFly then just starts it and the player picks the game in its own LAN list).
+bool AddressJoin(const Profile& p, const std::string& address, const std::wstring& password, std::wstring* args,
+                 Env* env);
 
 }  // namespace games
