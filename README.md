@@ -13,7 +13,11 @@ The opening screen is a tribute to the TwoFly CD-ROM from the nineties. After "I
   TwoFly then updates the game itself (progress on the card, the game is never started), exactly like the game's
   own updater would (`src/gameupdate.cpp`).
 - **JOIN**: one list of Steam lobbies, LAN games and internet servers of all games, with a game filter and a
-  source filter (ALLES, STEAM, LAN, INTERNET, FAVORIETEN). Favourites (button, right-click menu or
+  source filter (ALLES, STEAM, LAN, INTERNET, FAVORIETEN). Columns MODE (game mode: TDM, S&D, "3 races, wapens", ...)
+  and MODDED (the server's mod, e.g. RotU or Promod, "Nee" for none); a filter row with Mode and Modded menus
+  (built from the list), Niet vol, Niet leeg, Zonder wachtwoord and a search box (name or map). Click a column header
+  to sort (again = reverse); friends stay on top unless sorting by VRIEND. Filters and sort are kept in
+  `twofly.ini` [join]. Favourites (button, right-click menu or
   Adres... for an ip:port) stay listed with their saved name when they are offline. JOIN starts the right game
   straight into that lobby or server where the game allows it.
 - **HOST**: per game a form with only the settings that game takes from the command line (name, map, game type,
@@ -77,7 +81,8 @@ Test switches: `TWOFLY_GAMES_DIR=<folder>`, `TWOFLY_TAB=games|join|host|instelli
 `TWOFLY_NOUPDATE=1`, `TWOFLY_UPDATE_URL=<folder or URL>` (release folder for update tests),
 `TWOFLY_FEEDBACK_DRYRUN=1` (writes the request to `My Games\TwoFly\feedback-dryrun.txt` instead of sending;
 `TwoFly.exe --feedback-dryrun` builds one without UI).
-`TWOFLY_TEST_UPDATEGAME=<game id>` (presses UPDATEN on that card once the versions are known),
+`TWOFLY_SORT=<column 0-8>[d]`, `TWOFLY_JOIN_MODE=<mode>`, `TWOFLY_JOIN_MODDED=<Nee|Ja|mod>` and
+`TWOFLY_JOIN_SEARCH=<text>` (JOIN sort and filters for a test, not saved), `TWOFLY_TEST_UPDATEGAME=<game id>` (presses UPDATEN on that card once the versions are known),
 `TWOFLY_TEST_PROFILE_ROOT=<folder>` (replaces `Documents\My Games` for the games' profiles) and
 `TWOFLY_TEST_LOCALAPPDATA=<folder>` (replaces `%LOCALAPPDATA%` for CoD2) keep update tests away from real profiles.
 

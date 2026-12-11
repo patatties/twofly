@@ -31,6 +31,8 @@
 - Testen op de achtergrond: `TWOFLY_TESTMODE=1` (geen focus), `TWOFLY_TAB=games|join|host|instellingen`,
   `TWOFLY_SOURCE=alles|steam|lan|internet|favorieten`, `TWOFLY_HOSTGAME=<game id>`, `TWOFLY_NOUPDATE=1`,
   `TWOFLY_SCREENSHOT=<bestand.bmp>` met `TWOFLY_SCREENSHOT_SECONDS=<n>` (slaat het venster op en sluit).
+  JOIN-sortering en filters voor een test (niet bewaard): `TWOFLY_SORT=<kolom 0-8>[d]`, `TWOFLY_JOIN_MODE=<mode>`,
+  `TWOFLY_JOIN_MODDED=<Nee|Ja|mod>`, `TWOFLY_JOIN_SEARCH=<tekst>`.
   Start bij een test nooit een game zonder dat de gebruiker erom vraagt.
   UPDATEN testen: `TWOFLY_TEST_UPDATEGAME=<game id>` met `TWOFLY_TEST_PROFILE_ROOT=<tijdelijke map>` en
   `TWOFLY_TEST_LOCALAPPDATA=<tijdelijke map>`, altijd op een kopie van de game-exe in een tijdelijke map.

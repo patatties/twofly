@@ -319,6 +319,10 @@ void RunQ3(std::shared_ptr<Job> job, std::vector<std::pair<std::string, std::str
         row->max = std::atoi(Get(info, "sv_maxclients").c_str());
         row->pw = Get(info, "pswrd") == "1";
         row->ver = Get(info, "shortversion");
+        std::string fsGame = Get(info, "game");
+        if (fsGame.empty()) fsGame = Get(info, "fs_game");
+        row->mode = ModeName(row->game, Get(info, "gametype"));
+        row->modded = ModName(fsGame, Get(info, "mod") == "1");
         job->Post(row);
     }
     closesocket(s);
@@ -394,6 +398,7 @@ void RunGta2(std::shared_ptr<Job> job) {
         auto* row = new Server;
         row->game = "gta2";
         row->source = kLan;
+        row->modded = "Nee";
         row->name = name;
         row->max = (int)maxP;
         row->players = (int)curP;
@@ -449,8 +454,8 @@ void RunDeathRally(std::shared_ptr<Job> job) {
         row->name = ToUtf8(std::string(d.data() + 16, strnlen(d.data() + 16, 12)));
         row->players = (unsigned char)d[28];
         row->max = 4;
-        int races = (unsigned char)d[30];
-        row->map = races ? std::to_string(races) + " races" : std::string();
+        row->mode = DeathRallyMode((unsigned char)d[30], (unsigned char)d[31]);
+        row->modded = "Nee";
         row->ver = std::string(d.data() + 36, strnlen(d.data() + 36, 16));
         row->address = row->key = FormatAddress(ip, port);
         job->Post(row);
@@ -526,6 +531,7 @@ void RunGenerals(std::shared_ptr<Job> job) {
         auto* row = new Server;
         row->game = "generals";
         row->source = kLan;
+        row->modded = "Nee";
         row->name = util::N(gameName) + (inProgress ? " (bezig)" : "");
         row->map = map;
         row->players = humans;
@@ -539,6 +545,57 @@ void RunGenerals(std::shared_ptr<Job> job) {
 }
 
 }  // namespace
+
+std::string ModeName(const std::string& game, const std::string& raw0) {
+    std::string raw = raw0;
+    while (!raw.empty() && (raw.back() == ' ' || raw.back() == '\r')) raw.pop_back();
+    if (raw.empty()) return {};
+    if (game != "cod4" && game != "cod2") return raw.size() > 18 ? raw.substr(0, 18) : raw;
+    std::string l;
+    for (char c : raw) l += (char)tolower((unsigned char)c);
+    static const std::pair<const char*, const char*> kNames[] = {
+        {"war", "TDM"},          {"tdm", "TDM"},           {"dm", "FFA"},        {"sd", "S&D"},
+        {"dom", "Domination"},   {"sab", "Sabotage"},      {"koth", "HQ"},       {"hq", "HQ"},
+        {"ctf", "CTF"},          {"ctfb", "CTF"},          {"sr", "S&R"},        {"gg", "GunGame"},
+        {"gungame", "GunGame"},  {"oitc", "OITC"},         {"surv", "Survival"}, {"deathrun", "Deathrun"},
+        {"dr", "Deathrun"},      {"cj", "CoDJumper"},      {"codjumper", "CoDJumper"}, {"ftag", "Freeze Tag"},
+        {"zom", "Zombies"},      {"zombies", "Zombies"},   {"zombots", "Zombies"}, {"hns", "Hide&Seek"},
+        {"lts", "LTS"},          {"snr", "S&R"},           {"bel", "Behind Lines"}, {"vip", "VIP"},
+        {"tdef", "Team Defender"}, {"twar", "Team War"},   {"ass", "Assassination"}, {"re", "Retrieval"},
+        {"ch", "Capture&Hold"},  {"cnq", "Conquest"},      {"bzmod", "Bomb Zone"},  {"battleroyale", "Battle Royale"},
+    };
+    for (const auto& n : kNames)
+        if (l == n.first) return n.second;
+    std::string out = raw;
+    out[0] = (char)toupper((unsigned char)out[0]);
+    return out.size() > 14 ? out.substr(0, 14) : out;
+}
+
+std::string DeathRallyMode(int races, int weapons) {
+    if (races <= 0) return {};
+    return std::to_string(races) + (races == 1 ? " race, " : " races, ") + (weapons ? "wapens" : "geen wapens");
+}
+
+std::string ModName(const std::string& fsGame, bool modFlag) {
+    std::string g = fsGame;
+    while (!g.empty() && (g.back() == '/' || g.back() == '\\' || g.back() == ' ')) g.pop_back();
+    size_t slash = g.find_last_of("/\\");
+    std::string leaf = slash == std::string::npos ? g : g.substr(slash + 1);
+    std::string l;
+    for (char c : leaf) l += (char)tolower((unsigned char)c);
+    if (l.empty() || l == "main") return modFlag && l.empty() ? "Ja" : "Nee";
+    static const std::pair<const char*, const char*> kMods[] = {
+        {"rotu", "RotU"},           {"promod", "Promod"},       {"pml", "Promod"},     {"openwarfare", "OpenWarfare"},
+        {"open_warfare", "OpenWarfare"}, {"modwarfare", "ModWarfare"}, {"deathrun", "Deathrun"}, {"gungame", "GunGame"},
+        {"mp_bots", "Bots"},        {"pezbot", "Bots"},         {"zombie", "Zombies"},  {"codjumper", "CoDJumper"},
+        {"jump", "CoDJumper"},      {"mw2", "MW2 mod"},         {"ww2", "WW2 mod"},     {"extreme", "eXtreme"},
+        {"awe", "AWE"},             {"paintball", "Paintball"}, {"sniper", "Sniper"},   {"undead", "RotU"},
+        {"bot", "Bots"},
+    };
+    for (const auto& m : kMods)
+        if (l.find(m.first) != std::string::npos) return m.second;
+    return leaf.size() > 14 ? leaf.substr(0, 14) : leaf;
+}
 
 std::string ToUtf8(const std::string& s) {
     if (s.empty()) return {};

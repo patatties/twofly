@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "games.h"
+#include "servers.h"
 
 namespace {
 
@@ -214,15 +215,30 @@ void PrintLobby(const games::Profile& p, u64 lobby, const std::string& friendNam
     std::string fname = friendName;
     if (fname.empty() && a.HasFriend(g_friends, owner, kFriendFlagImmediate)) fname = ownerName;
     std::string players = D(lobby, "cl");
+    if (players.empty()) players = D(lobby, "pl");  // CoD2 Online
     if (players.empty()) players = D(lobby, "players");
     if (players.empty()) players = std::to_string(a.GetNumLobbyMembers(g_mm, lobby));
     std::string ver = D(lobby, "ver");
     if (ver.empty()) ver = D(lobby, "gzh_ver");
     std::string pw = D(lobby, "pw");
     if (pw.empty()) pw = D(lobby, "pass");
+    // Game mode and mod, readable (JOIN columns MODE and MODDED). Our own games run no other mods: "Nee"
+    // unless the lobby says otherwise.
+    std::string id = p.id, mode;
+    if (id == "deathrally") {
+        std::string races = D(lobby, "races");
+        if (!races.empty()) mode = servers::DeathRallyMode(std::atoi(races.c_str()), std::atoi(D(lobby, "weapons").c_str()));
+    } else {
+        mode = D(lobby, "gt");
+        if (mode.empty()) mode = D(lobby, "mode");
+        mode = servers::ModeName(id, mode);
+    }
+    std::string fsGame = D(lobby, "fs_game");
+    if (fsGame.empty()) fsGame = D(lobby, "mod");
+    std::string modded = fsGame.empty() ? "Nee" : servers::ModName(fsGame, false);
     Out(std::string("L\t") + p.id + "\t" + std::to_string(lobby) + "\t" + std::to_string(owner) + "\t" + name + "\t" +
         D(lobby, "map") + "\t" + players + "\t" + D(lobby, "max") + "\t" + ver + "\t" + fname + "\t" + connect + "\t" +
-        (pw == "1" ? "1" : "0"));
+        (pw == "1" ? "1" : "0") + "\t" + mode + "\t" + modded);
 }
 
 void StdinReader() {

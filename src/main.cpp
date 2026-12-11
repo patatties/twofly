@@ -3,6 +3,7 @@
 // The games themselves are not changed: TwoFly starts their exe with the right command line.
 // TwoFly never closes or minimises itself: only the user closes it.
 #include <windows.h>
+#include <commctrl.h>
 #include <dwmapi.h>
 #include <shellapi.h>
 #include <shobjidl.h>
@@ -51,7 +52,7 @@ enum Screen { kSplash, kGames, kJoin, kHost, kSettings };
 enum Action {
     kNone, kAccept, kTabGames, kTabJoin, kTabHost, kTabSettings, kPlay, kSettingsGame, kUpdateGame, kFilter, kSource,
     kRow, kJoinBtn, kRefresh, kFavBtn, kAddrBtn, kHostPick, kHostGo, kCheckUpdate, kDoUpdate, kLogPick, kLogDefault,
-    kLogOpen, kSend
+    kLogOpen, kSend, kSortCol, kModeMenu, kModMenu, kToggle
 };
 
 constexpr UINT WM_STEAMLINE = WM_APP + 1;    // LPARAM std::string*
@@ -67,7 +68,8 @@ constexpr UINT WM_GAMEUPDPROG = WM_APP + 10; // LPARAM GameUpd* (percent)
 
 enum ControlId {
     IDC_H_NAME = 200, IDC_H_MAP, IDC_H_TYPE, IDC_H_MAX, IDC_H_PASS, IDC_H_WHO, IDC_H_NET,
-    IDC_S_GAME = 300, IDC_S_MSG, IDC_S_LOGS
+    IDC_S_GAME = 300, IDC_S_MSG, IDC_S_LOGS,
+    IDC_J_SEARCH = 400
 };
 enum MenuId { IDM_JOIN = 1, IDM_FAV, IDM_COPY };
 
@@ -82,6 +84,7 @@ const COLORREF kBg = RGB(14, 31, 29), kPanel = RGB(22, 48, 44), kAccent = RGB(72
 // One line in the JOIN list: a Steam lobby, a LAN/internet server or an offline favourite.
 struct Row {
     std::string game, key, address, name, map, ver, friendName, connect, lobby, owner;
+    std::string mode, modded;  // readable game mode and mod (JOIN columns MODE and MODDED), "" = unknown
     int players = -1, max = 0, ping = -1;
     bool pw = false, online = true, fav = false;
     int source = 0;  // servers::Source, 0 for an offline favourite
@@ -126,6 +129,16 @@ int g_scroll = 0;      // first visible row (JOIN) or pixel offset (GAMES)
 int g_hostPick = -1;   // index into g_games
 std::vector<Hit> g_hits;
 std::vector<Row> g_view;  // JOIN rows in drawing order
+
+// JOIN sorting and filters, remembered in twofly.ini [join].
+enum Col { kColGame, kColName, kColMap, kColMode, kColMod, kColPlayers, kColPing, kColSrc, kColInfo, kCols };
+int g_sortCol = -1;            // -1: friends, then most players, then lowest ping
+bool g_sortDesc = false;
+std::string g_fMode, g_fMod;   // "" = all; g_fMod also "Nee", "Ja" (any mod) or one mod name
+bool g_fNotFull = false, g_fNotEmpty = false, g_fNoPw = false;
+std::wstring g_search;         // part of a name or map
+HWND g_jSearch;
+std::vector<std::string> g_modeChoices, g_modChoices;  // what the menus offer (values in the current list)
 
 HANDLE g_steamProc, g_steamIn;
 
@@ -276,6 +289,12 @@ void OnSteamLine(const std::string& line) {
         l.friendName = f[9];
         l.connect = f[10];
         l.pw = f[11] == "1";
+        if (f.size() >= 14) {
+            l.mode = f[12];
+            l.modded = f[13];
+        } else {
+            l.modded = "Nee";
+        }
         g_lobbies.push_back(l);
     } else if (f[0] == "E") {
         int friends = 0;
@@ -308,6 +327,8 @@ void OnServerRow(const servers::Server& s) {
     r.name = s.name;
     r.map = s.map;
     r.ver = s.ver;
+    r.mode = s.mode;
+    r.modded = s.modded;
     r.players = s.players;
     r.max = s.max;
     r.ping = s.ping;
@@ -822,11 +843,12 @@ void PaintGames(HDC dc, const RECT& cr) {
     }
 }
 
-void Chip(HDC dc, int& x, int y, const std::wstring& label, bool on, Action a, int arg) {
-    int w = TextWidth(dc, label, g_fButton) + S(26);
+void Chip(HDC dc, int& x, int y, const std::wstring& label, bool on, Action a, int arg, HFONT f = nullptr) {
+    if (!f) f = g_fButton;
+    int w = TextWidth(dc, label, f) + S(26);
     RECT r = Rc(x, y, x + w, y + S(30));
     Round(dc, r, on ? kAccent : kPanel, on ? kAccent : kLine, 16);
-    Text(dc, label, r, g_fButton, on ? kDarkText : kText, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    Text(dc, label, r, f, on ? kDarkText : kText, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     AddHit(r, a, arg);
     x += w + S(6);
 }
@@ -840,7 +862,83 @@ const wchar_t* SourceName(int source) {
     }
 }
 
-// All rows for the current game and source filter, in drawing order.
+std::wstring LowerW(std::wstring s) {
+    CharLowerBuffW(&s[0], (DWORD)s.size());
+    return s;
+}
+
+void SaveJoinPrefs() {
+    const auto& ps = games::Profiles();
+    auto set = [](const wchar_t* k, const std::wstring& v) { util::IniSet(L"twofly.ini", L"join", k, v); };
+    set(L"game", g_filter >= 0 && g_filter < (int)ps.size() ? W(ps[g_filter].id) : L"");
+    set(L"source", std::to_wstring(g_source));
+    set(L"sort", std::to_wstring(g_sortCol));
+    set(L"desc", g_sortDesc ? L"1" : L"0");
+    set(L"mode", W(g_fMode));
+    set(L"modded", W(g_fMod));
+    set(L"notfull", g_fNotFull ? L"1" : L"0");
+    set(L"notempty", g_fNotEmpty ? L"1" : L"0");
+    set(L"nopw", g_fNoPw ? L"1" : L"0");
+    set(L"search", g_search);
+}
+
+void LoadJoinPrefs() {
+    auto get = [](const wchar_t* k) { return util::IniGet(L"twofly.ini", L"join", k, L""); };
+    const auto& ps = games::Profiles();
+    std::string game = util::N(get(L"game"));
+    for (size_t i = 0; i < ps.size(); ++i)
+        if (game == ps[i].id) g_filter = (int)i;
+    std::wstring v = get(L"source");
+    if (!v.empty()) g_source = std::max(0, std::min(4, _wtoi(v.c_str())));
+    v = get(L"sort");
+    if (!v.empty()) g_sortCol = std::max(-1, std::min((int)kCols - 1, _wtoi(v.c_str())));
+    g_sortDesc = get(L"desc") == L"1";
+    g_fMode = util::N(get(L"mode"));
+    g_fMod = util::N(get(L"modded"));
+    g_fNotFull = get(L"notfull") == L"1";
+    g_fNotEmpty = get(L"notempty") == L"1";
+    g_fNoPw = get(L"nopw") == L"1";
+    g_search = get(L"search");
+}
+
+int SourceOrder(int s) { return s == servers::kSteam ? 0 : s == servers::kLan ? 1 : s == servers::kInternet ? 2 : 3; }
+
+// <0, 0, >0 for one column; empty and unknown values sort last in both directions (handled by the caller).
+int CompareCol(const Row& a, const Row& b, int col) {
+    auto str = [](const std::string& x, const std::string& y) { return _stricmp(x.c_str(), y.c_str()); };
+    switch (col) {
+        case kColGame: return str(ShortName(games::ById(a.game)), ShortName(games::ById(b.game)));
+        case kColName: return str(a.name.empty() ? a.key : a.name, b.name.empty() ? b.key : b.name);
+        case kColMap: return str(a.map, b.map);
+        case kColMode: return str(a.mode, b.mode);
+        case kColMod: return str(a.modded, b.modded);
+        case kColPlayers: return a.players != b.players ? (a.players < b.players ? -1 : 1) : (a.max < b.max ? -1 : a.max > b.max);
+        case kColPing: return a.ping < b.ping ? -1 : a.ping > b.ping;
+        case kColSrc: return SourceOrder(a.source) - SourceOrder(b.source);
+        case kColInfo: return str(a.friendName.empty() ? a.ver : a.friendName, b.friendName.empty() ? b.ver : b.friendName);
+    }
+    return 0;
+}
+
+bool MissingCol(const Row& r, int col) {
+    switch (col) {
+        case kColMap: return r.map.empty();
+        case kColMode: return r.mode.empty();
+        case kColMod: return r.modded.empty();
+        case kColPlayers: return r.players < 0;
+        case kColPing: return r.ping < 0;
+        case kColInfo: return r.friendName.empty() && r.ver.empty();
+    }
+    return false;
+}
+
+bool ModMatches(const Row& r) {
+    if (g_fMod.empty()) return true;
+    if (g_fMod == "Ja") return !r.modded.empty() && r.modded != "Nee";
+    return r.modded == g_fMod;
+}
+
+// All rows for the current filters, in drawing order.
 void BuildView() {
     const auto& ps = games::Profiles();
     std::vector<Row> all = g_lobbies;
@@ -861,27 +959,54 @@ void BuildView() {
             all.push_back(r);
         }
     g_view.clear();
+    std::set<std::string> modes, mods;
+    std::wstring needle = LowerW(g_search);
     for (const auto& r : all) {
         if (g_filter >= 0 && r.game != ps[g_filter].id) continue;
         if (g_source == 1 && r.source != servers::kSteam) continue;
         if (g_source == 2 && r.source != servers::kLan) continue;
         if (g_source == 3 && r.source != servers::kInternet) continue;
         if (g_source == 4 && !r.fav) continue;
+        if (!r.mode.empty()) modes.insert(r.mode);  // the menus offer what the game and source filters leave
+        if (!r.modded.empty() && r.modded != "Nee" && r.modded != "Ja") mods.insert(r.modded);
+        if (!g_fMode.empty() && r.mode != g_fMode) continue;
+        if (!ModMatches(r)) continue;
+        if (g_fNotFull && r.max > 0 && r.players >= r.max) continue;
+        if (g_fNotEmpty && r.players <= 0) continue;
+        if (g_fNoPw && r.pw) continue;
+        if (!needle.empty() && LowerW(W(r.name)).find(needle) == std::wstring::npos &&
+            LowerW(W(r.map)).find(needle) == std::wstring::npos)
+            continue;
         g_view.push_back(r);
     }
-    auto order = [](int s) { return s == servers::kSteam ? 0 : s == servers::kLan ? 1 : s == servers::kInternet ? 2 : 3; };
-    std::stable_sort(g_view.begin(), g_view.end(), [&](const Row& a, const Row& b) {
+    g_modeChoices.assign(modes.begin(), modes.end());
+    g_modChoices.assign(mods.begin(), mods.end());
+    std::stable_sort(g_view.begin(), g_view.end(), [](const Row& a, const Row& b) {
         bool fa = !a.friendName.empty(), fb = !b.friendName.empty();
-        if (fa != fb) return fa;
-        if (a.fav != b.fav) return a.fav;
-        if (order(a.source) != order(b.source)) return order(a.source) < order(b.source);
-        if ((a.players > 0) != (b.players > 0)) return a.players > 0;
-        if (a.ping != b.ping) return (unsigned)a.ping < (unsigned)b.ping;
-        return a.players > b.players;
+        if (g_sortCol != kColInfo && fa != fb) return fa;  // friends stay on top
+        if (g_sortCol < 0) {
+            if (a.players != b.players) return a.players > b.players;
+            if (a.ping != b.ping) return (unsigned)a.ping < (unsigned)b.ping;  // unknown (-1) last
+            if (a.fav != b.fav) return a.fav;
+            return SourceOrder(a.source) < SourceOrder(b.source);
+        }
+        bool ma = MissingCol(a, g_sortCol), mb = MissingCol(b, g_sortCol);
+        if (ma != mb) return mb;
+        int c = CompareCol(a, b, g_sortCol);
+        if (c) return g_sortDesc ? c > 0 : c < 0;
+        if (a.players != b.players) return a.players > b.players;
+        return (unsigned)a.ping < (unsigned)b.ping;
     });
 }
 
 int g_perPage = 10;
+
+// The third filter row starts here; the search box (a native EDIT) sits at its right end.
+int JoinFilterTop() { return Top() + S(80); }
+RECT JoinSearchRect(const RECT& cr) {
+    int pad = S(20), y = JoinFilterTop();
+    return Rc(cr.right - pad - S(220), y + S(2), cr.right - pad, y + S(28));
+}
 
 void PaintJoin(HDC dc, const RECT& cr) {
     int pad = S(20), y = Top();
@@ -899,28 +1024,61 @@ void PaintJoin(HDC dc, const RECT& cr) {
     for (int i = 0; i < 5; ++i) Chip(dc, x, y, sources[i], g_source == i, kSource, i);
     y += S(42);
 
-    BuildView();
+    BuildView();  // before the filter row: its menus offer the values in the list
+    y = JoinFilterTop();
+    x = pad;
+    Text(dc, L"Filter", Rc(x, y, x + S(50), y + S(30)), g_fSmall, kMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    x += S(50);
+    Chip(dc, x, y, L"Mode: " + (g_fMode.empty() ? std::wstring(L"Alle") : W(g_fMode)) + L" \x25BE", !g_fMode.empty(),
+         kModeMenu, 0, g_fBody);
+    Chip(dc, x, y, L"Modded: " + (g_fMod.empty() ? std::wstring(L"Alle") : W(g_fMod)) + L" \x25BE", !g_fMod.empty(),
+         kModMenu, 0, g_fBody);
+    Chip(dc, x, y, L"Niet vol", g_fNotFull, kToggle, 0, g_fBody);
+    Chip(dc, x, y, L"Niet leeg", g_fNotEmpty, kToggle, 1, g_fBody);
+    Chip(dc, x, y, L"Zonder wachtwoord", g_fNoPw, kToggle, 2, g_fBody);
+    RECT sr = JoinSearchRect(cr);
+    Text(dc, L"Zoek", Rc(sr.left - S(44), y, sr.left - S(6), y + S(30)), g_fSmall, kMuted,
+         DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+    y += S(42);
+
     int listBottom = cr.bottom - S(70);
     RECT box = Rc(pad, y, cr.right - pad, listBottom);
     Round(dc, box, kPanel, kPanel, 10);
     int L = box.left + S(12), Rr = box.right - S(12);
-    int cGame = L, cName = L + S(96), cInfo = Rr - S(130), cSrc = cInfo - S(76), cPing = cSrc - S(56),
-        cPlayers = cPing - S(70), cMap = cPlayers - S(150);
+    int cx[kCols + 1];
+    cx[kCols] = Rr;
+    cx[kColInfo] = Rr - S(112);
+    cx[kColSrc] = cx[kColInfo] - S(66);
+    cx[kColPing] = cx[kColSrc] - S(50);
+    cx[kColPlayers] = cx[kColPing] - S(68);
+    cx[kColMod] = cx[kColPlayers] - S(100);
+    cx[kColMode] = cx[kColMod] - S(96);
+    cx[kColMap] = cx[kColMode] - S(132);
+    cx[kColGame] = L;
+    cx[kColName] = L + S(84);
+    const wchar_t* heads[kCols] = {L"GAME", L"NAAM", L"MAP", L"MODE", L"MODDED", L"SPELERS", L"PING", L"BRON",
+                                   L"VRIEND / VERSIE"};
     int hy = y + S(8);
-    for (auto c : {std::make_pair(cGame, L"GAME"), std::make_pair(cName, L"NAAM"), std::make_pair(cMap, L"MAP"),
-                   std::make_pair(cPlayers, L"SPELERS"), std::make_pair(cPing, L"PING"), std::make_pair(cSrc, L"BRON"),
-                   std::make_pair(cInfo, L"VRIEND / VERSIE")})
-        Text(dc, c.second, Rc(c.first, hy, c.first + S(140), hy + S(18)), g_fSmall, kAccent);
+    for (int c = 0; c < kCols; ++c) {
+        std::wstring label = heads[c];
+        if (c == g_sortCol) label += g_sortDesc ? L" \x25BC" : L" \x25B2";
+        Text(dc, label, Rc(cx[c], hy, cx[c + 1] - S(4), hy + S(18)), g_fSmall, c == g_sortCol ? kText : kAccent,
+             DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
+        AddHit(Rc(cx[c] - S(4), y + S(2), cx[c + 1] - S(4), hy + S(22)), kSortCol, c);
+    }
     Fill(dc, Rc(box.left, hy + S(24), box.right, hy + S(25)), kLine);
     int ry = hy + S(28);
     g_perPage = std::max(1, (int)(listBottom - ry) / S(30));
     g_scroll = std::max(0, std::min(g_scroll, std::max(0, (int)g_view.size() - g_perPage)));
     if (g_view.empty()) {
         std::wstring msg;
+        bool filtered = !g_fMode.empty() || !g_fMod.empty() || g_fNotFull || g_fNotEmpty || g_fNoPw || !g_search.empty();
         if (g_source == 4)
             msg = L"Nog geen favorieten. Selecteer een game en druk op Favoriet, of voeg er een toe met Adres...";
         else if (g_scanning || g_steamStatus.find("zoeken") != std::string::npos)
             msg = L"Zoeken...";
+        else if (filtered)
+            msg = L"Niets dat bij de filters past. Zet een filter uit om meer te zien.";
         else
             msg = L"Niets gevonden. Iemand moet eerst hosten, of druk op Verversen.";
         Text(dc, msg, Rc(L, ry + S(10), Rr, ry + S(40)), g_fBody, kMuted);
@@ -931,20 +1089,23 @@ void PaintJoin(HDC dc, const RECT& cr) {
         bool sel = RowId(l) == g_selId;
         Fill(dc, row, sel ? kSel : ((k % 2) ? kRowAlt : kPanel));
         COLORREF c = !l.online ? kMuted : l.friendName.empty() ? kText : kGreen;
-        auto cell = [&](int x0, int x1, const std::wstring& s, COLORREF col) {
-            Text(dc, s, Rc(x0, ry, x1 - S(8), ry + S(30)), g_fBody, col, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        auto cell = [&](int col, const std::wstring& s, COLORREF colr) {
+            Text(dc, s, Rc(cx[col], ry, cx[col + 1] - S(8), ry + S(30)), g_fBody, colr,
+                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
         };
-        cell(cGame, cName, W(ShortName(games::ById(l.game))), kMuted);
-        std::wstring name = (l.fav ? L"\x2605 " : L"") + W(l.name.empty() ? l.key : l.name) +
-                            (l.pw ? L"  (wachtwoord)" : L"");
-        cell(cName, cMap, name, c);
-        cell(cMap, cPlayers, W(l.map), c);
+        cell(kColGame, W(ShortName(games::ById(l.game))), kMuted);
+        std::wstring name = (l.fav ? L"\x2605 " : L"") + (l.pw ? std::wstring(L"[ww] ") : L"") +
+                            W(l.name.empty() ? l.key : l.name);
+        cell(kColName, name, c);
+        cell(kColMap, W(l.map), c);
+        cell(kColMode, W(l.mode), c);
+        cell(kColMod, W(l.modded), l.modded == "Nee" ? kMuted : c);
         std::wstring pl;
         if (l.players >= 0) pl = std::to_wstring(l.players) + (l.max > 0 ? L"/" + std::to_wstring(l.max) : L"");
-        cell(cPlayers, cPing, pl, c);
-        cell(cPing, cSrc, l.ping >= 0 ? std::to_wstring(l.ping) : L"", c);
-        cell(cSrc, cInfo, SourceName(l.source), l.source == servers::kSteam ? kAccent : kMuted);
-        cell(cInfo, Rr, W(l.friendName.empty() ? l.ver : l.friendName), l.friendName.empty() ? kMuted : kGreen);
+        cell(kColPlayers, pl, c);
+        cell(kColPing, l.ping >= 0 ? std::to_wstring(l.ping) : L"", c);
+        cell(kColSrc, SourceName(l.source), l.source == servers::kSteam ? kAccent : kMuted);
+        cell(kColInfo, W(l.friendName.empty() ? l.ver : l.friendName), l.friendName.empty() ? kMuted : kGreen);
         AddHit(row, kRow, k);
         ry += S(30);
     }
@@ -961,9 +1122,30 @@ void PaintJoin(HDC dc, const RECT& cr) {
     Button(dc, Rc(bx, by, bx + S(110), by + S(40)), L"Adres...", false, kAddrBtn, 0, g_fBody);
     bx += S(124);
     Text(dc,
-         g_status.empty() ? L"Groen = vrienden, \x2605 = favoriet. Dubbelklik of JOIN start de game; rechtsklik voor meer."
+         g_status.empty() ? L"Groen = vrienden, \x2605 = favoriet, [ww] = wachtwoord. Klik een kolomkop om te sorteren."
                           : W(g_status),
          Rc(bx, by, cr.right - pad, by + S(40)), g_fSmall, kMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+}
+
+// The Mode / Modded menus: "Alle" plus the values in the current list. Returns the choice, or false.
+bool PickFromMenu(const RECT& at, const std::vector<std::string>& extra, const std::vector<std::string>& items,
+                  const std::string& current, std::string* out) {
+    HMENU m = CreatePopupMenu();
+    std::vector<std::string> all = {""};
+    all.insert(all.end(), extra.begin(), extra.end());
+    all.insert(all.end(), items.begin(), items.end());
+    for (size_t i = 0; i < all.size(); ++i) {
+        std::wstring label = all[i].empty() ? L"Alle" : all[i] == "Ja" ? L"Ja (elke mod)" : W(all[i]);
+        AppendMenuW(m, MF_STRING | (all[i] == current ? MF_CHECKED : 0), 1000 + i, label.c_str());
+        if (i == extra.size() && !items.empty()) AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+    }
+    POINT p{at.left, at.bottom};
+    ClientToScreen(g_wnd, &p);
+    int cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN, p.x, p.y, 0, g_wnd, nullptr);
+    DestroyMenu(m);
+    if (cmd < 1000 || cmd >= 1000 + (int)all.size()) return false;
+    *out = all[cmd - 1000];
+    return true;
 }
 
 // ---------------------------------------------------------------- HOST form (native controls on the panel)
@@ -1071,6 +1253,9 @@ void LayoutControls() {
     SetWindowPos(g_sMsg, nullptr, pad, msgTop, cr.right - 2 * pad, std::max(S(60), msgBottom - msgTop),
                  SWP_NOZORDER | SWP_NOACTIVATE);
     for (HWND h : {g_sGame, g_sLogs, g_sMsg}) ShowWindow(h, set ? SW_SHOWNA : SW_HIDE);
+    RECT js = JoinSearchRect(cr);
+    SetWindowPos(g_jSearch, nullptr, js.left, js.top, js.right - js.left, js.bottom - js.top, SWP_NOZORDER | SWP_NOACTIVATE);
+    ShowWindow(g_jSearch, g_screen == kJoin ? SW_SHOWNA : SW_HIDE);
 }
 
 void PaintHost(HDC dc, const RECT& cr) {
@@ -1600,10 +1785,37 @@ void DoAction(const Hit& h, bool dbl) {
         case kFilter:
             g_filter = h.arg;
             g_scroll = 0;
+            SaveJoinPrefs();
             break;
         case kSource:
             g_source = h.arg;
             g_scroll = 0;
+            SaveJoinPrefs();
+            break;
+        case kSortCol:
+            if (g_sortCol == h.arg) g_sortDesc = !g_sortDesc;
+            else g_sortCol = h.arg, g_sortDesc = h.arg == kColPlayers;  // most players first
+            g_scroll = 0;
+            SaveJoinPrefs();
+            break;
+        case kModeMenu:
+        case kModMenu: {
+            std::string pick;
+            bool mode = h.action == kModeMenu;
+            if (PickFromMenu(h.r, mode ? std::vector<std::string>() : std::vector<std::string>{"Nee", "Ja"},
+                             mode ? g_modeChoices : g_modChoices, mode ? g_fMode : g_fMod, &pick)) {
+                (mode ? g_fMode : g_fMod) = pick;
+                g_scroll = 0;
+                SaveJoinPrefs();
+            }
+            break;
+        }
+        case kToggle:
+            if (h.arg == 0) g_fNotFull = !g_fNotFull;
+            if (h.arg == 1) g_fNotEmpty = !g_fNotEmpty;
+            if (h.arg == 2) g_fNoPw = !g_fNoPw;
+            g_scroll = 0;
+            SaveJoinPrefs();
             break;
         case kRow:
             if (h.arg >= 0 && h.arg < (int)g_view.size()) g_selId = RowId(g_view[h.arg]);
@@ -1707,6 +1919,9 @@ void CreateControls() {
     SetWindowTextW(g_sLogs, L"Logs meesturen");
     SetWindowTheme(g_sLogs, L"", L"");  // classic look, so WM_CTLCOLORSTATIC colours its text
     SendMessageW(g_sLogs, BM_SETCHECK, BST_CHECKED, 0);
+    g_jSearch = make(L"EDIT", WS_BORDER | ES_AUTOHSCROLL, IDC_J_SEARCH);
+    SendMessageW(g_jSearch, EM_LIMITTEXT, 40, 0);
+    SendMessageW(g_jSearch, EM_SETCUEBANNER, TRUE, (LPARAM)L"naam of map");
 }
 
 void FillSettingsGames() {
@@ -1741,6 +1956,19 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         case WM_ERASEBKGND: return 1;
+        case WM_COMMAND:
+            if (LOWORD(wp) == IDC_J_SEARCH && HIWORD(wp) == EN_CHANGE) {
+                wchar_t buf[64];
+                GetWindowTextW(g_jSearch, buf, 64);
+                if (g_search != buf) {
+                    g_search = buf;
+                    g_scroll = 0;
+                    SaveJoinPrefs();
+                    InvalidateRect(h, nullptr, FALSE);
+                }
+                return 0;
+            }
+            break;
         case WM_SIZE:
             if (g_hName) LayoutControls();
             InvalidateRect(h, nullptr, FALSE);
@@ -2029,6 +2257,14 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     StartUpdate(false);  // on a thread: the splash shows at once
 
     std::wstring tab = Env(L"TWOFLY_TAB");
+    LoadJoinPrefs();
+    // Background tests: TWOFLY_SORT=<column 0-8>[d] and TWOFLY_JOIN_MODE / _MODDED / _SEARCH (not saved).
+    std::wstring sortEnv = Env(L"TWOFLY_SORT");
+    if (!sortEnv.empty()) g_sortCol = std::max(-1, std::min((int)kCols - 1, _wtoi(sortEnv.c_str()))), g_sortDesc = sortEnv.back() == L'd';
+    if (!Env(L"TWOFLY_JOIN_MODE").empty()) g_fMode = util::N(Env(L"TWOFLY_JOIN_MODE"));
+    if (!Env(L"TWOFLY_JOIN_MODDED").empty()) g_fMod = util::N(Env(L"TWOFLY_JOIN_MODDED"));
+    if (!Env(L"TWOFLY_JOIN_SEARCH").empty()) g_search = Env(L"TWOFLY_JOIN_SEARCH");
+    SetWindowTextW(g_jSearch, g_search.c_str());
     std::wstring src = Env(L"TWOFLY_SOURCE");
     const wchar_t* srcNames[] = {L"alles", L"steam", L"lan", L"internet", L"favorieten"};
     for (int i = 0; i < 5; ++i)

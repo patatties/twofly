@@ -23,6 +23,8 @@ struct Server {
     std::string key;      // "ip:port" (also the favourite key)
     std::string address;  // ip:port to connect to (Q3: game port; GTA2: host ip)
     std::string name, map, ver;  // UTF-8
+    std::string mode;            // readable game mode ("TDM", "S&D", "3 races, wapens"), "" = unknown
+    std::string modded;          // "Nee", a short mod name ("RotU", "Promod") or "Ja"; "" = unknown
     int players = -1, max = 0, ping = -1;
     bool pw = false;
     int source = kLan;
@@ -47,6 +49,15 @@ struct Favorite {
 };
 std::vector<Favorite> LoadFavorites();
 void SaveFavorites(const std::vector<Favorite>& list);
+
+// Readable game mode from the game's own value: CoD gametype ("war" -> "TDM", "sd" -> "S&D"), FIFA's match
+// type as is. Unknown gametypes keep their own name.
+std::string ModeName(const std::string& game, const std::string& raw);
+// Death Rally: "3 races, wapens" / "5 races, geen wapens".
+std::string DeathRallyMode(int races, int weapons);
+// Short mod name from a CoD "game" (fs_game) value: "" or "main" -> "Nee" (or "Ja" when modFlag says a mod
+// runs), "mods/rotu_r" -> "RotU", "mods/pml220" -> "Promod", else the folder name.
+std::string ModName(const std::string& fsGame, bool modFlag);
 
 // Server names arrive as raw bytes: UTF-8 when valid, otherwise Windows-1252 (1251 for mostly-Cyrillic text).
 std::string ToUtf8(const std::string& raw);
