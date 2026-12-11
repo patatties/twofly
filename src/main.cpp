@@ -69,6 +69,7 @@ constexpr UINT WM_GAMEUPDPROG = WM_APP + 10; // LPARAM GameUpd* (percent)
 
 enum ControlId {
     IDC_H_NAME = 200, IDC_H_MAP, IDC_H_TYPE, IDC_H_MAX, IDC_H_PASS, IDC_H_WHO, IDC_H_NET,
+    IDC_H_XCOMBO = 220, IDC_H_XEDIT = 240,  // + extra index (games::Extra)
     IDC_S_GAME = 300, IDC_S_MSG, IDC_S_LOGS,
     IDC_J_SEARCH = 400
 };
@@ -160,6 +161,10 @@ std::string g_latest, g_updateMsg, g_sendMsg;
 
 HWND g_hName, g_hMap, g_hType, g_hMax, g_hPass, g_hWho, g_hNet, g_sGame, g_sMsg, g_sLogs;
 int g_formGame = -1;           // the game whose values are in the host form
+int g_formFresh = -1;          // games::HostSwitches of that game when the form was filled
+games::HostForm g_form;        // the form of g_formGame (per installed version)
+constexpr int kExtras = 6;
+HWND g_hXCombo[kExtras], g_hXEdit[kExtras];  // the game-specific fields (games::Extra)
 std::vector<int> g_sGameIndex;  // INSTELLINGEN game choice -> index into g_games (-1 = TwoFly)
 
 int S(int v) { return (int)(v * g_scale + 0.5); }
@@ -502,7 +507,7 @@ void JoinAddress(const std::string& game, const std::string& address, const std:
         return;
     }
     std::wstring password;
-    if (pw && (game == "cod4" || game == "cod2")) {
+    if (pw && games::AddressJoinPassword(g_games[idx])) {
         std::string unused;
         int button = 0;
         if (!AskText(1, L"Wachtwoord", L"Wachtwoord voor " + W(name.empty() ? address : name) + L":", &unused,
@@ -512,7 +517,7 @@ void JoinAddress(const std::string& game, const std::string& address, const std:
     }
     std::wstring args;
     games::Env env;
-    bool direct = games::AddressJoin(*p, address, password, &args, &env);
+    bool direct = games::AddressJoin(g_games[idx], address, password, &args, &env);
     if (StartGame(idx, args, env, "Joinen") && !direct)
         g_status = util::N(p->name) + " gestart: kies in de game LAN/Netwerk, \"" + (name.empty() ? address : name) +
                    "\" staat daar in de lijst";
@@ -535,7 +540,19 @@ void JoinSelected() {
         std::wstring args;
         games::Env env;
         bool direct = true;
-        if (!l.connect.empty()) {
+        std::wstring password;  // a locked lobby, where the game can take the password from TwoFly
+        if (l.pw && (p->id == std::string("cod4") || p->id == std::string("deathrally")) &&
+            games::HostSwitches(g_games[idx])) {
+            std::string unused;
+            int button = 0;
+            if (!AskText(1, L"Wachtwoord", L"Wachtwoord voor " + W(l.name) + L":", &unused, &password, &button) ||
+                button != IDOK)
+                return;
+        }
+        std::wstring special = games::SteamJoinArgs(g_games[idx], l.lobby, password);
+        if (!special.empty()) {
+            args = special;  // CoD4 --join-lobby, FIFA 98 -join steam:, Death Rally with -password
+        } else if (!l.connect.empty()) {
             args = W(l.connect);  // exactly what the host's game hands out for a Steam "Join game"
         } else if (p->id == std::string("gta2")) {
             args = L"-N";  // GTA2 joins through its network dialog, driven by these variables
@@ -585,6 +602,9 @@ void MakeFonts() {
     g_fLink = Font(L"Times New Roman", 24, FW_NORMAL, true);
     for (HWND h : {g_hName, g_hMap, g_hType, g_hMax, g_hPass, g_hWho, g_hNet, g_sGame, g_sMsg, g_sLogs})
         if (h) SendMessageW(h, WM_SETFONT, (WPARAM)g_fBody, TRUE);
+    for (int i = 0; i < kExtras; ++i)
+        for (HWND h : {g_hXCombo[i], g_hXEdit[i]})
+            if (h) SendMessageW(h, WM_SETFONT, (WPARAM)g_fBody, TRUE);
 }
 
 void Fill(HDC dc, const RECT& r, COLORREF c) {
@@ -1171,24 +1191,44 @@ HostLayout HostGeometry(const RECT& cr) {
 
 const games::HostForm* CurrentForm() {
     if (g_hostPick < 0 || g_hostPick >= (int)g_games.size() || !g_games[g_hostPick].profile) return nullptr;
-    return &games::HostFormFor(g_games[g_hostPick].profile->id);
+    if (g_formGame != g_hostPick) {  // not filled yet (FillHostForm sets it): the form as it will be
+        g_form = games::HostFormFor(g_games[g_hostPick]);
+    }
+    return &g_form;
 }
 
 struct FieldRow {
     const wchar_t* label;
     HWND h;
     bool on;
+    bool combo;
 };
 
 std::vector<FieldRow> HostRows() {
     const games::HostForm* f = CurrentForm();
     // Netwerk first: hosting from TwoFly is LAN or Steam (never a public internet server).
     std::vector<FieldRow> rows = {
-        {L"Netwerk", g_hNet, f != nullptr},           {L"Wie mag joinen (Steam)", g_hWho, f != nullptr},
-        {L"Naam van de server", g_hName, f && f->name}, {L"Map", g_hMap, f && f->map},
-        {L"Speltype", g_hType, f && f->type},           {L"Max. spelers", g_hMax, f && f->max},
-        {L"Wachtwoord (optioneel)", g_hPass, f && f->pass}};
+        {L"Netwerk", g_hNet, f != nullptr, true},
+        {L"Wie mag joinen (Steam)", g_hWho, f != nullptr, true},
+        {f ? f->nameLabel : L"", g_hName, f && f->name, false},
+        {L"Map", g_hMap, f && f->map, true},
+        {L"Speltype", g_hType, f && f->type, true},
+        {L"Max. spelers", g_hMax, f && f->max, true},
+        {L"Wachtwoord (optioneel)", g_hPass, f && f->pass, false}};
+    for (int i = 0; i < kExtras; ++i) {
+        bool on = f && i < (int)f->extras.size();
+        bool combo = on && !f->extras[i].choices.empty();
+        rows.push_back({on ? f->extras[i].label : L"", g_hXCombo[i], on && combo, true});
+        rows.push_back({on ? f->extras[i].label : L"", g_hXEdit[i], on && !combo, false});
+    }
     return rows;
+}
+
+// Row distance: tighter when a game has many fields (GTA2), so the notes still fit above the bottom.
+int RowPitch() {
+    int n = 0;
+    for (const auto& r : HostRows()) n += r.on;
+    return n > 8 ? S(34) : S(40);
 }
 
 std::wstring ComboId(HWND h, const std::vector<games::Choice>& list) {
@@ -1238,26 +1278,33 @@ std::wstring GetText(HWND h) {
 }
 
 void FillHostForm() {
-    const games::HostForm* f = CurrentForm();
+    g_formGame = -1;
+    const games::HostForm* f = CurrentForm();  // recomputed for the installed version
     g_formGame = g_hostPick;
     if (!f) return;
+    g_formFresh = games::HostSwitches(g_games[g_hostPick]);
     std::wstring sec = W(g_games[g_hostPick].profile->id);
     auto ini = [&](const wchar_t* k, const wchar_t* def) { return util::IniGet(L"host.ini", sec, k, def); };
     wchar_t user[128] = L"TwoFly";
     DWORD un = 128;
     GetUserNameW(user, &un);
-    // FIFA 98: the name is the player name
-    std::wstring defName = sec == L"fifa98" ? std::wstring(user) : std::wstring(user) + L"'s server";
-    SetWindowTextW(g_hName, ini(L"name", defName.c_str()).c_str());
+    // GTA2, Death Rally, FIFA 98: the name is the player's name
+    bool player = sec == L"fifa98" || sec == L"gta2" || sec == L"deathrally";
+    std::wstring defName = player ? std::wstring(user) : std::wstring(user) + L"'s server";
+    SendMessageW(g_hName, EM_LIMITTEXT, f->nameMax, 0);
+    std::wstring name = ini(L"name", defName.c_str());
+    if ((int)name.size() > f->nameMax) name.resize(f->nameMax);
+    SetWindowTextW(g_hName, name.c_str());
     SetWindowTextW(g_hPass, L"");
     ComboFill(g_hMap, f->maps, ini(L"map", L""));
     ComboFill(g_hType, f->types, ini(L"type", L""));
     std::wstring net = ini(L"net", L"lan"), who = ini(L"who", L"all");
-    if (sec == L"gta2") {  // GTA2 hosts over what was last chosen in GTA2 itself: show that
+    // GTA2: older versions host over what was last chosen in GTA2 itself, so show that; newer ones start from it
+    if (sec == L"gta2" && (!g_formFresh || ini(L"net", L"").empty())) {
         int cur = games::Gta2Protocol();
         if (cur >= 0) net = cur == 0 ? L"lan" : L"steam", who = cur == 2 ? L"friends" : L"all";
     }
-    if (!f->whoEnabled) who = L"all";  // CoD4: always public; the rest: not from TwoFly yet
+    if (!f->whoEnabled) who = L"all";
     if (ComboIndex(f->whos, who) < 0 || !f->whos[ComboIndex(f->whos, who)].ok) who = L"all";
     ComboFill(g_hWho, f->whos, who);
     ComboFill(g_hNet, f->nets, net);
@@ -1268,6 +1315,17 @@ void FillHostForm() {
     for (int m : f->maxes) keep.push_back(std::to_wstring(m));
     for (const auto& k : keep) maxes.push_back({k.c_str(), k.c_str()});
     ComboFill(g_hMax, maxes, ini(L"max", std::to_wstring(f->defaultMax).c_str()));
+    for (int i = 0; i < kExtras && i < (int)f->extras.size(); ++i) {
+        const games::Extra& x = f->extras[i];
+        std::wstring v = ini(W(x.key).c_str(), x.def);
+        if (x.choices.empty()) {
+            SendMessageW(g_hXEdit[i], EM_LIMITTEXT, x.maxLen, 0);
+            SendMessageW(g_hXEdit[i], EM_SETCUEBANNER, TRUE, (LPARAM)x.cue);
+            SetWindowTextW(g_hXEdit[i], v.c_str());
+        } else {
+            ComboFill(g_hXCombo[i], x.choices, ComboIndex(x.choices, v) >= 0 ? v : std::wstring(x.def));
+        }
+    }
 }
 
 void LayoutControls() {
@@ -1276,13 +1334,12 @@ void LayoutControls() {
     bool host = g_screen == kHost;
     if (host && g_formGame != g_hostPick) FillHostForm();
     HostLayout l = HostGeometry(cr);
-    int y = l.firstRow;
+    int y = l.firstRow, pitch = RowPitch();
     for (const auto& r : HostRows()) {
         bool show = host && r.on;
         if (show) {
-            bool combo = r.h != g_hName && r.h != g_hPass;
-            SetWindowPos(r.h, nullptr, l.ctrlX, y, l.ctrlW, combo ? S(300) : S(28), SWP_NOZORDER | SWP_NOACTIVATE);
-            y += S(40);
+            SetWindowPos(r.h, nullptr, l.ctrlX, y, l.ctrlW, r.combo ? S(300) : S(28), SWP_NOZORDER | SWP_NOACTIVATE);
+            y += pitch;
         }
         ShowWindow(r.h, show ? SW_SHOWNA : SW_HIDE);
     }
@@ -1327,11 +1384,11 @@ void PaintHost(HDC dc, const RECT& cr) {
     const auto& g = g_games[g_hostPick];
     int r = l.panel.right - S(22);
     Text(dc, L"Host " + g.name, Rc(l.x, l.panel.top + S(18), r, l.panel.top + S(50)), g_fTitle, kText);
-    int ry = l.firstRow;
+    int ry = l.firstRow, pitch = RowPitch();
     for (const auto& f : HostRows()) {
         if (!f.on) continue;
         Text(dc, f.label, Rc(l.x, ry, l.ctrlX - S(8), ry + S(28)), g_fBody, kMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-        ry += S(40);
+        ry += pitch;
     }
     const games::HostForm* form = CurrentForm();
     std::string id = g.profile->id;
@@ -1348,11 +1405,11 @@ void PaintHost(HDC dc, const RECT& cr) {
         ry += (m.bottom - m.top) + S(8);
     };
     ry += S(2);
-    note(games::HostNetNote(id, net, who), kText);
+    note(games::HostNetNote(g, net, who), kText);
     note(form ? form->note : L"", kMuted);
     note(!form || !form->netEnabled ? L"Je speelt zelf mee. Zodra je game open staat, zien anderen hem in TwoFly onder JOIN. "
                                        L"TwoFly blijft open terwijl je speelt."
-         : net == L"lan" && id != "cod4" ? L"Je speelt zelf mee. Spelers op je netwerk zien je game in TwoFly onder JOIN (LAN). "
+         : net == L"lan" && (id != "cod4" || games::HostSwitches(g)) ? L"Je speelt zelf mee. Spelers op je netwerk zien je game in TwoFly onder JOIN (LAN). "
                          L"TwoFly blijft open terwijl je speelt."
                        : L"Je speelt zelf mee. Zodra je game open staat, zien je vrienden hem in TwoFly onder JOIN, "
                          L"en in Steam onder \"Join game\". TwoFly blijft open terwijl je speelt.",
@@ -1363,7 +1420,8 @@ void PaintHost(HDC dc, const RECT& cr) {
 void HostGo(int index) {
     if (index < 0 || index >= (int)g_games.size() || !g_games[index].profile) return;
     const auto& p = *g_games[index].profile;
-    const games::HostForm& f = games::HostFormFor(p.id);
+    if (index != g_hostPick || g_formGame != g_hostPick) return;  // the form shows another game
+    const games::HostForm& f = g_form;
     games::HostValues v;
     auto pick = [](HWND h, const std::vector<games::Choice>& list) {
         int i = (int)SendMessageW(h, CB_GETCURSEL, 0, 0);
@@ -1381,13 +1439,18 @@ void HostGo(int index) {
     v["net"] = pick(g_hNet, f.nets);
     v["who"] = pick(g_hWho, f.whos);
     if (v["net"] != L"steam" || !f.whoEnabled) v["who"] = L"all";
+    for (int i = 0; i < kExtras && i < (int)f.extras.size(); ++i) {
+        const games::Extra& x = f.extras[i];
+        v[x.key] = x.choices.empty() ? GetText(g_hXEdit[i]) : pick(g_hXCombo[i], x.choices);
+        util::IniSet(L"host.ini", sec, W(x.key).c_str(), v[x.key]);
+    }
     for (const char* k : {"name", "map", "type", "max"})  // never the password
         if (v.count(k)) util::IniSet(L"host.ini", sec, W(k).c_str(), v[k]);
     util::IniSet(L"host.ini", sec, L"net", pick(g_hNet, f.nets));
     util::IniSet(L"host.ini", sec, L"who", pick(g_hWho, f.whos));
     std::wstring args;
     games::Env env;
-    games::HostCommand(p, v, &args, &env);
+    games::HostCommand(g_games[index], v, &args, &env);
     StartGame(index, args, env, "Hosten");
 }
 
@@ -1970,6 +2033,10 @@ void CreateControls() {
     SendMessageW(g_hPass, EM_LIMITTEXT, 30, 0);
     g_hWho = make(L"COMBOBOX", CBS_DROPDOWNLIST, IDC_H_WHO);
     g_hNet = make(L"COMBOBOX", CBS_DROPDOWNLIST, IDC_H_NET);
+    for (int i = 0; i < kExtras; ++i) {
+        g_hXCombo[i] = make(L"COMBOBOX", CBS_DROPDOWNLIST | WS_VSCROLL, IDC_H_XCOMBO + i);
+        g_hXEdit[i] = make(L"EDIT", WS_BORDER | ES_AUTOHSCROLL, IDC_H_XEDIT + i);
+    }
     g_sGame = make(L"COMBOBOX", CBS_DROPDOWNLIST | WS_VSCROLL, IDC_S_GAME);
     g_sMsg = make(L"EDIT", WS_BORDER | ES_MULTILINE | ES_WANTRETURN | ES_AUTOVSCROLL | WS_VSCROLL, IDC_S_MSG);
     SendMessageW(g_sMsg, EM_LIMITTEXT, 1800, 0);
@@ -2146,6 +2213,11 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 g_games[wp].localVersion = v->local;
                 g_games[wp].latestVersion = v->latest;
                 g_games[wp].updateBlock = v->block;
+                // the HOST form depends on the installed version (old exes get the old command lines)
+                if ((int)wp == g_hostPick && g_formGame == g_hostPick && g_formFresh != (int)games::HostSwitches(g_games[wp])) {
+                    g_formGame = -1;
+                    LayoutControls();
+                }
                 util::Log("versie " + util::N(g_games[wp].file) + ": lokaal '" + v->local + "', nieuwste '" +
                           v->latest + "'" + (v->block.empty() ? "" : ", updaten kan niet: " + v->block));
             }

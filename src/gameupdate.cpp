@@ -19,7 +19,9 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <memory>
+#include <mutex>
 #include <sstream>
 #include <vector>
 
@@ -2564,6 +2566,22 @@ bool Run(const games::Game& g, const std::function<void(int)>& progress, std::st
     }
     Log(util::N(g.file) + ": " + (ok ? "klaar, " : "mislukt, ") + *msg);
     return ok;
+}
+
+}  // namespace gameupdate
+
+namespace gameupdate {
+
+std::string Cod4Launcher(const games::Game& g) {
+    if (g.cloudOnly) return {};  // reading it would make OneDrive download it
+    static std::mutex lock;
+    static std::map<std::wstring, std::pair<unsigned long long, std::string>> cache;  // exe -> (size, version)
+    std::lock_guard<std::mutex> hold(lock);
+    auto it = cache.find(g.exe);
+    if (it != cache.end() && it->second.first == g.size) return it->second.second;
+    std::string v = Cod4LauncherVersion(g.exe);
+    cache[g.exe] = {g.size, v};
+    return v;
 }
 
 }  // namespace gameupdate

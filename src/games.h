@@ -73,36 +73,61 @@ struct Choice {
     bool ok = true;  // false: listed, but the game cannot do it yet (picking it falls back)
 };
 
+// A game-specific setting below the common ones (GTA2 time limit, Death Rally races, ...).
+struct Extra {
+    const char* key;              // key in HostValues and host.ini
+    const wchar_t* label;
+    std::vector<Choice> choices;  // empty: free text
+    const wchar_t* def = L"";     // default id (or text)
+    const wchar_t* cue = L"";     // free text: grey hint
+    int maxLen = 60;              // free text: at most this many characters
+};
+
 // The fields of the HOST form a game can really take from TwoFly. A field that is off is chosen in the game.
 // Hosting from TwoFly is for LAN and Steam only (no public internet servers): every game shows the Netwerk
 // choice (lan, steam) and, for Steam, who may join (all, friends, invite). netEnabled/whoEnabled say whether
-// TwoFly can pass that choice to the game today.
+// TwoFly can pass that choice to the installed version of the game.
 struct HostForm {
     bool name = false, map = false, type = false, max = false, pass = false;
     bool netEnabled = false, whoEnabled = false;
     std::vector<Choice> maps, types, whos, nets;
     std::vector<int> maxes;
     int defaultMax = 0;
+    const wchar_t* nameLabel = L"Naam van de server";
+    int nameMax = 40;
+    std::vector<Extra> extras;
     const wchar_t* note = L"";  // what still has to be chosen in the game
 };
-const HostForm& HostFormFor(const std::string& id);
+
+// True when the installed version takes TwoFly's host/join switches (CoD4 0.5.0, GTA2 0.4.88, Death Rally
+// 0.6.0, FIFA 98 0.3.0; an unknown version counts as new). Older exes get the old command lines.
+bool HostSwitches(const Game& g);
+
+// The form for this installed game (what its version can take from TwoFly).
+HostForm HostFormFor(const Game& g);
 
 // GTA2 hosts over the connection last chosen in GTA2 itself: protocol_selected in
 // My Games\GTA2\gta2-settings.ini (read only). 0 LAN, 1 Steam (iedereen), 2 Steam (vrienden), -1 unknown.
 int Gta2Protocol();
 
 // What the Netwerk / Wie mag joinen choice means for this game right now ("" = nothing to say).
-std::wstring HostNetNote(const std::string& id, const std::wstring& net, const std::wstring& who);
+std::wstring HostNetNote(const Game& g, const std::wstring& net, const std::wstring& who);
 
-// Form values by key: name, map, type, max, pass, who, net (ids from the Choice lists).
+// Form values by key: name, map, type, max, pass, who, net (ids from the Choice lists) and the Extra keys.
 using HostValues = std::map<std::string, std::wstring>;
 
 // Command line and environment that start the game straight into hosting with these values.
-void HostCommand(const Profile& p, const HostValues& v, std::wstring* args, Env* env);
+void HostCommand(const Game& g, const HostValues& v, std::wstring* args, Env* env);
 
 // Joins a LAN/internet server by address. false: the game has no way to join from the command line
 // (TwoFly then just starts it and the player picks the game in its own LAN list).
-bool AddressJoin(const Profile& p, const std::string& address, const std::wstring& password, std::wstring* args,
+bool AddressJoin(const Game& g, const std::string& address, const std::wstring& password, std::wstring* args,
                  Env* env);
+
+// Whether a join by address can carry a password for this game.
+bool AddressJoinPassword(const Game& g);
+
+// Joins a Steam lobby where the game takes it from the command line beyond Profile::joinArgs ("" = use joinArgs).
+std::wstring SteamJoinArgs(const Game& g, const std::string& lobby, const std::wstring& password);
 
 }  // namespace games

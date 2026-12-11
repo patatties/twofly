@@ -24,8 +24,8 @@ The opening screen is a tribute to the TwoFly CD-ROM from the nineties. After "I
   **Netwerk** (LAN or Steam) and, for Steam, **Wie mag joinen** (Iedereen, Alleen vrienden, Alleen op uitnodiging);
   what a game cannot take from TwoFly yet is greyed out with a one-line note. Then only the settings that game
   takes from the command line (name, map, game type, max players, password); HOST starts the game straight into
-  hosting. The last choices are kept per game in `host.ini` (not the password). GTA2 shows the connection last
-  chosen in GTA2 itself (`protocol_selected` in `My Games\GTA2\gta2-settings.ini`, read only).
+  hosting. The last choices are kept per game in `host.ini` (not the password). The switches below need the
+  game version named; with an older exe TwoFly uses the old command line and says which version is needed.
 - **INSTELLINGEN**: TwoFly's own update (check and install), the log folder, and "debuglogs sturen" to the
   makers' Discord channel (a dialog shows exactly what leaves the computer first).
 
@@ -71,10 +71,10 @@ What each game can do from TwoFly today:
 
 | Game | LAN list | Internet list | Join LAN/internet | Join Steam | Host from the form |
 |---|---|---|---|---|---|
-| CoD4 | yes (getinfo broadcast) | yes (Activision + CoD4x masters) | `+connect ip:port` | no (opens the game) | name, map, type, max, password; always LAN + public Steam |
+| CoD4 | yes (getinfo broadcast) | yes (Activision + CoD4x masters) | `+connect ip:port` | `--join-lobby <id> [--password]` (0.5.0+) | `--lobby-type none\|public\|friends\|private --play` + name, map, type, max, password (0.5.0+; older: always LAN + public Steam) |
 | CoD2 | yes | yes (Activision master) | `+connect ip:port` | `+connect_lobby` | LAN (`--lan`, `steam_host 0`) or Steam (`--steam`, `steam_host 1`, `steam_friendsonly`), all fields, no invite-only |
-| GTA2 | yes (G2D1 query) | no | `-N` + `GTA2_NET_JOIN=lan:ip` | `-N` + `GTA2_NET_JOIN=steam:id` | password; network as last chosen in GTA2 (rest in the game) |
-| Death Rally | yes (listens to adverts) | no | no (opens the game) | `+connect_lobby` (untested) | no |
+| GTA2 | yes (G2D1 query) | no | `-N` + `GTA2_NET_JOIN=lan:ip` | `-N` + `GTA2_NET_JOIN=steam:id` | `-N` + `GTA2_NET_AUTO=host`, `GTA2_NET_PROTO`, `_WHO`, `_NAME`, `_PASS`, `_MAP`, `_TYPE`, `_LIMIT`, `_TIME`, `_SPEED`, `_COPS`, `_BOTS` (0.4.88+; older: password only, network as last chosen in GTA2) |
+| Death Rally | yes (listens to adverts) | no | `+connect ip[:port] [-password]` (0.6.0+) | `+connect_lobby` (`-password` for locked lobbies) | `-host lan\|steam -who all\|friends\|private -name -password -races -money -weapons -tracks` (0.6.0+) |
 | Generals | yes (listens to announces, 11 s) | no | no (opens the game) | `-steamJoin` | no |
 | FIFA 98 | no | no | `-join lan:ip` (0.3.0+) | `-join steam:<lobby>` (0.3.0+) | `-host lan\|steam -who all\|friends -name` (0.3.0+) |
 
@@ -103,11 +103,10 @@ redistributable, as in the game repos.
 
 ## Not yet
 
-- Joining a CoD4 Steam lobby from TwoFly (the CoD4 launcher has no command line for it), and LAN/IP joins for
-  Death Rally and Generals: TwoFly opens the game and you pick the game in its own list.
-- Hosting from the form for Death Rally and Generals, and the GTA2 map/type/bots: chosen in the game.
-- Netwerk and "who may join" for CoD4 (always LAN + public Steam), choosing the GTA2 network from TwoFly (pick it
-  once in GTA2), and invite-only for every game.
+- LAN/IP joins for Generals (TwoFly opens the game and you pick the game in its own list), and Steam/IP joins
+  for game versions older than the ones named in the table.
+- Hosting from the form for Generals: chosen in the game.
+- Invite-only for CoD2, GTA2 and FIFA 98 (CoD4 and Death Rally have it).
 - Internet server lists for the games without a master server (they use Steam lobbies), and FIFA 98's LAN list.
 - UPDATEN for the full FIFA98.exe build (it does not update itself yet; only the patch build does, via
   `FIFA98.exe --update-only` from 0.3.0, older exes through TwoFly's copy of its updater).

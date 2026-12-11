@@ -29,6 +29,9 @@ std::string Blocker(const games::Game& g);
 // The version the game itself would run ("" = unknown: the exe scan of games.cpp stays). File reads only.
 std::string LocalVersion(const games::Game& g);
 
+// CoD4: the launcher's own version ("(launcher v...)" in the exe; "" = unknown or cloud-only). Cached per exe.
+std::string Cod4Launcher(const games::Game& g);
+
 // Blocking (worker thread). progress: 0..100. true: the game is up to date now. msg: short Dutch line.
 bool Run(const games::Game& g, const std::function<void(int)>& progress, std::string* msg);
 
