@@ -32,7 +32,10 @@
   `TWOFLY_SOURCE=alles|steam|lan|internet|favorieten`, `TWOFLY_HOSTGAME=<game id>`, `TWOFLY_NOUPDATE=1`,
   `TWOFLY_SCREENSHOT=<bestand.bmp>` met `TWOFLY_SCREENSHOT_SECONDS=<n>` (slaat het venster op en sluit).
   Start bij een test nooit een game zonder dat de gebruiker erom vraagt.
+  UPDATEN testen: `TWOFLY_TEST_UPDATEGAME=<game id>` met `TWOFLY_TEST_PROFILE_ROOT=<tijdelijke map>` en
+  `TWOFLY_TEST_LOCALAPPDATA=<tijdelijke map>`, altijd op een kopie van de game-exe in een tijdelijke map.
 - De games zelf worden niet aangepast vanuit dit repo: TwoFly start ze met de opdrachtregel die ze al kennen.
+  Alleen UPDATEN schrijft in een game, en dan precies wat de eigen updater van die game zou schrijven (`src/gameupdate.cpp`).
 - Bouwen: `powershell -ExecutionPolicy Bypass -File tools\build.ps1` (llvm-mingw, 32-bit, statisch).
 
 ## Releasen

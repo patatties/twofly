@@ -13,12 +13,14 @@
 #include <cstdlib>
 #include <ctime>
 #include <memory>
+#include <map>
 #include <set>
 #include <string>
 #include <thread>
 #include <vector>
 
 #include "feedback.h"
+#include "gameupdate.h"
 #include "games.h"
 #include "resource.h"
 #include "servers.h"
@@ -60,7 +62,8 @@ constexpr UINT WM_SERVERDONE = WM_APP + 5;   // WPARAM scan id, LPARAM std::stri
 constexpr UINT WM_UPDATED = WM_APP + 6;      // WPARAM update::Result, LPARAM std::string*
 constexpr UINT WM_CHECKED = WM_APP + 7;      // WPARAM ok, LPARAM std::string* (newest version)
 constexpr UINT WM_FEEDBACK = WM_APP + 8;     // WPARAM ok, LPARAM std::string* (error)
-constexpr UINT WM_GAMEUPDATED = WM_APP + 9;  // WPARAM index into g_games
+constexpr UINT WM_GAMEUPDATED = WM_APP + 9;  // LPARAM GameUpd* (done)
+constexpr UINT WM_GAMEUPDPROG = WM_APP + 10; // LPARAM GameUpd* (percent)
 
 enum ControlId {
     IDC_H_NAME = 200, IDC_H_MAP, IDC_H_TYPE, IDC_H_MAX, IDC_H_PASS, IDC_H_WHO, IDC_H_NET,
@@ -73,7 +76,8 @@ const COLORREF kSplashBg = RGB(74, 247, 231), kSplashText = RGB(0, 61, 26), kSpl
 const COLORREF kBg = RGB(14, 31, 29), kPanel = RGB(22, 48, 44), kAccent = RGB(72, 245, 230),
                kGreen = RGB(31, 193, 90), kText = RGB(230, 245, 242), kMuted = RGB(159, 194, 188),
                kAmber = RGB(245, 185, 66), kRowAlt = RGB(19, 41, 38), kSel = RGB(36, 80, 73),
-               kDarkText = RGB(6, 38, 18), kLine = RGB(46, 90, 83), kEdit = RGB(10, 24, 22);
+               kDarkText = RGB(6, 38, 18), kLine = RGB(46, 90, 83), kEdit = RGB(10, 24, 22),
+               kRed = RGB(255, 120, 110);
 
 // One line in the JOIN list: a Steam lobby, a LAN/internet server or an offline favourite.
 struct Row {
@@ -84,7 +88,7 @@ struct Row {
 };
 
 struct Versions {
-    std::string local, latest;
+    std::string local, latest, block;
     bool initial = false;
 };
 
@@ -105,7 +109,8 @@ HBRUSH g_brEdit, g_brBg;
 
 std::wstring g_folder;
 std::vector<games::Game> g_games;
-std::set<int> g_gameUpdating;  // indexes into g_games with an update running in the background
+std::map<int, int> g_gameUpdating;      // index into g_games -> percent of the update running for it
+std::map<int, std::string> g_gameUpdErr;  // index into g_games -> why its last update failed
 int g_versionsPending = 0;
 std::vector<Row> g_lobbies;     // Steam
 std::vector<Row> g_servers;     // LAN and internet
@@ -356,7 +361,7 @@ void ReadVersionsAsync(int index, bool initial) {
     HWND wnd = g_wnd;
     std::thread([copy, wnd, index, initial]() mutable {
         games::ReadVersions(copy);
-        auto* v = new Versions{copy.localVersion, copy.latestVersion, initial};
+        auto* v = new Versions{copy.localVersion, copy.latestVersion, copy.updateBlock, initial};
         if (!PostMessageW(wnd, WM_VERSIONS, index, (LPARAM)v)) delete v;
     }).detach();
 }
@@ -383,7 +388,7 @@ void LoadGames() {
     std::thread([copy, wnd]() mutable {
         for (size_t i = 0; i < copy.size(); ++i) {
             games::ReadVersions(copy[i]);
-            auto* v = new Versions{copy[i].localVersion, copy[i].latestVersion, true};
+            auto* v = new Versions{copy[i].localVersion, copy[i].latestVersion, copy[i].updateBlock, true};
             if (!PostMessageW(wnd, WM_VERSIONS, i, (LPARAM)v)) delete v;
         }
     }).detach();
@@ -758,16 +763,25 @@ void PaintGames(HDC dc, const RECT& cr) {
         COLORREF sc = kMuted;
         bool pending = g.localVersion.empty() && g.latestVersion.empty() && g_versionsPending > 0;
         bool updating = g_gameUpdating.count((int)i) > 0;
+        auto failed = g_gameUpdErr.find((int)i);
+        HFONT stFont = g_fBody;
         if (g.cloudOnly) {
             st = L"Nog niet gedownload uit OneDrive";
         } else if (updating) {
-            st = L"Bijwerken...";
+            st = L"Bijwerken... " + std::to_wstring(g_gameUpdating[(int)i]) + L"%";
             sc = kAmber;
+        } else if (failed != g_gameUpdErr.end()) {
+            st = L"Update mislukt: " + W(failed->second);
+            sc = kRed;
+            stFont = g_fSmall;
         } else if (pending) {
             st = L"Versie ophalen...";
+        } else if (UpdateReady(g) && !g.updateBlock.empty()) {
+            st = L"Update: " + W(g.updateBlock);
+            sc = kAmber;
+            stFont = g_fSmall;
         } else if (UpdateReady(g)) {
-            st = g.profile->updateArgs ? L"Update klaar: UPDATEN werkt hem bij"
-                                       : L"Update klaar: UPDATEN opent zijn launcher";
+            st = L"Update klaar: UPDATEN werkt hem bij";
             sc = kAmber;
         } else if (!g.localVersion.empty() && !g.latestVersion.empty()) {
             st = L"Up-to-date";
@@ -777,7 +791,7 @@ void PaintGames(HDC dc, const RECT& cr) {
         } else {
             st = L"Versie onbekend";
         }
-        Text(dc, st, Rc(x, y, right, y + S(20)), g_fBody, sc);
+        Text(dc, st, Rc(x, y, right, y + S(20)), stFont, sc);
         y += S(22);
         int open = 0;
         if (g.profile) {
@@ -789,14 +803,16 @@ void PaintGames(HDC dc, const RECT& cr) {
                  Rc(x, y, right, y + S(18)), g_fSmall, open ? kGreen : kMuted);
         int by = r.bottom - S(12) - S(36);
         if (g.profile) {
-            bool upd = UpdateReady(g) && !updating;
+            bool retry = failed != g_gameUpdErr.end() && !updating && !g.cloudOnly;
+            bool upd = (UpdateReady(g) && g.updateBlock.empty() && !updating) || retry;
             int wAll = right - x;
-            int wPlay = upd ? wAll * 2 / 5 : wAll * 3 / 5;
-            int wUpd = upd ? wAll * 3 / 10 : 0;
+            int wPlay = retry ? wAll / 3 : upd ? wAll * 2 / 5 : wAll * 3 / 5;
+            int wUpd = retry ? wAll * 2 / 5 : upd ? wAll * 3 / 10 : 0;
             Button(dc, Rc(x, by, x + wPlay, by + S(36)), L"SPELEN", true, kPlay, (int)i);
             int bx = x + wPlay + S(6);
             if (upd) {
-                Button(dc, Rc(bx, by, bx + wUpd - S(6), by + S(36)), L"UPDATEN", false, kUpdateGame, (int)i);
+                Button(dc, Rc(bx, by, bx + wUpd - S(6), by + S(36)), retry ? L"Probeer opnieuw" : L"UPDATEN", false,
+                       kUpdateGame, (int)i, retry ? g_fBody : g_fButton);
                 bx += wUpd;
             }
             Button(dc, Rc(bx, by, right, by + S(36)), L"Instellingen", false, kSettingsGame, (int)i, g_fBody);
@@ -1483,37 +1499,52 @@ void RowMenu(POINT screen) {
 
 // ---------------------------------------------------------------- game updates from the card
 
+// From the worker to the window: progress (WM_GAMEUPDPROG) or the end (WM_GAMEUPDATED). By exe path: the
+// index into g_games is looked up again on arrival.
+struct GameUpd {
+    std::wstring exe;
+    int pct = 0;
+    bool ok = false;
+    std::string msg;
+};
+
+int IndexOfExe(const std::wstring& exe) {
+    for (size_t i = 0; i < g_games.size(); ++i)
+        if (_wcsicmp(g_games[i].exe.c_str(), exe.c_str()) == 0) return (int)i;
+    return -1;
+}
+
+// UPDATEN: TwoFly itself does what the game's own updater does (gameupdate.cpp), on a worker thread, with the
+// progress on the card. The game is never started; TwoFly stays open.
 void UpdateGame(int index) {
     if (index < 0 || index >= (int)g_games.size() || !g_games[index].profile) return;
+    if (g_gameUpdating.count(index)) return;
     const auto& g = g_games[index];
-    if (!g.profile->updateArgs) {
-        // No update-only switch: the game's own launcher updates itself when it starts.
-        if (StartGame(index, L"", {}, "Bijwerken"))
-            g_status = util::N(g.name) + ": de launcher werkt zichzelf bij bij het starten; sluit hem daarna";
+    if (g_run.count > 0 && g_run.game == index) {
+        g_status = util::N(g.name) + " draait nog: sluit de game eerst, dan kan hij worden bijgewerkt";
+        InvalidateRect(g_wnd, nullptr, FALSE);
         return;
     }
-    std::wstring dir = g.exe.substr(0, g.exe.find_last_of(L'\\'));
-    std::wstring cmd = L"\"" + g.exe + L"\" " + g.profile->updateArgs;
-    STARTUPINFOW si{};
-    si.cb = sizeof si;
-    si.dwFlags = STARTF_USESHOWWINDOW;
-    si.wShowWindow = SW_HIDE;
-    PROCESS_INFORMATION pi{};
-    SetEnvironmentVariableW(L"SteamAppId", nullptr);
-    if (!CreateProcessW(nullptr, &cmd[0], nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, dir.c_str(), &si, &pi)) {
-        g_status = "Bijwerken van " + util::N(g.name) + " kon niet starten";
-        return;
-    }
-    util::Log("bijwerken (verborgen): " + util::N(cmd));
-    CloseHandle(pi.hThread);
-    g_gameUpdating.insert(index);
+    g_gameUpdErr.erase(index);
+    g_gameUpdating[index] = 0;
+    g_status = util::N(g.name) + " wordt bijgewerkt";
+    util::Log("bijwerken: " + util::N(g.exe));
+    games::Game copy = g;
     HWND wnd = g_wnd;
-    HANDLE h = pi.hProcess;
-    std::thread([h, wnd, index] {
-        WaitForSingleObject(h, 10 * 60 * 1000);
-        CloseHandle(h);
-        PostMessageW(wnd, WM_GAMEUPDATED, index, 0);
+    std::thread([copy, wnd] {
+        int last = -1;
+        auto progress = [&](int pct) {
+            pct = std::max(0, std::min(99, pct));
+            if (pct == last) return;
+            last = pct;
+            auto* u = new GameUpd{copy.exe, pct};
+            if (!PostMessageW(wnd, WM_GAMEUPDPROG, 0, (LPARAM)u)) delete u;
+        };
+        auto* u = new GameUpd{copy.exe, 100};
+        u->ok = gameupdate::Run(copy, progress, &u->msg);
+        if (!PostMessageW(wnd, WM_GAMEUPDATED, 0, (LPARAM)u)) delete u;
     }).detach();
+    InvalidateRect(g_wnd, nullptr, FALSE);
 }
 
 void Paint(HDC dc, const RECT& cr) {
@@ -1814,19 +1845,43 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             if (wp < g_games.size()) {
                 g_games[wp].localVersion = v->local;
                 g_games[wp].latestVersion = v->latest;
+                g_games[wp].updateBlock = v->block;
                 util::Log("versie " + util::N(g_games[wp].file) + ": lokaal '" + v->local + "', nieuwste '" +
-                          v->latest + "'");
+                          v->latest + "'" + (v->block.empty() ? "" : ", updaten kan niet: " + v->block));
             }
-            if (v->initial) --g_versionsPending;
+            if (v->initial && --g_versionsPending == 0) {
+                // Background tests: TWOFLY_TEST_UPDATEGAME=<game id> presses UPDATEN once all versions are known.
+                wchar_t id[32];
+                DWORD n = GetEnvironmentVariableW(L"TWOFLY_TEST_UPDATEGAME", id, 32);
+                if (n && n < 32) UpdateGame(FindInstalled(util::N(std::wstring(id, n))));
+            }
             InvalidateRect(h, nullptr, FALSE);
             return 0;
         }
-        case WM_GAMEUPDATED:
-            g_gameUpdating.erase((int)wp);
-            if (wp < g_games.size()) g_status = util::N(g_games[wp].name) + " bijgewerkt";
-            ReadVersionsAsync((int)wp, false);
+        case WM_GAMEUPDPROG: {
+            std::unique_ptr<GameUpd> u((GameUpd*)lp);
+            int i = IndexOfExe(u->exe);
+            if (i >= 0 && g_gameUpdating.count(i)) g_gameUpdating[i] = u->pct;
             InvalidateRect(h, nullptr, FALSE);
             return 0;
+        }
+        case WM_GAMEUPDATED: {
+            std::unique_ptr<GameUpd> u((GameUpd*)lp);
+            int i = IndexOfExe(u->exe);
+            if (i >= 0) {
+                auto& g = g_games[i];
+                g_gameUpdating.erase(i);
+                if (u->ok) g_gameUpdErr.erase(i);
+                else g_gameUpdErr[i] = u->msg;
+                g_status = util::N(g.name) + (u->ok ? ": " : ": update mislukt, ") + u->msg;
+                WIN32_FILE_ATTRIBUTE_DATA fa;
+                if (GetFileAttributesExW(g.exe.c_str(), GetFileExInfoStandard, &fa))
+                    g.size = ((unsigned long long)fa.nFileSizeHigh << 32) | fa.nFileSizeLow;
+                ReadVersionsAsync(i, false);  // the card turns "Up-to-date" from the version the game now has
+            }
+            InvalidateRect(h, nullptr, FALSE);
+            return 0;
+        }
         case WM_GAMEEXIT:
             if (g_run.count > 0) --g_run.count;
             if (g_run.count == 0) {

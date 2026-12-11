@@ -1,0 +1,2520 @@
+// UPDATEN on a game card: per game the same download, checks and install result as the game's own self-updater
+// (see gameupdate.h). Sources reproduced here:
+//   GTA2        gta2-online  mod/launcher/launcher.c (self_update, rewrite_exe), mod/dplay/updcore.c
+//   Death Rally death-rally-online mod/launcher/launcher.c (self_update, rewrite_exe), mod/common/updcore.c
+//   Generals    generals-zero-hour-online mod/launcher/launcher.c (fetch_body, update_finish, rewrite_thread)
+//   CoD4        cod4-online src/launcher/update.cpp (SelfUpdate, ApplyMod, ApplyCod4x), pack.cpp (AppendToDat),
+//               brand.cpp, common/dat.cpp
+//   CoD2        cod2-online launcher/selfupdate.h (LauncherSelfUpdate, RebuildExe), launcher/update.h (UpdateCheck)
+//   FIFA 98     fifa98-online mod/launcher/launcher.c (self_update)
+#include "gameupdate.h"
+
+#include <windows.h>
+#include <bcrypt.h>
+#include <shlobj.h>
+#include <tlhelp32.h>
+#include <winhttp.h>
+
+#include <algorithm>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <memory>
+#include <sstream>
+#include <vector>
+
+#include "util.h"
+
+namespace gameupdate {
+namespace {
+
+using Progress = std::function<void(int)>;
+
+void Log(const std::string& s) { util::Log("game-update: " + s); }
+
+std::wstring Env(const wchar_t* name) {
+    wchar_t buf[2048];
+    DWORD n = GetEnvironmentVariableW(name, buf, 2048);
+    return n && n < 2048 ? std::wstring(buf, n) : std::wstring();
+}
+
+std::string Lower(std::string s) {
+    for (auto& c : s) c = (char)tolower((unsigned char)c);
+    return s;
+}
+
+bool IEq(const std::string& a, const std::string& b) { return _stricmp(a.c_str(), b.c_str()) == 0; }
+
+bool EndsWith(const std::string& s, const std::string& end) {
+    return s.size() >= end.size() && s.compare(s.size() - end.size(), end.size(), end) == 0;
+}
+
+bool Exists(const std::wstring& p) { return GetFileAttributesW(p.c_str()) != INVALID_FILE_ATTRIBUTES; }
+bool IsDir(const std::wstring& p) {
+    DWORD a = GetFileAttributesW(p.c_str());
+    return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
+}
+void MkDirs(const std::wstring& dir) { SHCreateDirectoryExW(nullptr, dir.c_str(), nullptr); }
+
+void RemoveTree(const std::wstring& dir) {
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW((dir + L"\\*").c_str(), &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            std::wstring n = fd.cFileName;
+            if (n == L"." || n == L"..") continue;
+            std::wstring p = dir + L"\\" + n;
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) RemoveTree(p);
+            else {
+                SetFileAttributesW(p.c_str(), FILE_ATTRIBUTE_NORMAL);
+                DeleteFileW(p.c_str());
+            }
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    RemoveDirectoryW(dir.c_str());
+}
+
+std::string Err() { return std::to_string(GetLastError()); }
+
+// ---------------------------------------------------------------- files
+
+struct File {
+    HANDLE h = INVALID_HANDLE_VALUE;
+    uint64_t size = 0;
+    File() = default;
+    File(const File&) = delete;
+    File& operator=(const File&) = delete;
+    ~File() { Close(); }
+    bool Open(const std::wstring& path) {
+        Close();
+        h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                        OPEN_EXISTING, 0, nullptr);
+        if (h == INVALID_HANDLE_VALUE) return false;
+        LARGE_INTEGER sz;
+        if (!GetFileSizeEx(h, &sz)) return Close(), false;
+        size = (uint64_t)sz.QuadPart;
+        return true;
+    }
+    void Close() {
+        if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+        h = INVALID_HANDLE_VALUE;
+    }
+    bool Read(uint64_t off, void* buf, size_t n) const {
+        auto* b = (char*)buf;
+        while (n) {
+            DWORD k = n > (64u << 20) ? (64u << 20) : (DWORD)n, got = 0;
+            OVERLAPPED ov{};
+            ov.Offset = (DWORD)off;
+            ov.OffsetHigh = (DWORD)(off >> 32);
+            if (!ReadFile(h, b, k, &got, &ov) || got != k) return false;
+            b += k;
+            off += k;
+            n -= k;
+        }
+        return true;
+    }
+    bool ReadStr(uint64_t off, size_t n, std::string* out) const {
+        out->assign(n, '\0');
+        return n == 0 || Read(off, &(*out)[0], n);
+    }
+};
+
+std::string ReadWhole(const std::wstring& path, size_t max = 256u << 20) {
+    File f;
+    std::string s;
+    if (!f.Open(path) || f.size > max || !f.ReadStr(0, (size_t)f.size, &s)) return {};
+    return s;
+}
+
+bool WriteWhole(const std::wstring& path, const std::string& data) {
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    DWORD w = 0;
+    bool ok = (data.empty() || (::WriteFile(h, data.data(), (DWORD)data.size(), &w, nullptr) && w == data.size())) &&
+              FlushFileBuffers(h);
+    CloseHandle(h);
+    if (!ok) DeleteFileW(path.c_str());
+    return ok;
+}
+
+// Sequential writer with a running position (the paks store absolute offsets).
+struct Out {
+    HANDLE h = INVALID_HANDLE_VALUE;
+    uint64_t pos = 0;
+    bool ok = true;
+    std::vector<char> buf;
+    std::function<void(uint64_t)> tick;  // bytes copied so far
+    uint64_t copied = 0;
+    ~Out() { Close(); }
+    bool Create(const std::wstring& path, DWORD disposition = CREATE_ALWAYS) {
+        h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, disposition, FILE_ATTRIBUTE_NORMAL, nullptr);
+        ok = h != INVALID_HANDLE_VALUE;
+        return ok;
+    }
+    void Put(const void* p, size_t n) {
+        DWORD w = 0;
+        if (ok && n && !(::WriteFile(h, p, (DWORD)n, &w, nullptr) && w == n)) ok = false;
+        pos += n;
+    }
+    void Copy(const File& f, uint64_t off, uint64_t n) {
+        if (buf.empty()) buf.resize(4u << 20);
+        while (ok && n) {
+            size_t k = n > buf.size() ? buf.size() : (size_t)n;
+            if (!f.Read(off, buf.data(), k)) {
+                ok = false;
+                break;
+            }
+            Put(buf.data(), k);
+            off += k;
+            n -= k;
+            copied += k;
+            if (tick) tick(copied);
+        }
+    }
+    bool Finish() {
+        if (ok && !FlushFileBuffers(h)) ok = false;
+        Close();
+        return ok;
+    }
+    void Close() {
+        if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+        h = INVALID_HANDLE_VALUE;
+    }
+};
+
+// Swaps `fresh` in for `exe`: exe -> old, fresh -> exe (back on failure). The old exe is deleted right away when
+// possible (the game is not running), else left hidden for the game's own clean-up at its next start.
+bool SwapIn(const std::wstring& exe, const std::wstring& fresh, const std::wstring& old, DWORD flags, std::string* why) {
+    SetFileAttributesW(old.c_str(), FILE_ATTRIBUTE_NORMAL);
+    DeleteFileW(old.c_str());
+    if (!MoveFileExW(exe.c_str(), old.c_str(), flags)) {
+        DWORD e = GetLastError();
+        *why = util::N(exe.substr(exe.find_last_of(L'\\') + 1)) +
+               (e == ERROR_SHARING_VIOLATION || e == ERROR_ACCESS_DENIED ? " is in gebruik: sluit de game en probeer opnieuw"
+                                                                          : " kan niet worden vervangen (fout " + std::to_string(e) + ")");
+        DeleteFileW(fresh.c_str());
+        return false;
+    }
+    if (!MoveFileExW(fresh.c_str(), exe.c_str(), flags)) {
+        *why = "kan de nieuwe exe niet plaatsen (fout " + Err() + "), oude teruggezet";
+        MoveFileExW(old.c_str(), exe.c_str(), flags);
+        DeleteFileW(fresh.c_str());
+        return false;
+    }
+    if (!DeleteFileW(old.c_str())) SetFileAttributesW(old.c_str(), FILE_ATTRIBUTE_HIDDEN);
+    return true;
+}
+
+bool FreeSpace(const std::wstring& exe, uint64_t need, std::string* why) {
+    std::wstring dir = exe.substr(0, exe.find_last_of(L'\\') + 1);
+    ULARGE_INTEGER freeB;
+    if (GetDiskFreeSpaceExW(dir.c_str(), &freeB, nullptr, nullptr) && freeB.QuadPart < need) {
+        *why = "te weinig vrije ruimte naast de exe (" + std::to_string(need >> 20) + " MB nodig)";
+        return false;
+    }
+    return true;
+}
+
+bool CloudOnly(const std::wstring& path) {
+    DWORD a = GetFileAttributesW(path.c_str());
+    return a != INVALID_FILE_ATTRIBUTES && (a & (FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS | FILE_ATTRIBUTE_OFFLINE));
+}
+
+// ---------------------------------------------------------------- SHA-256
+
+struct Sha {
+    BCRYPT_ALG_HANDLE a = nullptr;
+    BCRYPT_HASH_HANDLE h = nullptr;
+    Sha() {
+        BCryptOpenAlgorithmProvider(&a, BCRYPT_SHA256_ALGORITHM, nullptr, 0);
+        if (a) BCryptCreateHash(a, &h, nullptr, 0, nullptr, 0, 0);
+    }
+    ~Sha() {
+        if (h) BCryptDestroyHash(h);
+        if (a) BCryptCloseAlgorithmProvider(a, 0);
+    }
+    void Update(const void* p, size_t n) {
+        auto* b = (const unsigned char*)p;
+        while (n) {
+            ULONG k = n > (1u << 24) ? (1u << 24) : (ULONG)n;
+            BCryptHashData(h, (PUCHAR)b, k, 0);
+            b += k;
+            n -= k;
+        }
+    }
+    void Final(unsigned char out[32]) { BCryptFinishHash(h, out, 32, 0); }
+    std::string Hex() {
+        unsigned char d[32];
+        Final(d);
+        char x[65];
+        for (int i = 0; i < 32; ++i) std::snprintf(x + i * 2, 3, "%02x", d[i]);
+        return std::string(x, 64);
+    }
+};
+
+std::string ShaHex(const void* p, size_t n) {
+    Sha s;
+    s.Update(p, n);
+    return s.Hex();
+}
+std::string ShaHex(const std::string& d) { return ShaHex(d.data(), d.size()); }
+
+bool FileSha(const std::wstring& path, uint64_t* size, std::string* hex) {
+    File f;
+    if (!f.Open(path)) return false;
+    Sha s;
+    std::vector<char> buf(1u << 20);
+    for (uint64_t off = 0; off < f.size;) {
+        size_t k = (size_t)std::min<uint64_t>(buf.size(), f.size - off);
+        if (!f.Read(off, buf.data(), k)) return false;
+        s.Update(buf.data(), k);
+        off += k;
+    }
+    *size = f.size;
+    *hex = s.Hex();
+    return true;
+}
+
+bool IsHex64(const std::string& s) {
+    if (s.size() != 64) return false;
+    for (char c : s)
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+    return true;
+}
+
+// ---------------------------------------------------------------- HTTP
+
+// GET a full URL (redirects followed). headers: extra request headers or nullptr. progress(done, total).
+bool HttpGet(const std::string& url8, std::string* body, size_t maxBytes, const wchar_t* headers,
+             const std::function<void(uint64_t, uint64_t)>& progress = nullptr, DWORD* statusOut = nullptr) {
+    body->clear();
+    std::wstring url = util::W(url8);
+    URL_COMPONENTS uc{};
+    uc.dwStructSize = sizeof uc;
+    wchar_t host[256], path[2048], extra[2048];
+    uc.lpszHostName = host;
+    uc.dwHostNameLength = 256;
+    uc.lpszUrlPath = path;
+    uc.dwUrlPathLength = 2048;
+    uc.lpszExtraInfo = extra;
+    uc.dwExtraInfoLength = 2048;
+    if (!WinHttpCrackUrl(url.c_str(), 0, 0, &uc) || uc.nScheme != INTERNET_SCHEME_HTTPS) return false;
+    std::wstring pq = std::wstring(path, uc.dwUrlPathLength) + std::wstring(extra, uc.dwExtraInfoLength);
+    HINTERNET s = WinHttpOpen(L"twofly-gameupdate", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME,
+                              WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!s)
+        s = WinHttpOpen(L"twofly-gameupdate", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
+                        WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!s) return false;
+    WinHttpSetTimeouts(s, 10000, 10000, 15000, 30000);
+    bool ok = false;
+    DWORD status = 0;
+    HINTERNET c = WinHttpConnect(s, std::wstring(host, uc.dwHostNameLength).c_str(), uc.nPort, 0);
+    HINTERNET r = c ? WinHttpOpenRequest(c, L"GET", pq.c_str(), nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
+                                         WINHTTP_FLAG_SECURE)
+                    : nullptr;
+    if (r && WinHttpSendRequest(r, headers ? headers : WINHTTP_NO_ADDITIONAL_HEADERS, headers ? (DWORD)-1L : 0,
+                                WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
+        WinHttpReceiveResponse(r, nullptr)) {
+        DWORD len = sizeof status;
+        WinHttpQueryHeaders(r, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX,
+                            &status, &len, WINHTTP_NO_HEADER_INDEX);
+        if (status == 200) {
+            DWORD total = 0, tl = sizeof total;
+            if (!WinHttpQueryHeaders(r, WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER,
+                                     WINHTTP_HEADER_NAME_BY_INDEX, &total, &tl, WINHTTP_NO_HEADER_INDEX))
+                total = 0;
+            ok = true;
+            for (;;) {
+                DWORD avail = 0;
+                if (!WinHttpQueryDataAvailable(r, &avail)) {
+                    ok = false;
+                    break;
+                }
+                if (!avail) break;
+                size_t old = body->size();
+                if (old + avail > maxBytes) {
+                    ok = false;
+                    break;
+                }
+                body->resize(old + avail);
+                DWORD got = 0;
+                if (!WinHttpReadData(r, &(*body)[old], avail, &got)) {
+                    ok = false;
+                    break;
+                }
+                body->resize(old + got);
+                if (progress) progress(body->size(), total);
+            }
+        }
+    }
+    if (r) WinHttpCloseHandle(r);
+    if (c) WinHttpCloseHandle(c);
+    WinHttpCloseHandle(s);
+    if (statusOut) *statusOut = status;
+    if (!ok) Log("GET " + url8 + " mislukt (http " + std::to_string(status) + ", " + std::to_string(body->size()) +
+                 " bytes)");
+    return ok;
+}
+
+const wchar_t kGithubJson[] = L"Accept: application/vnd.github+json\r\n";
+
+// Maps a download's progress onto [from, to] of the card's percentage.
+std::function<void(uint64_t, uint64_t)> Span(const Progress& p, int from, int to, uint64_t expected = 0) {
+    return [p, from, to, expected](uint64_t done, uint64_t total) {
+        if (!total) total = expected;
+        if (total) p(from + (int)((to - from) * std::min<uint64_t>(done, total) / total));
+    };
+}
+
+// ---------------------------------------------------------------- JSON (GitHub's answers, CoD2's manifest)
+
+struct J {
+    enum T { Null, Bool, Num, Str, Arr, Obj } t = Null;
+    double n = 0;
+    std::string s;
+    std::vector<J> a;
+    std::vector<std::pair<std::string, J>> o;
+    const J* Get(const char* k) const {
+        if (t != Obj) return nullptr;
+        for (const auto& kv : o)
+            if (kv.first == k) return &kv.second;
+        return nullptr;
+    }
+    std::string GetStr(const char* k) const {
+        const J* v = Get(k);
+        return v && v->t == Str ? v->s : std::string();
+    }
+};
+
+struct JParser {
+    const char *p, *e;
+    int depth = 0;
+    void Ws() {
+        while (p < e && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')) ++p;
+    }
+    bool String(std::string& out) {
+        if (p >= e || *p != '"') return false;
+        ++p;
+        while (p < e && *p != '"') {
+            char c = *p++;
+            if (c != '\\') {
+                out.push_back(c);
+                continue;
+            }
+            if (p >= e) return false;
+            c = *p++;
+            switch (c) {
+                case 'n': out.push_back('\n'); break;
+                case 't': out.push_back('\t'); break;
+                case 'r': out.push_back('\r'); break;
+                case 'b': out.push_back('\b'); break;
+                case 'f': out.push_back('\f'); break;
+                case 'u': {
+                    if (e - p < 4) return false;
+                    unsigned v = (unsigned)strtoul(std::string(p, 4).c_str(), nullptr, 16);
+                    p += 4;
+                    if (v < 0x80) out.push_back((char)v);
+                    else if (v < 0x800) out += {(char)(0xC0 | (v >> 6)), (char)(0x80 | (v & 0x3F))};
+                    else out += {(char)(0xE0 | (v >> 12)), (char)(0x80 | ((v >> 6) & 0x3F)), (char)(0x80 | (v & 0x3F))};
+                    break;
+                }
+                default: out.push_back(c);
+            }
+        }
+        if (p >= e) return false;
+        ++p;
+        return true;
+    }
+    bool Value(J& v) {
+        if (++depth > 64) return false;
+        Ws();
+        if (p >= e) return false;
+        bool ok = true;
+        if (*p == '{') {
+            v.t = J::Obj;
+            ++p;
+            Ws();
+            if (p < e && *p == '}') ++p;
+            else
+                for (;;) {
+                    std::string k;
+                    Ws();
+                    if (!String(k)) return false;
+                    Ws();
+                    if (p >= e || *p != ':') return false;
+                    ++p;
+                    v.o.emplace_back(k, J());
+                    if (!Value(v.o.back().second)) return false;
+                    Ws();
+                    if (p < e && *p == ',') { ++p; continue; }
+                    if (p < e && *p == '}') { ++p; break; }
+                    return false;
+                }
+        } else if (*p == '[') {
+            v.t = J::Arr;
+            ++p;
+            Ws();
+            if (p < e && *p == ']') ++p;
+            else
+                for (;;) {
+                    v.a.emplace_back();
+                    if (!Value(v.a.back())) return false;
+                    Ws();
+                    if (p < e && *p == ',') { ++p; continue; }
+                    if (p < e && *p == ']') { ++p; break; }
+                    return false;
+                }
+        } else if (*p == '"') {
+            v.t = J::Str;
+            ok = String(v.s);
+        } else if (e - p >= 4 && !strncmp(p, "true", 4)) {
+            v.t = J::Bool, v.n = 1, p += 4;
+        } else if (e - p >= 5 && !strncmp(p, "false", 5)) {
+            v.t = J::Bool, p += 5;
+        } else if (e - p >= 4 && !strncmp(p, "null", 4)) {
+            p += 4;
+        } else {
+            const char* st = p;
+            while (p < e && (isdigit((unsigned char)*p) || *p == '-' || *p == '+' || *p == '.' || *p == 'e' || *p == 'E')) ++p;
+            if (p == st) return false;
+            v.t = J::Num;
+            v.n = atof(std::string(st, p).c_str());
+        }
+        --depth;
+        return ok;
+    }
+};
+
+bool ParseJson(const std::string& text, J* out) {
+    JParser jp{text.data(), text.data() + text.size()};
+    *out = J();
+    return jp.Value(*out);
+}
+
+// ---------------------------------------------------------------- versions
+
+// updcore.c upd_version_cmp: 3 parts, leading 'v' ignored
+int Cmp3(const char* a, const char* b) {
+    if (*a == 'v') a++;
+    if (*b == 'v') b++;
+    for (int i = 0; i < 3; i++) {
+        long x = strtol(a, (char**)&a, 10), y = strtol(b, (char**)&b, 10);
+        if (x != y) return x < y ? -1 : 1;
+        if (*a == '.') a++;
+        if (*b == '.') b++;
+    }
+    return 0;
+}
+int Cmp3(const std::string& a, const std::string& b) { return Cmp3(a.c_str(), b.c_str()); }
+
+bool VerOk(const std::string& v) {  // digits and dots only
+    if (v.empty() || v.size() > 20 || v[0] == '.') return false;
+    for (char c : v)
+        if (!(c >= '0' && c <= '9') && c != '.') return false;
+    return true;
+}
+
+// Generals' version_cmp: every part
+int CmpAll(const std::string& as, const std::string& bs) {
+    const char *a = as.c_str(), *b = bs.c_str();
+    while (*a || *b) {
+        unsigned long x = strtoul(a, (char**)&a, 10), y = strtoul(b, (char**)&b, 10);
+        if (x != y) return x < y ? -1 : 1;
+        if (*a == '.') a++;
+        if (*b == '.') b++;
+        if (*a && !isdigit((unsigned char)*a)) break;
+        if (*b && !isdigit((unsigned char)*b)) break;
+    }
+    return 0;
+}
+
+// cod2 json_ver.h ParseVer / VerNewer
+bool ParseVer(const std::string& v0, std::vector<int>& out) {
+    std::string v = v0;
+    if (!v.empty() && (v[0] == 'v' || v[0] == 'V')) v.erase(0, 1);
+    out.clear();
+    size_t i = 0;
+    if (v.empty()) return false;
+    for (;;) {
+        size_t st = i;
+        while (i < v.size() && v[i] >= '0' && v[i] <= '9') i++;
+        if (i == st || i - st > 6) return false;
+        out.push_back(atoi(v.substr(st, i - st).c_str()));
+        if (i == v.size()) return true;
+        if (v[i] != '.' || out.size() >= 4) return false;
+        i++;
+    }
+}
+int VerCmp(std::vector<int> a, std::vector<int> b) {
+    size_t n = std::max(a.size(), b.size());
+    a.resize(n, 0);
+    b.resize(n, 0);
+    for (size_t i = 0; i < n; i++)
+        if (a[i] != b[i]) return a[i] < b[i] ? -1 : 1;
+    return 0;
+}
+std::string VerStr(const std::vector<int>& v) {
+    std::string s;
+    for (size_t i = 0; i < v.size(); i++) s += (i ? "." : "") + std::to_string(v[i]);
+    return s;
+}
+bool VerNewer(const std::string& a, const std::string& b) {
+    std::vector<int> x, y;
+    if (!ParseVer(a, x)) return false;
+    if (!ParseVer(b, y)) y = {0};
+    return VerCmp(x, y) > 0;
+}
+
+// ---------------------------------------------------------------- inflate + zip (updcore.c, after zlib's puff.c)
+
+struct Inf {
+    const uint8_t* in;
+    size_t inLen, inPos;
+    uint8_t* out;
+    size_t outLen, outPos;
+    uint32_t bitbuf;
+    int bitcnt;
+    bool err;
+};
+struct Huff {
+    short count[16], symbol[288];
+};
+
+int Bits(Inf& s, int need) {
+    uint32_t v = s.bitbuf;
+    while (s.bitcnt < need) {
+        if (s.inPos >= s.inLen) {
+            s.err = true;
+            return 0;
+        }
+        v |= (uint32_t)s.in[s.inPos++] << s.bitcnt;
+        s.bitcnt += 8;
+    }
+    s.bitbuf = v >> need;
+    s.bitcnt -= need;
+    return (int)(v & ((1u << need) - 1));
+}
+
+int Decode(Inf& s, const Huff& h) {
+    int code = 0, first = 0, index = 0;
+    for (int len = 1; len < 16; len++) {
+        code |= Bits(s, 1);
+        if (s.err) return -1;
+        int count = h.count[len];
+        if (code - count < first) return h.symbol[index + (code - first)];
+        index += count;
+        first = (first + count) << 1;
+        code <<= 1;
+    }
+    s.err = true;
+    return -1;
+}
+
+int Build(Huff& h, const short* length, int n) {
+    short offs[16];
+    memset(h.count, 0, sizeof h.count);
+    for (int i = 0; i < n; i++) h.count[length[i]]++;
+    if (h.count[0] == n) return 0;
+    int left = 1;
+    for (int len = 1; len < 16; len++) {
+        left <<= 1;
+        left -= h.count[len];
+        if (left < 0) return -1;
+    }
+    offs[1] = 0;
+    for (int len = 1; len < 15; len++) offs[len + 1] = (short)(offs[len] + h.count[len]);
+    for (int i = 0; i < n; i++)
+        if (length[i]) h.symbol[offs[length[i]]++] = (short)i;
+    return 0;
+}
+
+int Codes(Inf& s, const Huff& lit, const Huff& dist) {
+    static const short lbase[29] = {3,  4,  5,  6,  7,  8,  9,  10, 11,  13,  15,  17,  19,  23, 27,
+                                    31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258};
+    static const short lext[29] = {0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0};
+    static const short dbase[30] = {1,   2,   3,   4,   5,   7,    9,    13,   17,   25,   33,   49,   65,    97,    129,
+                                    193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577};
+    static const short dext[30] = {0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13};
+    for (;;) {
+        int sym = Decode(s, lit);
+        if (sym < 0 || s.err) return -1;
+        if (sym < 256) {
+            if (s.outPos >= s.outLen) return -1;
+            s.out[s.outPos++] = (uint8_t)sym;
+        } else if (sym == 256) {
+            return 0;
+        } else {
+            sym -= 257;
+            if (sym >= 29) return -1;
+            int len = lbase[sym] + Bits(s, lext[sym]);
+            int ds = Decode(s, dist);
+            if (ds < 0 || ds >= 30 || s.err) return -1;
+            size_t d = (size_t)(dbase[ds] + Bits(s, dext[ds]));
+            if (s.err || d > s.outPos || s.outPos + len > s.outLen) return -1;
+            for (; len; len--, s.outPos++) s.out[s.outPos] = s.out[s.outPos - d];
+        }
+    }
+}
+
+bool InflateRaw(const uint8_t* in, size_t inLen, uint8_t* out, size_t outLen) {
+    Inf s{in, inLen, 0, out, outLen, 0, 0, 0, false};
+    static const uint8_t order[19] = {16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15};
+    Huff lit, dist;
+    short len[320];
+    int last;
+    do {
+        last = Bits(s, 1);
+        int type = Bits(s, 2);
+        if (s.err) return false;
+        if (type == 0) {
+            s.bitbuf = 0;
+            s.bitcnt = 0;
+            if (s.inPos + 4 > s.inLen) return false;
+            size_t n = s.in[s.inPos] | s.in[s.inPos + 1] << 8;
+            if ((n ^ (size_t)(s.in[s.inPos + 2] | s.in[s.inPos + 3] << 8)) != 0xFFFF) return false;
+            s.inPos += 4;
+            if (s.inPos + n > s.inLen || s.outPos + n > s.outLen) return false;
+            memcpy(s.out + s.outPos, s.in + s.inPos, n);
+            s.inPos += n;
+            s.outPos += n;
+            continue;
+        }
+        if (type == 1) {
+            int i = 0;
+            for (; i < 144; i++) len[i] = 8;
+            for (; i < 256; i++) len[i] = 9;
+            for (; i < 280; i++) len[i] = 7;
+            for (; i < 288; i++) len[i] = 8;
+            Build(lit, len, 288);
+            for (i = 0; i < 30; i++) len[i] = 5;
+            Build(dist, len, 30);
+        } else if (type == 2) {
+            int nlen = Bits(s, 5) + 257, ndist = Bits(s, 5) + 1, ncode = Bits(s, 4) + 4;
+            if (s.err || nlen > 286 || ndist > 30) return false;
+            memset(len, 0, sizeof len);
+            for (int i = 0; i < ncode; i++) len[order[i]] = (short)Bits(s, 3);
+            if (s.err || Build(lit, len, 19)) return false;
+            int i = 0;
+            while (i < nlen + ndist) {
+                int sym = Decode(s, lit);
+                if (sym < 0 || s.err) return false;
+                if (sym < 16) {
+                    len[i++] = (short)sym;
+                    continue;
+                }
+                short v = 0;
+                int rep;
+                if (sym == 16) {
+                    if (!i) return false;
+                    v = len[i - 1];
+                    rep = 3 + Bits(s, 2);
+                } else if (sym == 17) {
+                    rep = 3 + Bits(s, 3);
+                } else {
+                    rep = 11 + Bits(s, 7);
+                }
+                if (s.err || i + rep > nlen + ndist) return false;
+                while (rep--) len[i++] = v;
+            }
+            if (!len[256] || Build(lit, len, nlen) || Build(dist, len + nlen, ndist)) return false;
+        } else {
+            return false;
+        }
+        if (Codes(s, lit, dist)) return false;
+    } while (!last);
+    return s.outPos == s.outLen;
+}
+
+uint32_t Crc32(const uint8_t* p, size_t n) {
+    static uint32_t table[256];
+    if (!table[1])
+        for (uint32_t i = 0; i < 256; i++) {
+            uint32_t c = i;
+            for (int k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320u ^ (c >> 1) : c >> 1;
+            table[i] = c;
+        }
+    uint32_t c = 0xFFFFFFFFu;
+    while (n--) c = table[(c ^ *p++) & 0xFF] ^ (c >> 8);
+    return c ^ 0xFFFFFFFFu;
+}
+
+uint32_t Rd16(const uint8_t* p) { return p[0] | p[1] << 8; }
+uint32_t Rd32(const uint8_t* p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
+
+constexpr uint32_t kMaxZip = 32u << 20;
+
+struct ZFile {
+    std::string name, data;
+};
+
+// updcore.c name_allowed: plain names, never Rockstar's/Remedy's files, dgVoodoo or the player's settings
+bool NameAllowed(const std::string& n) {
+    static const char* deny[] = {"ddraw.dll",    "d3dimm.dll",   "3dfx.dll",    "d3dpoly.dll",
+                                 "dmaglide.dll", "dmavideo.dll", "polygon.dll", "binkw32.dll",
+                                 "d3ddll.dll",   "mss32.dll",    "readme.txt",  "license.txt"};
+    if (n.empty() || n.find_first_of("/\\:") != std::string::npos || n.find("..") != std::string::npos || n[0] == '.')
+        return false;
+    for (const char* d : deny)
+        if (IEq(n, d)) return false;
+    if (n == "LICENSE" || IEq(n, "LICENSE")) return true;
+    size_t dot = n.find_last_of('.');
+    if (dot == std::string::npos) return false;
+    std::string ext = Lower(n.substr(dot));
+    return ext == ".dll" || ext == ".ps1" || ext == ".cmd" || ext == ".txt" || ext == ".md";
+}
+
+// updcore.c upd_zip_read: the allowed entries, CRC-checked; false on a bad zip
+bool ZipRead(const std::string& zs, std::vector<ZFile>* files) {
+    const uint8_t* z = (const uint8_t*)zs.data();
+    size_t n = zs.size();
+    if (n < 22) return false;
+    size_t e = n - 22;
+    for (size_t stop = n > 65557 ? n - 65557 : 0; e > stop && Rd32(z + e) != 0x06054b50; e--) {
+    }
+    if (Rd32(z + e) != 0x06054b50) return false;
+    uint32_t count = Rd16(z + e + 10);
+    size_t cd = Rd32(z + e + 16);
+    for (uint32_t i = 0; i < count; i++) {
+        if (cd + 46 > n || Rd32(z + cd) != 0x02014b50) return false;
+        const uint8_t* h = z + cd;
+        uint32_t flags = Rd16(h + 8), method = Rd16(h + 10), crc = Rd32(h + 16), csize = Rd32(h + 20), usize = Rd32(h + 24);
+        uint32_t nlen = Rd16(h + 28), xlen = Rd16(h + 30), clen = Rd16(h + 32), loc = Rd32(h + 42);
+        if (cd + 46 + nlen > n) return false;
+        bool fits = nlen < 64;
+        std::string name = fits ? std::string((const char*)h + 46, nlen) : std::string();
+        cd += 46 + nlen + xlen + clen;
+        if (!fits || !NameAllowed(name)) continue;
+        if ((flags & 1) || (method != 0 && method != 8) || usize > kMaxZip || files->size() >= 16) return false;
+        if ((size_t)loc + 30 > n || Rd32(z + loc) != 0x04034b50) return false;
+        size_t data = loc + 30 + Rd16(z + loc + 26) + Rd16(z + loc + 28);
+        if (data > n || csize > n - data) return false;
+        ZFile f;
+        f.name = name;
+        f.data.assign(usize, '\0');
+        uint8_t* out = (uint8_t*)&f.data[0];
+        bool ok = method == 0 ? (csize == usize && (memcpy(out, z + data, usize), true))
+                              : InflateRaw(z + data, csize, out, usize);
+        if (!ok || Crc32(out, usize) != crc) {
+            Log(name + " in de zip is beschadigd");
+            return false;
+        }
+        files->push_back(std::move(f));
+    }
+    return true;
+}
+
+// updcore.c upd_dll_bytes_ok: our 32-bit DLL with "<marker><version>\0" inside
+bool DllOk(const std::string& d, const std::string& marker, const std::string& version) {
+    const uint8_t* p = (const uint8_t*)d.data();
+    size_t size = d.size();
+    if (size < 4096 || p[0] != 'M' || p[1] != 'Z') return false;
+    uint32_t pe = Rd32(p + 0x3C);
+    if (pe > size - 24 || Rd32(p + pe) != 0x00004550 || Rd16(p + pe + 4) != 0x14C || !(Rd16(p + pe + 22) & 0x2000))
+        return false;
+    std::string m = marker + version;
+    m.push_back('\0');
+    return d.find(m) != std::string::npos;
+}
+
+// ================================================================ GTA2 and Death Rally (G2PAK / DRPAK)
+
+#pragma pack(push, 1)
+struct G2Entry {
+    uint32_t name_off;
+    uint16_t name_len;
+    uint8_t kind, flags;
+    uint64_t data_off;
+    uint32_t data_size;
+    uint32_t size;
+    uint32_t reserved[2];
+};
+struct G2Footer {
+    char magic[8];
+    uint64_t entries;
+    uint32_t count, reserved;
+};
+#pragma pack(pop)
+static_assert(sizeof(G2Entry) == 32 && sizeof(G2Footer) == 24, "pak layout");
+
+struct G2Spec {
+    const char* id;
+    const char* repo;    // patatties/<repo>; asset <repo>-<version>.zip
+    const char* magic;   // footer magic
+    const char* marker;  // "GTA2ONLINE-VERSION="
+    const char* dll;     // the DLL that carries the marker
+    const char* suffix;  // <exe>.<suffix>-new, <exe>.<pid>.<suffix>-old
+    bool addMissing;     // Death Rally: mod files the archive does not hold yet are added
+    std::vector<std::string> modFiles;
+};
+
+const G2Spec kGta2{"gta2", "gta2-online", "G2PAK001", "GTA2ONLINE-VERSION=", "dplayx.dll", "gta2online", false,
+                   {"dplayx.dll", "steam_api.dll"}};
+const G2Spec kDeathRally{"deathrally", "death-rally-online", "DRPAK001", "DRONLINE-VERSION=", "SDL.dll", "dronline",
+                         true, {"SDL.dll", "steam_api.dll"}};
+
+struct G2Pak {
+    File f;
+    G2Footer ft{};
+    std::vector<G2Entry> ent;
+    std::vector<std::string> name;
+    bool Open(const std::wstring& path, const char* magic) {
+        if (!f.Open(path) || f.size < sizeof ft || !f.Read(f.size - sizeof ft, &ft, sizeof ft) ||
+            memcmp(ft.magic, magic, 8) || ft.count > 100000 || ft.entries + (uint64_t)ft.count * sizeof(G2Entry) > f.size)
+            return false;
+        ent.resize(ft.count);
+        if (ft.count && !f.Read(ft.entries, ent.data(), ent.size() * sizeof(G2Entry))) return false;
+        name.resize(ft.count);
+        for (uint32_t i = 0; i < ft.count; i++)
+            if (!f.ReadStr(ent[i].name_off, ent[i].name_len, &name[i])) return false;
+        return true;
+    }
+};
+
+std::wstring ProfileRoot() {
+    std::wstring t = Env(L"TWOFLY_TEST_PROFILE_ROOT");
+    return t.empty() ? games::MyGames() : t;
+}
+
+// Death Rally builds its profile from %USERPROFILE% (never the redirected Documents folder).
+std::wstring G2Profile(const G2Spec& s) {
+    std::wstring t = Env(L"TWOFLY_TEST_PROFILE_ROOT");
+    if (!strcmp(s.id, "gta2")) return (t.empty() ? games::MyGames() : t) + L"\\GTA2";
+    if (t.empty()) t = Env(L"USERPROFILE") + L"\\Documents\\My Games";
+    return t + L"\\Death Rally";
+}
+
+// launcher.c own_version: the marker in the archive's DLL
+std::string G2OwnVersion(const G2Pak& p, const G2Spec& s) {
+    for (uint32_t i = 0; i < p.ft.count; i++) {
+        if (!IEq(p.name[i], s.dll) || p.ent[i].size > kMaxZip) continue;
+        std::string b;
+        if (!p.f.ReadStr(p.ent[i].data_off, p.ent[i].size, &b)) return {};
+        size_t k = b.find(s.marker);
+        while (k != std::string::npos) {
+            size_t v = k + strlen(s.marker), n = 0;
+            while (n < 20 && v + n < b.size() && (isdigit((unsigned char)b[v + n]) || b[v + n] == '.')) n++;
+            if (n && n < 20 && v + n < b.size() && b[v + n] == 0) return b.substr(v, n);
+            k = b.find(s.marker, k + 1);
+        }
+        return {};
+    }
+    return {};
+}
+
+bool G2CacheVersionOk(const std::wstring& root, const std::string& v, const G2Spec& s) {
+    std::string d = ReadWhole(root + L"\\" + util::W(v) + L"\\" + util::W(s.dll), kMaxZip);
+    return !d.empty() && DllOk(d, s.marker, v);
+}
+
+// upd_cache_best: the newest kept version above `current` with a good DLL
+std::string G2CacheBest(const std::wstring& root, const std::string& current, const G2Spec& s) {
+    std::string best;
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW((root + L"\\*").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return best;
+    do {
+        std::string n = util::N(fd.cFileName);
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || !VerOk(n) || Cmp3(n, current) <= 0) continue;
+        if (!best.empty() && Cmp3(n, best) <= 0) continue;
+        if (G2CacheVersionOk(root, n, s)) best = n;
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    return best;
+}
+
+// upd_cache_store: written to <version>.<pid>.tmp, then renamed (never half there). *created: a new folder.
+bool G2CacheStore(const std::wstring& root, const std::string& v, const std::vector<ZFile>& files, const G2Spec& s,
+                  bool* created) {
+    *created = false;
+    MkDirs(root);
+    std::wstring dst = root + L"\\" + util::W(v);
+    if (G2CacheVersionOk(root, v, s)) return true;
+    std::wstring tmp = root + L"\\" + util::W(v) + L"." + std::to_wstring(GetCurrentProcessId()) + L".tmp";
+    RemoveTree(tmp);
+    CreateDirectoryW(tmp.c_str(), nullptr);
+    bool ok = true;
+    for (const auto& f : files) {
+        if (!IEq(f.name, s.dll) && !IEq(f.name, "steam_api.dll")) continue;
+        ok = ok && WriteWhole(tmp + L"\\" + util::W(f.name), f.data);
+    }
+    if (ok) {
+        RemoveTree(dst);  // a damaged folder of that version makes way
+        ok = MoveFileExW(tmp.c_str(), dst.c_str(), 0) != 0;
+    }
+    if (!ok) {
+        Log("kan versie " + v + " niet bewaren in " + util::N(root) + " (fout " + Err() + ")");
+        RemoveTree(tmp);
+        return G2CacheVersionOk(root, v, s);
+    }
+    *created = true;
+    Log("versie " + v + " bewaard in " + util::N(dst));
+    return true;
+}
+
+// launcher.c rewrite_exe: the exe with the kept version's mod files in its archive, swapped in by renaming
+bool G2Rewrite(const std::wstring& exe, const std::wstring& root, const std::string& version, const G2Spec& s,
+               const Progress& progress, std::string* why) {
+    G2Pak p;
+    if (!p.Open(exe, s.magic)) return *why = "de exe is geen one-file build (geen archief)", false;
+    size_t nm = s.modFiles.size();
+    std::vector<std::string> repl(nm);
+    std::vector<bool> have(nm, false);
+    for (size_t i = 0; i < nm; i++) {
+        std::wstring from = root + L"\\" + util::W(version) + L"\\" + util::W(s.modFiles[i]);
+        if (!Exists(from)) continue;
+        repl[i] = ReadWhole(from, kMaxZip);
+        have[i] = !repl[i].empty();
+    }
+    if (!have[0] || !DllOk(repl[0], s.marker, version)) return *why = "de bewaarde " + std::string(s.dll) + " klopt niet", false;
+    if (!FreeSpace(exe, p.f.size + (64u << 20), why)) return false;
+
+    std::wstring suffix = util::W(s.suffix);
+    std::wstring neu = exe + L"." + suffix + L"-new";
+    std::wstring old = exe + L"." + std::to_wstring(GetCurrentProcessId()) + L"." + suffix + L"-old";
+    DeleteFileW(neu.c_str());
+    Out out;
+    if (!out.Create(neu)) return *why = "kan " + util::N(neu) + " niet schrijven (fout " + Err() + ")", false;
+    uint64_t first = UINT64_MAX;
+    for (const auto& e : p.ent) first = std::min<uint64_t>(first, std::min<uint64_t>(e.data_off, e.name_off));
+    if (first == UINT64_MAX) first = p.ft.entries;
+    uint64_t total = p.f.size ? p.f.size : 1;
+    out.tick = [&](uint64_t done) { progress((int)(done * 100 / total)); };
+    out.Copy(p.f, 0, first);  // the launcher
+    std::vector<int> add;
+    if (s.addMissing)
+        for (size_t k = 0; k < nm; k++) {
+            bool inPak = false;
+            for (const auto& n : p.name) inPak = inPak || IEq(n, s.modFiles[k]);
+            if (!inPak && have[k]) add.push_back((int)k);
+        }
+    uint32_t count = p.ft.count + (uint32_t)add.size();
+    std::vector<G2Entry> ne(count);
+    for (uint32_t i = 0; out.ok && i < p.ft.count; i++) {
+        ne[i] = p.ent[i];
+        ne[i].data_off = out.pos;
+        int r = -1;
+        for (size_t k = 0; k < nm; k++)
+            if (IEq(p.name[i], s.modFiles[k])) r = (int)k;
+        if (r >= 0 && have[r]) {
+            out.Put(repl[r].data(), repl[r].size());
+            ne[i].data_size = ne[i].size = (uint32_t)repl[r].size();
+        } else {
+            out.Copy(p.f, p.ent[i].data_off, p.ent[i].size);
+        }
+    }
+    for (size_t a = 0; out.ok && a < add.size(); a++) {
+        G2Entry& e = ne[p.ft.count + a];
+        memset(&e, 0, sizeof e);
+        e.flags = 1;  // PAK_EXTRACT
+        e.data_off = out.pos;
+        e.name_len = (uint16_t)s.modFiles[add[a]].size();
+        e.data_size = e.size = (uint32_t)repl[add[a]].size();
+        out.Put(repl[add[a]].data(), repl[add[a]].size());
+        Log(s.modFiles[add[a]] + " toegevoegd aan de exe");
+    }
+    for (uint32_t i = 0; out.ok && i < count; i++) {
+        ne[i].name_off = (uint32_t)out.pos;
+        const std::string& n = i < p.ft.count ? p.name[i] : s.modFiles[add[i - p.ft.count]];
+        out.Put(n.data(), i < p.ft.count ? p.ent[i].name_len : n.size());
+    }
+    G2Footer ft = p.ft;
+    ft.entries = out.pos;
+    ft.count = count;
+    if (out.ok) out.Put(ne.data(), ne.size() * sizeof(G2Entry));
+    if (out.ok) out.Put(&ft, sizeof ft);
+    uint64_t written = out.pos;
+    bool ok = out.Finish();
+    if (ok) {  // read back: footer, table and the new DLL
+        G2Pak chk;
+        ok = chk.Open(neu, s.magic) && chk.f.size == written && chk.ft.count == count;
+        for (uint32_t i = 0; ok && i < chk.ft.count; i++) {
+            const G2Entry& e = chk.ent[i];
+            if (e.data_off + e.size > chk.ft.entries || (i < p.ft.count && e.name_len != p.ent[i].name_len)) ok = false;
+            else if (IEq(chk.name[i], s.dll)) {
+                std::string d;
+                ok = chk.f.ReadStr(e.data_off, e.size, &d) && DllOk(d, s.marker, version);
+            }
+        }
+        if (ok && G2OwnVersion(chk, s) != version) ok = false;
+    }
+    if (!ok) {
+        *why = "schrijven van " + util::N(neu) + " mislukt (fout " + Err() + ")";
+        DeleteFileW(neu.c_str());
+        return false;
+    }
+    p.f.Close();
+    return SwapIn(exe, neu, old, 0, why);
+}
+
+struct ReleaseAsset {
+    std::string version, url, sha;
+};
+
+// upd_fetch's choice: the newest release above `current` that has <repo>-<version>.zip
+bool G2Pick(const J& list, const std::string& current, const G2Spec& s, ReleaseAsset* best) {
+    bool found = false;
+    std::vector<const J*> rels;
+    if (list.t == J::Arr)
+        for (const auto& r : list.a) rels.push_back(&r);
+    else
+        rels.push_back(&list);
+    for (const J* r : rels) {
+        std::string tag = r->GetStr("tag_name");
+        std::string v = !tag.empty() && tag[0] == 'v' ? tag.substr(1) : tag;
+        if (!VerOk(v) || Cmp3(v, current) <= 0 || (found && Cmp3(v, best->version) <= 0)) continue;
+        const J* assets = r->Get("assets");
+        if (!assets || assets->t != J::Arr) continue;
+        std::string want = "/" + std::string(s.repo) + "-" + v + ".zip";
+        for (const auto& a : assets->a) {
+            std::string u = a.GetStr("browser_download_url");
+            if (u.size() > want.size() && EndsWith(u, want)) {
+                best->version = v;
+                best->url = u;
+                std::string d = a.GetStr("digest");
+                best->sha = _strnicmp(d.c_str(), "sha256:", 7) == 0 ? Lower(d.substr(7)) : std::string();
+                found = true;
+                break;
+            }
+        }
+    }
+    return found;
+}
+
+bool G2Run(const games::Game& g, const G2Spec& s, const Progress& progress, std::string* msg) {
+    G2Pak pak;
+    if (!pak.Open(g.exe, s.magic)) return *msg = "geen one-file exe (geen archief gevonden)", false;
+    std::string own = G2OwnVersion(pak, s);
+    pak.f.Close();
+    if (own.empty()) return *msg = "versie in de exe niet gevonden", false;
+    std::wstring root = G2Profile(s) + L"\\update";
+    MkDirs(root);
+    std::string have = G2CacheBest(root, own, s);
+    Log(util::N(g.file) + ": exe " + own + (have.empty() ? "" : ", bewaard " + have) + ", profiel " + util::N(root));
+    if (have.empty()) have = own;
+
+    std::string json;
+    J list;
+    ReleaseAsset rel;
+    bool newer = false;
+    if (!HttpGet("https://api.github.com/repos/patatties/" + std::string(s.repo) + "/releases?per_page=20", &json,
+                 4u << 20, kGithubJson) ||
+        !ParseJson(json, &list)) {
+        if (have == own) return *msg = "geen antwoord van GitHub", false;
+        Log("geen antwoord van GitHub, de bewaarde versie " + have + " wordt toegepast");
+    } else {
+        newer = G2Pick(list, have, s, &rel);
+    }
+    bool created = false;
+    std::string storedVer;
+    if (newer) {
+        std::string prefix = "https://github.com/patatties/" + std::string(s.repo) + "/releases/download/";
+        if (rel.url.compare(0, prefix.size(), prefix) != 0) return *msg = "onverwacht downloadadres " + rel.url, false;
+        Log(have + " -> " + rel.version + ", download " + rel.url);
+        std::string zip;
+        if (!HttpGet(rel.url, &zip, kMaxZip, nullptr, Span(progress, 0, 30))) return *msg = "download mislukt", false;
+        if (!rel.sha.empty()) {
+            std::string hex = ShaHex(zip);
+            if (hex != rel.sha) return *msg = "SHA-256 klopt niet met GitHub", Log(*msg + ": " + hex), false;
+            Log("SHA-256 klopt met GitHub");
+        } else {
+            Log("GitHub gaf geen digest; alleen de inhoud van de zip gecontroleerd");
+        }
+        std::vector<ZFile> files;
+        if (!ZipRead(zip, &files)) return *msg = "de download is geen bruikbare zip", false;
+        bool dllOk = false;
+        for (const auto& f : files)
+            if (IEq(f.name, s.dll)) dllOk = DllOk(f.data, s.marker, rel.version);
+        if (!dllOk) return *msg = "de zip heeft geen " + std::string(s.dll) + " van versie " + rel.version, false;
+        if (!G2CacheStore(root, rel.version, files, s, &created)) return *msg = "kan de update niet bewaren", false;
+        storedVer = rel.version;
+    }
+    progress(30);
+    std::string use = G2CacheBest(root, own, s);
+    if (use.empty()) return *msg = "al up-to-date (" + own + ")", true;
+    Log("exe wordt herschreven naar " + use);
+    std::string why;
+    if (!G2Rewrite(g.exe, root, use, s, [&](int p) { progress(30 + p * 70 / 100); }, &why)) {
+        if (created) RemoveTree(root + L"\\" + util::W(storedVer));  // all or nothing
+        Log(why);
+        return *msg = why, false;
+    }
+    Log(util::N(g.exe) + " is nu " + s.repo + " " + use);
+    *msg = "bijgewerkt naar " + use;
+    return true;
+}
+
+// ================================================================ Generals (ZHOPAK01)
+
+#pragma pack(push, 1)
+struct ZEntry {
+    uint64_t data_off, size, name_off;
+    uint32_t name_len, flags;
+};
+struct ZFooter {
+    char magic[8];
+    uint64_t entries;
+    uint32_t count, flags;
+    uint64_t stub_size;
+    char version[32];
+};
+#pragma pack(pop)
+static_assert(sizeof(ZEntry) == 32 && sizeof(ZFooter) == 64, "zho pak layout");
+
+constexpr uint32_t kZhoMod = 0x2, kZhoLauncher = 0x4;
+const char kGeneralsExe[] = "generalszh.exe";
+
+struct ZPak {
+    File f;
+    ZFooter ft{};
+    std::vector<ZEntry> ent;
+    std::vector<std::string> name;
+    bool Open(const std::wstring& path) {
+        if (!f.Open(path) || f.size < sizeof ft || !f.Read(f.size - sizeof ft, &ft, sizeof ft) ||
+            memcmp(ft.magic, "ZHOPAK01", 8))
+            return false;
+        ft.version[31] = 0;
+        uint64_t table = (uint64_t)ft.count * sizeof(ZEntry);
+        if (ft.count > 100000 || ft.entries + table + sizeof ft != f.size) return false;
+        ent.resize(ft.count);
+        if (ft.count && !f.Read(ft.entries, ent.data(), (size_t)table)) return false;
+        name.resize(ft.count);
+        for (uint32_t i = 0; i < ft.count; i++) {
+            const ZEntry& e = ent[i];
+            if (e.name_len == 0 || e.name_len >= MAX_PATH || e.data_off + e.size > ft.entries ||
+                e.name_off + e.name_len > ft.entries || !f.ReadStr(e.name_off, e.name_len, &name[i]))
+                return false;
+        }
+        return true;
+    }
+    int Find(const std::string& n) const {
+        for (uint32_t i = 0; i < ft.count; i++)
+            if (IEq(name[i], n)) return (int)i;
+        return -1;
+    }
+};
+
+std::wstring GeneralsProfile() { return ProfileRoot() + L"\\Command and Conquer Generals Zero Hour"; }
+
+// update_pak_ok: right version, our game exe inside, only our own (ZHO_PAK_MOD) files
+bool ZUpdateOk(const std::wstring& path, const std::string& version) {
+    ZPak p;
+    if (!p.Open(path)) return false;
+    bool ok = version == p.ft.version && p.ft.stub_size == 0 && p.Find(kGeneralsExe) >= 0;
+    for (uint32_t i = 0; ok && i < p.ft.count; i++)
+        if (!(p.ent[i].flags & kZhoMod)) ok = false;
+    return ok;
+}
+
+// best_kept: <root>\<version>.pak, the newest above `above`
+std::string ZBestKept(const std::wstring& root, const std::string& above) {
+    std::string best;
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW((root + L"\\*.pak").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return best;
+    do {
+        std::string n = util::N(fd.cFileName);
+        if (n.size() <= 4) continue;
+        std::string v = n.substr(0, n.size() - 4);
+        if (!VerOk(v) || CmpAll(v, above) <= 0 || (!best.empty() && CmpAll(v, best) <= 0)) continue;
+        best = v;
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    return best;
+}
+
+// rewrite_thread: the update's launcher (or ours), our files with the update's over them, EA's as they are
+bool ZRewrite(const std::wstring& exe, const std::wstring& updPath, const Progress& progress, std::string* why) {
+    ZPak s, u;
+    if (!s.Open(exe) || !u.Open(updPath)) return *why = "pak niet leesbaar", false;
+    if (!FreeSpace(exe, s.f.size + (256u << 20), why)) return false;
+    std::wstring neu = exe + L".zho-new";
+    std::wstring old = exe + L"." + std::to_wstring(GetCurrentProcessId()) + L".zho-old";
+    WIN32_FILE_ATTRIBUTE_DATA a;
+    if (GetFileAttributesExW(neu.c_str(), GetFileExInfoStandard, &a)) {
+        FILETIME now;
+        GetSystemTimeAsFileTime(&now);
+        ULARGE_INTEGER t0{{a.ftLastWriteTime.dwLowDateTime, a.ftLastWriteTime.dwHighDateTime}},
+            t1{{now.dwLowDateTime, now.dwHighDateTime}};
+        if (t1.QuadPart - t0.QuadPart > 36000000000ULL) DeleteFileW(neu.c_str());
+    }
+    Out out;
+    if (!out.Create(neu, CREATE_NEW))
+        return *why = "kan " + util::N(neu) + " niet maken (fout " + Err() + "; schrijft een ander hem?)", false;
+    uint64_t total = s.f.size ? s.f.size : 1;
+    out.tick = [&](uint64_t done) { progress((int)(done * 100 / total)); };
+    std::vector<ZEntry> ne;
+    std::vector<std::string> nn;
+    int ul = -1;
+    for (uint32_t i = 0; i < u.ft.count; i++)
+        if (u.ent[i].flags & kZhoLauncher) ul = (int)i;
+    if (ul >= 0) out.Copy(u.f, u.ent[ul].data_off, u.ent[ul].size);
+    else out.Copy(s.f, 0, s.ft.stub_size);
+    uint64_t stub = out.pos;
+    for (uint32_t i = 0; out.ok && i < s.ft.count; i++) {
+        int k = u.Find(s.name[i]);
+        if (k < 0 && (s.ent[i].flags & kZhoMod)) continue;  // mod files the update dropped
+        const ZPak& src = k >= 0 ? u : s;
+        ZEntry e = k >= 0 ? u.ent[k] : s.ent[i];
+        uint64_t from = e.data_off;
+        e.data_off = out.pos;
+        ne.push_back(e);
+        nn.push_back(k >= 0 ? u.name[k] : s.name[i]);
+        out.Copy(src.f, from, e.size);
+    }
+    for (uint32_t k = 0; out.ok && k < u.ft.count; k++) {  // the update's new files
+        if ((int)k == ul || s.Find(u.name[k]) >= 0) continue;
+        ZEntry e = u.ent[k];
+        e.data_off = out.pos;
+        ne.push_back(e);
+        nn.push_back(u.name[k]);
+        out.Copy(u.f, u.ent[k].data_off, u.ent[k].size);
+    }
+    for (size_t i = 0; out.ok && i < ne.size(); i++) {
+        ne[i].name_off = out.pos;
+        ne[i].name_len = (uint32_t)nn[i].size();
+        out.Put(nn[i].data(), nn[i].size());
+    }
+    ZFooter ft = s.ft;
+    ft.entries = out.pos;
+    ft.count = (uint32_t)ne.size();
+    ft.stub_size = stub;
+    memset(ft.version, 0, sizeof ft.version);
+    snprintf(ft.version, sizeof ft.version, "%s", u.ft.version);
+    if (out.ok && !ne.empty()) out.Put(ne.data(), ne.size() * sizeof(ZEntry));
+    if (out.ok) out.Put(&ft, sizeof ft);
+    bool ok = out.Finish();
+    if (ok) {
+        ZPak chk;
+        ok = chk.Open(neu) && chk.ft.count == ne.size() && !strcmp(chk.ft.version, u.ft.version) &&
+             chk.Find(kGeneralsExe) >= 0;
+    }
+    if (!ok) {
+        *why = "schrijven van " + util::N(neu) + " mislukt (fout " + Err() + ")";
+        DeleteFileW(neu.c_str());
+        return false;
+    }
+    s.f.Close();
+    u.f.Close();
+    return SwapIn(exe, neu, old, 0, why);
+}
+
+bool GeneralsRun(const games::Game& g, const Progress& progress, std::string* msg) {
+    std::string own;
+    {
+        ZPak self;
+        if (!self.Open(g.exe)) return *msg = "geen one-file generals.exe (geen pak gevonden)", false;
+        own = self.ft.version;
+        if (self.Find(kGeneralsExe) < 0) return *msg = "generals.exe is beschadigd", false;
+    }
+    if (own.empty()) return *msg = "versie in de exe niet gevonden", false;
+    std::wstring root = GeneralsProfile() + L"\\update";
+    MkDirs(root);
+    std::string have = ZBestKept(root, own);
+    Log(util::N(g.file) + ": exe " + own + (have.empty() ? "" : ", bewaard " + have) + ", profiel " + util::N(root));
+    if (have.empty()) have = own;
+
+    std::string json;
+    J list;
+    bool found = false;
+    ReleaseAsset rel;
+    if (!HttpGet("https://api.github.com/repos/patatties/generals-zero-hour-online/releases?per_page=20", &json,
+                 8u << 20, kGithubJson) ||
+        !ParseJson(json, &list)) {
+        if (have == own) return *msg = "geen antwoord van GitHub", false;
+    } else if (list.t == J::Arr) {
+        for (const auto& r : list.a) {  // pick_release: every zh-online-<version>.pak, the newest above `have`
+            const J* assets = r.Get("assets");
+            if (!assets || assets->t != J::Arr) continue;
+            for (const auto& a : assets->a) {
+                std::string url = a.GetStr("browser_download_url");
+                std::string leaf = url.substr(url.find_last_of('/') + 1);
+                if (leaf.size() <= 14 || _strnicmp(leaf.c_str(), "zh-online-", 10) ||
+                    _stricmp(leaf.c_str() + leaf.size() - 4, ".pak"))
+                    continue;
+                std::string v = leaf.substr(10, leaf.size() - 14);
+                if (!VerOk(v) || CmpAll(v, have) <= 0 || (found && CmpAll(v, rel.version) <= 0)) continue;
+                std::string d = a.GetStr("digest");
+                rel.version = v;
+                rel.url = url;
+                rel.sha = d.rfind("sha256:", 0) == 0 && IsHex64(Lower(d.substr(7))) ? Lower(d.substr(7)) : std::string();
+                found = true;
+            }
+        }
+    }
+    bool created = false;
+    std::wstring dst;
+    if (found) {
+        Log(rel.version + " gevonden (" + rel.url + ")");
+        std::string body;
+        if (!HttpGet(rel.url, &body, 256u << 20, nullptr, Span(progress, 0, 10))) return *msg = "download mislukt", false;
+        if (!rel.sha.empty()) {
+            std::string hex = ShaHex(body);
+            if (hex != rel.sha) return Log("SHA-256 " + hex + " is niet die van GitHub " + rel.sha), *msg = "SHA-256 klopt niet met GitHub", false;
+        } else {
+            Log("geen digest van GitHub, alleen de pak gecontroleerd");
+        }
+        std::wstring tmp = root + L"\\" + util::W(rel.version) + L"." + std::to_wstring(GetCurrentProcessId()) + L".tmp";
+        dst = root + L"\\" + util::W(rel.version) + L".pak";
+        if (!WriteWhole(tmp, body)) return *msg = "kan " + util::N(tmp) + " niet schrijven", false;
+        if (!ZUpdateOk(tmp, rel.version)) {
+            DeleteFileW(tmp.c_str());
+            return *msg = "de download is geen geldige zh-online " + rel.version + " pak", false;
+        }
+        created = !Exists(dst);
+        if (!MoveFileExW(tmp.c_str(), dst.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+            DeleteFileW(tmp.c_str());
+            return *msg = "kan " + util::N(dst) + " niet bewaren (fout " + Err() + ")", false;
+        }
+        Log("bewaard: " + util::N(dst));
+    }
+    progress(10);
+    std::string use = ZBestKept(root, own);
+    std::wstring upath = root + L"\\" + util::W(use) + L".pak";
+    if (use.empty() || !ZUpdateOk(upath, use)) return *msg = "al up-to-date (" + own + ")", true;
+    std::string why;
+    if (!ZRewrite(g.exe, upath, [&](int p) { progress(10 + p * 90 / 100); }, &why)) {
+        if (created) DeleteFileW(dst.c_str());
+        Log(why);
+        return *msg = why, false;
+    }
+    Log(util::N(g.exe) + " is nu versie " + use);
+    *msg = "bijgewerkt naar " + use;
+    return true;
+}
+
+// ================================================================ CoD4 (cod4-online launcher + .dat)
+
+namespace dat {
+
+constexpr uint64_t kAlign = 4096;
+struct Entry {
+    std::string path;
+    uint64_t offset = 0, size = 0;
+};
+
+std::string NormalisePath(const std::string& p) {
+    std::string out;
+    for (char c : p) {
+        if (c == '/') c = '\\';
+        if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+        if (c == '\\' && !out.empty() && out.back() == '\\') continue;
+        out.push_back(c);
+    }
+    while (out.rfind(".\\", 0) == 0) out.erase(0, 2);
+    while (!out.empty() && out.front() == '\\') out.erase(0, 1);
+    while (!out.empty() && out.back() == '\\') out.pop_back();
+    return out;
+}
+
+bool Load(const std::wstring& path, std::vector<Entry>* entries) {
+    File f;
+    if (!f.Open(path) || f.size < 32) return false;
+    char t[32];
+    if (!f.Read(f.size - 32, t, 32) || memcmp(t, "C4ODIDX1", 8) || memcmp(t + 24, "C4ODEND1", 8)) return false;
+    uint64_t io, is;
+    memcpy(&io, t + 8, 8);
+    memcpy(&is, t + 16, 8);
+    if (io + is + 32 != f.size || is > (256u << 20)) return false;
+    std::string b;
+    if (!f.ReadStr(io, (size_t)is, &b) || b.size() < 4) return false;
+    const char *p = b.data(), *e = p + b.size();
+    uint32_t count;
+    memcpy(&count, p, 4);
+    p += 4;
+    for (uint32_t i = 0; i < count; i++) {
+        if (e - p < 2) return false;
+        uint16_t len;
+        memcpy(&len, p, 2);
+        p += 2;
+        if (e - p < len + 16) return false;
+        Entry en;
+        en.path.assign(p, len);
+        p += len;
+        memcpy(&en.offset, p, 8);
+        memcpy(&en.size, p + 8, 8);
+        p += 16;
+        if (en.offset + en.size > io) return false;
+        entries->push_back(en);
+    }
+    return true;
+}
+
+std::string Serialise(const std::vector<Entry>& entries, uint64_t indexOffset) {
+    std::string out;
+    auto put = [&](const void* v, size_t n) { out.append((const char*)v, n); };
+    uint32_t c = (uint32_t)entries.size();
+    put(&c, 4);
+    for (const auto& e : entries) {
+        uint16_t l = (uint16_t)e.path.size();
+        put(&l, 2);
+        out += e.path;
+        put(&e.offset, 8);
+        put(&e.size, 8);
+    }
+    uint64_t is = out.size();
+    out += "C4ODIDX1";
+    put(&indexOffset, 8);
+    put(&is, 8);
+    out += "C4ODEND1";
+    return out;
+}
+
+// pack.cpp AppendToDat: new data blocks plus a whole new index at the end (the old index stays valid until then)
+int Append(const std::wstring& datPath, const std::vector<std::pair<std::string, std::wstring>>& files) {
+    std::vector<Entry> entries;
+    if (!Load(datPath, &entries)) return 1;
+    HANDLE out = CreateFileW(datPath.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                             FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (out == INVALID_HANDLE_VALUE) return 2;
+    LARGE_INTEGER end{}, zero{};
+    GetFileSizeEx(out, &end);
+    SetFilePointerEx(out, zero, nullptr, FILE_END);
+    uint64_t pos = (uint64_t)end.QuadPart;
+    auto pad = [&]() {
+        uint64_t rem = pos % kAlign;
+        if (!rem) return;
+        std::vector<char> zeros((size_t)(kAlign - rem), 0);
+        DWORD w;
+        ::WriteFile(out, zeros.data(), (DWORD)zeros.size(), &w, nullptr);
+        pos += zeros.size();
+    };
+    for (const auto& f : files) {
+        pad();
+        std::string data = ReadWhole(f.second);
+        WIN32_FILE_ATTRIBUTE_DATA fa{};
+        if (!GetFileAttributesExW(f.second.c_str(), GetFileExInfoStandard, &fa)) return CloseHandle(out), 3;
+        uint64_t size = ((uint64_t)fa.nFileSizeHigh << 32) | fa.nFileSizeLow;
+        DWORD w = 0;
+        if (data.size() != size || (size && !(::WriteFile(out, data.data(), (DWORD)size, &w, nullptr) && w == size)))
+            return CloseHandle(out), 4;
+        std::string rel = NormalisePath(f.first);
+        auto it = std::find_if(entries.begin(), entries.end(), [&](const Entry& e) { return e.path == rel; });
+        if (it != entries.end()) {
+            it->offset = pos;
+            it->size = size;
+        } else {
+            entries.push_back({rel, pos, size});
+        }
+        pos += size;
+    }
+    pad();
+    std::string idx = Serialise(entries, pos);
+    DWORD written = 0;
+    BOOL ok = ::WriteFile(out, idx.data(), (DWORD)idx.size(), &written, nullptr);
+    FlushFileBuffers(out);
+    CloseHandle(out);
+    return ok && written == idx.size() ? 0 : 5;
+}
+
+}  // namespace dat
+
+std::wstring Cod4Profile() { return ProfileRoot() + L"\\Call of Duty 4 - Modern Warfare"; }
+
+std::wstring DatPathOf(const std::wstring& exe) { return exe.substr(0, exe.find_last_of(L'.')) + L".dat"; }
+
+bool SafeAssetName(const std::string& s) {
+    if (s.empty() || s.size() > 128) return false;
+    for (char c : s)
+        if (!(isalnum((unsigned char)c) || c == '.' || c == '-' || c == '_')) return false;
+    return true;
+}
+
+struct Cod4Manifest {
+    std::string version;
+    struct F { std::string sha, path, asset; uint64_t size = 0; };
+    std::vector<F> files;
+    std::string lVersion, lSha, lAsset;
+    uint64_t lSize = 0;
+    std::string xVersion, xSha, xName, xPath;
+    uint64_t xSize = 0;
+    struct XF { std::string sha, dir, name, path; uint64_t size = 0; };
+    std::vector<XF> xfiles;
+};
+
+// update.cpp FetchManifest
+bool Cod4Parse(const std::string& text, Cod4Manifest* m) {
+    std::istringstream in(text);
+    std::string line;
+    auto ghPath = [](const std::string& p) {
+        return p.rfind("/callofduty4x/CoD4x_Client_pub/releases/download/", 0) == 0 && p.find("..") == std::string::npos &&
+               p.find_first_of(" ?#%\\") == std::string::npos;
+    };
+    while (std::getline(in, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        std::istringstream ls(line);
+        std::string kind;
+        ls >> kind;
+        if (kind == "version") {
+            ls >> m->version;
+        } else if (kind == "file") {
+            Cod4Manifest::F f;
+            ls >> f.sha >> f.size >> f.path >> f.asset;
+            f.path = dat::NormalisePath(f.path);
+            if (f.sha.size() == 64 && f.path.rfind("__mod__\\", 0) == 0 && f.path.find("..") == std::string::npos &&
+                SafeAssetName(f.asset))
+                m->files.push_back(f);
+        } else if (kind == "cod4x") {
+            Cod4Manifest c;
+            ls >> c.xVersion >> c.xSha >> c.xSize >> c.xName >> c.xPath;
+            if (c.xSha.size() == 64 && c.xSize > 0 && SafeAssetName(c.xName) && SafeAssetName(c.xVersion) && ghPath(c.xPath))
+                m->xVersion = c.xVersion, m->xSha = c.xSha, m->xSize = c.xSize, m->xName = c.xName, m->xPath = c.xPath;
+        } else if (kind == "cod4xfile") {
+            Cod4Manifest::XF c;
+            std::string rel;
+            ls >> c.sha >> c.size >> rel >> c.path;
+            rel = dat::NormalisePath(rel);
+            size_t slash = rel.find('\\');
+            if (slash != std::string::npos) c.dir = rel.substr(0, slash), c.name = rel.substr(slash + 1);
+            if (c.sha.size() == 64 && c.size > 0 && (c.dir == "zone" || c.dir == "main") && SafeAssetName(c.name) &&
+                ghPath(c.path))
+                m->xfiles.push_back(c);
+        } else if (kind == "launcher") {
+            std::string v, sha, asset;
+            uint64_t size = 0;
+            ls >> v >> sha >> size >> asset;
+            if (!v.empty() && sha.size() == 64 && size > 0 && SafeAssetName(asset))
+                m->lVersion = v, m->lSha = sha, m->lSize = size, m->lAsset = asset;
+        }
+    }
+    return !m->version.empty();
+}
+
+// COD4ONLINE_VERSION as the launcher carries it: "**Feedback** (launcher v<version>)"
+std::string Cod4LauncherVersion(const std::wstring& exe) {
+    std::string b = ReadWhole(exe, 64u << 20);
+    size_t k = b.find("(launcher v");
+    if (k == std::string::npos) return {};
+    size_t v = k + 11, n = 0;
+    while (v + n < b.size() && n < 32 && (isalnum((unsigned char)b[v + n]) || b[v + n] == '.' || b[v + n] == '-')) n++;
+    return b.substr(v, n);
+}
+
+// brand.cpp BrandWithIcon: the icon of the user's own iw3mp.exe into the launcher
+struct IconCopy {
+    HANDLE update;
+    bool groupDone = false;
+};
+BOOL CALLBACK CopyIconRes(HMODULE mod, LPCWSTR type, LPWSTR name, LONG_PTR param) {
+    auto* c = reinterpret_cast<IconCopy*>(param);
+    HRSRC r = FindResourceW(mod, name, type);
+    if (!r) return TRUE;
+    HGLOBAL g = LoadResource(mod, r);
+    void* data = LockResource(g);
+    DWORD size = SizeofResource(mod, r);
+    if (!data || !size) return TRUE;
+    if (type == RT_GROUP_ICON) {
+        if (c->groupDone) return TRUE;
+        c->groupDone = true;
+        UpdateResourceW(c->update, RT_GROUP_ICON, MAKEINTRESOURCEW(1), MAKELANGID(LANG_NEUTRAL, SUBLANG_NEUTRAL), data, size);
+    } else {
+        UpdateResourceW(c->update, RT_ICON, name, MAKELANGID(LANG_NEUTRAL, SUBLANG_NEUTRAL), data, size);
+    }
+    return TRUE;
+}
+int BrandWithIcon(const std::wstring& src, const std::wstring& target) {
+    HMODULE m = LoadLibraryExW(src.c_str(), nullptr, LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE);
+    if (!m) return 2;
+    HANDLE up = BeginUpdateResourceW(target.c_str(), FALSE);
+    if (!up) return FreeLibrary(m), 3;
+    IconCopy c{up};
+    EnumResourceNamesW(m, RT_ICON, CopyIconRes, (LONG_PTR)&c);
+    EnumResourceNamesW(m, RT_GROUP_ICON, CopyIconRes, (LONG_PTR)&c);
+    FreeLibrary(m);
+    if (!c.groupDone) return EndUpdateResourceW(up, TRUE), 4;
+    return EndUpdateResourceW(up, FALSE) ? 0 : 5;
+}
+
+bool FileHasHash(const std::wstring& path, uint64_t size, const std::string& sha) {
+    std::string have = ReadWhole(path, 256u << 20);
+    return have.size() == size && ShaHex(have) == sha;
+}
+
+bool Cod4Run(const games::Game& g, const Progress& progress, std::string* msg) {
+    std::wstring myGames = Cod4Profile();
+    MkDirs(myGames);
+    std::string text;
+    Cod4Manifest m;
+    if (!HttpGet("https://github.com/patatties/cod4-online/releases/latest/download/mod-manifest.txt", &text, 64 * 1024,
+                 nullptr) ||
+        !Cod4Parse(text, &m))
+        return *msg = "geen update-informatie van GitHub", false;
+    const std::string kAsset = "https://github.com/patatties/cod4-online/releases/latest/download/";
+    progress(5);
+
+    // 1. the launcher (SelfUpdate: when the release's version differs from this launcher's)
+    std::string local = Cod4LauncherVersion(g.exe), launcher;
+    bool needLauncher = !m.lVersion.empty() && m.lVersion != local && local.find("-dev") == std::string::npos;
+    Log("CoD4: launcher " + (local.empty() ? std::string("?") : local) + ", release " + m.lVersion + ", mod " + m.version);
+    if (needLauncher) {
+        if (!HttpGet(kAsset + m.lAsset, &launcher, 64u << 20, nullptr, Span(progress, 5, 40, m.lSize)) ||
+            launcher.size() != m.lSize || ShaHex(launcher) != m.lSha)
+            return *msg = "launcher-download mislukt of hash klopt niet", false;
+    }
+    // 2. mod files in the .dat (ApplyMod): only what differs, all or nothing
+    std::wstring datPath = DatPathOf(g.exe);
+    if (!Exists(datPath)) return *msg = "de .dat naast de exe ontbreekt", false;
+    if (CloudOnly(datPath)) return *msg = "de .dat staat alleen online in OneDrive", false;
+    std::vector<dat::Entry> index;
+    if (!dat::Load(datPath, &index)) return *msg = "de .dat is niet leesbaar", false;
+    File datFile;
+    datFile.Open(datPath);
+    struct ModBytes {
+        std::string path, asset, data;
+    };
+    std::vector<ModBytes> mods;
+    for (const auto& f : m.files) {
+        const dat::Entry* e = nullptr;
+        for (const auto& x : index)
+            if (x.path == f.path) e = &x;
+        std::string cur;
+        if (e && e->size == f.size && e->size <= (256u << 20) && datFile.ReadStr(e->offset, (size_t)e->size, &cur) &&
+            ShaHex(cur) == f.sha)
+            continue;
+        std::string body;
+        if (!HttpGet(kAsset + f.asset, &body, 64u << 20, nullptr) || body.size() != f.size || ShaHex(body) != f.sha)
+            return *msg = "download mislukt of hash klopt niet: " + f.asset, false;
+        mods.push_back({f.path, f.asset, body});
+    }
+    datFile.Close();
+    progress(60);
+    // 3. CoD4x (ApplyCod4x), when launcher.ini does not switch it off
+    std::string ini = ReadWhole(myGames + L"\\launcher.ini", 1 << 20);
+    bool cod4x = true;
+    {
+        std::istringstream li(ini);
+        std::string l;
+        while (std::getline(li, l)) {
+            while (!l.empty() && (l.back() == '\r' || l.back() == ' ')) l.pop_back();
+            if (l.rfind("cod4x=", 0) == 0) cod4x = l.substr(6) != "0";
+        }
+    }
+    std::string xdll;
+    std::vector<std::pair<std::vector<std::wstring>, std::string>> xwrites;  // targets, bytes
+    std::vector<std::wstring> xdeletes;
+    bool xdllNeeded = false;
+    if (cod4x && !m.xName.empty()) {
+        std::wstring dll = myGames + L"\\cod4x\\" + util::W(m.xName);
+        if (!FileHasHash(dll, m.xSize, m.xSha)) {
+            if (!HttpGet("https://github.com" + m.xPath, &xdll, 64u << 20, nullptr) || xdll.size() != m.xSize ||
+                ShaHex(xdll) != m.xSha)
+                return *msg = "CoD4x-download mislukt of hash klopt niet", false;
+            xdllNeeded = true;
+        }
+        for (const auto& f : m.xfiles) {
+            std::wstring rel = util::W(f.dir) + L"\\" + util::W(f.name);
+            std::vector<std::wstring> targets = {myGames + L"\\cod4x\\CallofDuty4MW\\" + rel};
+            if (f.dir == "zone") targets.push_back(myGames + L"\\" + rel);
+            else if (FileHasHash(myGames + L"\\" + rel, f.size, f.sha)) xdeletes.push_back(myGames + L"\\" + rel);
+            bool current = true;
+            for (const auto& t : targets) current = current && FileHasHash(t, f.size, f.sha);
+            if (current) continue;
+            std::string body;
+            if (!HttpGet("https://github.com" + f.path, &body, 64u << 20, nullptr) || body.size() != f.size ||
+                ShaHex(body) != f.sha)
+                return *msg = "CoD4x-bestand mislukt of hash klopt niet: " + f.name, false;
+            xwrites.emplace_back(targets, body);
+        }
+    }
+    progress(80);
+
+    // apply: the exe first (with the game icon), then the .dat; a failing .dat puts the old exe back
+    std::wstring exe = g.exe, fresh = exe + L".new", old = exe + L".old";
+    bool swapped = false;
+    if (needLauncher) {
+        if (!WriteWhole(fresh, launcher)) return *msg = "kan de nieuwe launcher niet naast de oude zetten", false;
+        std::wstring icon = myGames + L"\\cache\\iw3mp.exe";
+        if (Exists(icon) && BrandWithIcon(icon, fresh) != 0) Log("icoon zetten mislukt, launcher werkt zonder CoD-icoon");
+        DeleteFileW(old.c_str());
+        if (!MoveFileExW(exe.c_str(), old.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+            DeleteFileW(fresh.c_str());
+            return *msg = "kan de launcher niet hernoemen (fout " + Err() + ")", false;
+        }
+        if (!MoveFileExW(fresh.c_str(), exe.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+            MoveFileExW(old.c_str(), exe.c_str(), MOVEFILE_REPLACE_EXISTING);
+            DeleteFileW(fresh.c_str());
+            return *msg = "kan de nieuwe launcher niet plaatsen", false;
+        }
+        swapped = true;
+        Log("launcher bijgewerkt van " + local + " naar " + m.lVersion);
+    }
+    if (!mods.empty()) {
+        std::wstring staging = myGames + L"\\update-staging";
+        MkDirs(staging);
+        std::vector<std::pair<std::string, std::wstring>> toAppend;
+        bool ok = true;
+        for (const auto& md : mods) {
+            std::wstring file = staging + L"\\" + util::W(md.asset);
+            ok = ok && WriteWhole(file, md.data);
+            toAppend.emplace_back(md.path, file);
+        }
+        int rc = ok ? dat::Append(datPath, toAppend) : 9;
+        for (const auto& f : toAppend) DeleteFileW(f.second.c_str());
+        if (rc != 0) {
+            if (swapped) {
+                MoveFileExW(exe.c_str(), fresh.c_str(), MOVEFILE_REPLACE_EXISTING);
+                MoveFileExW(old.c_str(), exe.c_str(), MOVEFILE_REPLACE_EXISTING);
+                DeleteFileW(fresh.c_str());
+            }
+            return *msg = "bijwerken van de .dat mislukt (code " + std::to_string(rc) + ")", false;
+        }
+        Log(std::to_string(mods.size()) + " modbestand(en) toegevoegd aan de .dat");
+    }
+    if (swapped && !DeleteFileW(old.c_str())) Log("de oude launcher blijft als .old staan (de launcher ruimt hem op)");
+    if (cod4x && !m.xName.empty()) {
+        std::wstring dir = myGames + L"\\cod4x";
+        MkDirs(dir);
+        if (xdllNeeded && !WriteWhole(dir + L"\\" + util::W(m.xName), xdll)) Log("CoD4x kon niet worden bewaard");
+        WriteWhole(dir + L"\\pinned.txt", m.xSha + " " + m.xName + " " + m.xVersion + "\n");
+        for (const auto& d : xdeletes) DeleteFileW(d.c_str());
+        for (const auto& w : xwrites)
+            for (const auto& t : w.first) {
+                MkDirs(t.substr(0, t.find_last_of(L'\\')));
+                if (!WriteWhole(t, w.second)) Log("kan " + util::N(t) + " niet schrijven");
+            }
+    }
+    WriteWhole(myGames + L"\\mod-version.txt", m.version);
+    *msg = "bijgewerkt naar " + m.version;
+    return true;
+}
+
+// ================================================================ CoD2 (cod2-online)
+
+#pragma pack(push, 1)
+struct C2Footer {
+    uint64_t indexOffset, indexSize;
+    uint8_t indexSha[32];
+    uint32_t formatVersion, reserved;
+    char magic[8];
+};
+#pragma pack(pop)
+static_assert(sizeof(C2Footer) == 64, "cod2 footer");
+
+struct C2File {
+    std::string path;
+    uint64_t size = 0;
+    uint8_t sha[32] = {};
+    uint32_t firstChunk = 0;
+};
+struct C2Chunk {
+    uint64_t offset = 0;
+    uint32_t csize = 0;
+    uint8_t method = 0;
+};
+struct C2Index {
+    uint32_t chunkSize = 0, flags = 0;
+    std::string modVersion, args;
+    std::vector<C2File> files;
+    std::vector<C2Chunk> chunks;
+};
+
+struct Rd {
+    const uint8_t* p;
+    size_t n;
+    bool ok = true;
+    bool Take(size_t k) { return k <= n || (ok = false); }
+    uint32_t U32() {
+        if (!Take(4)) return 0;
+        uint32_t x = Rd32(p);
+        p += 4, n -= 4;
+        return x;
+    }
+    uint64_t U64() {
+        uint64_t lo = U32(), hi = U32();
+        return lo | hi << 32;
+    }
+    uint8_t U8() {
+        if (!Take(1)) return 0;
+        n--;
+        return *p++;
+    }
+    std::string Str() {
+        uint32_t l = U32();
+        if (!ok || !Take(l)) return {};
+        std::string s((const char*)p, l);
+        p += l, n -= l;
+        return s;
+    }
+    void Bytes(void* d, size_t k) {
+        if (!Take(k)) return;
+        memcpy(d, p, k);
+        p += k, n -= k;
+    }
+};
+
+bool C2SafeRel(const std::string& s) {
+    if (s.empty() || s[0] == '\\' || s[0] == '/' || s.find(':') != std::string::npos) return false;
+    size_t i = 0;
+    while (i <= s.size()) {
+        size_t j = s.find_first_of("\\/", i);
+        if (j == std::string::npos) j = s.size();
+        std::string part = s.substr(i, j - i);
+        if (part.empty() || part == "." || part == ".." || part.back() == '.' || part.back() == ' ') return false;
+        i = j + 1;
+    }
+    return true;
+}
+
+bool C2Parse(const std::string& d, C2Index& ix) {
+    Rd r{(const uint8_t*)d.data(), d.size()};
+    if (r.U32() != 0x31584449u) return false;
+    ix.chunkSize = r.U32();
+    ix.flags = r.U32();
+    uint32_t nf = r.U32(), nc = r.U32();
+    if (!r.ok || ix.chunkSize < 4096 || ix.chunkSize > (64u << 20) || nf > 1000000 || nc > 4000000) return false;
+    ix.modVersion = r.Str();
+    ix.args = r.Str();
+    ix.files.resize(nf);
+    ix.chunks.resize(nc);
+    for (auto& f : ix.files) {
+        f.path = r.Str();
+        f.size = r.U64();
+        r.Bytes(f.sha, 32);
+        f.firstChunk = r.U32();
+    }
+    for (auto& c : ix.chunks) {
+        c.offset = r.U64();
+        c.csize = r.U32();
+        c.method = r.U8();
+    }
+    if (!r.ok) return false;
+    for (auto& f : ix.files) {
+        if (!C2SafeRel(f.path)) return false;
+        uint64_t n = (f.size + ix.chunkSize - 1) / ix.chunkSize;
+        if ((uint64_t)f.firstChunk + n > nc) return false;
+    }
+    return true;
+}
+
+std::string C2Serialize(const C2Index& ix) {
+    std::string v;
+    auto p32 = [&](uint32_t x) { v.append((const char*)&x, 4); };
+    auto p64 = [&](uint64_t x) { v.append((const char*)&x, 8); };
+    auto ps = [&](const std::string& s) { p32((uint32_t)s.size()), v += s; };
+    p32(0x31584449u);
+    p32(ix.chunkSize);
+    p32(ix.flags);
+    p32((uint32_t)ix.files.size());
+    p32((uint32_t)ix.chunks.size());
+    ps(ix.modVersion);
+    ps(ix.args);
+    for (auto& f : ix.files) {
+        ps(f.path);
+        p64(f.size);
+        v.append((const char*)f.sha, 32);
+        p32(f.firstChunk);
+    }
+    for (auto& c : ix.chunks) {
+        p64(c.offset);
+        p32(c.csize);
+        v.push_back((char)c.method);
+    }
+    return v;
+}
+
+std::string HexB(const uint8_t* p, size_t n) {
+    static const char* d = "0123456789abcdef";
+    std::string s;
+    for (size_t i = 0; i < n; i++) s += d[p[i] >> 4], s += d[p[i] & 15];
+    return s;
+}
+
+struct C2Payload {
+    std::wstring exe;
+    uint64_t exeSize = 0;
+    C2Footer ft{};
+    C2Index ix;
+    std::string id;
+};
+
+// launcher.cpp OpenPayload
+bool C2Open(const std::wstring& exe, C2Payload& p) {
+    File f;
+    if (!f.Open(exe) || f.size <= sizeof(C2Footer)) return false;
+    p.exe = exe;
+    p.exeSize = f.size;
+    C2Footer& ft = p.ft;
+    if (!f.Read(f.size - sizeof ft, &ft, sizeof ft) || memcmp(ft.magic, "COD2ONLP", 8) || ft.formatVersion != 1 ||
+        ft.indexSize >= (256u << 20) || ft.indexOffset + ft.indexSize + sizeof ft != f.size)
+        return false;
+    std::string idx;
+    if (!f.ReadStr(ft.indexOffset, (size_t)ft.indexSize, &idx)) return false;
+    Sha s;
+    s.Update(idx.data(), idx.size());
+    uint8_t sha[32];
+    s.Final(sha);
+    if (memcmp(sha, ft.indexSha, 32) || !C2Parse(idx, p.ix)) return false;
+    p.id = HexB(sha, 8);
+    return true;
+}
+
+uint64_t C2DataStart(const C2Payload& p) {
+    uint64_t s = p.ft.indexOffset;
+    for (auto& c : p.ix.chunks) s = std::min(s, c.offset);
+    return s;
+}
+
+// LAUNCHER_VERSION: the VS_FIXEDFILEINFO of the stub (FILEVERSION LAUNCHER_VERSION_NUM)
+std::string C2LauncherVersion(const C2Payload& p) {
+    uint64_t stub = C2DataStart(p);
+    if (stub < 64 || stub > (64u << 20)) return {};
+    File f;
+    std::string b;
+    if (!f.Open(p.exe) || !f.ReadStr(0, (size_t)stub, &b)) return {};
+    for (size_t k = b.find("\xBD\x04\xEF\xFE"); k != std::string::npos && k + 16 <= b.size();
+         k = b.find("\xBD\x04\xEF\xFE", k + 1)) {
+        const uint8_t* q = (const uint8_t*)b.data() + k;
+        uint32_t ms = Rd32(q + 8), ls = Rd32(q + 12);
+        return std::to_string(ms >> 16) + "." + std::to_string(ms & 0xFFFF) + "." + std::to_string(ls >> 16);
+    }
+    return {};
+}
+
+// RebuildExe: new stub + the same chunk bytes + the index with every chunk offset moved
+bool C2Rebuild(const C2Payload& p, const std::string& stub, const std::wstring& out, std::string& newId,
+               const Progress& progress, std::string& err) {
+    File src;
+    if (!src.Open(p.exe)) return err = "kan de exe niet lezen", false;
+    uint64_t dataStart = C2DataStart(p);
+    if (dataStart < 64 || dataStart > p.ft.indexOffset) return err = "payload onleesbaar", false;
+    int64_t delta = (int64_t)stub.size() - (int64_t)dataStart;
+    Out o;
+    if (!o.Create(out)) return err = "kan " + util::N(out) + " niet maken (fout " + Err() + ")", false;
+    uint64_t total = p.ft.indexOffset - dataStart;
+    o.tick = [&](uint64_t done) { progress(total ? (int)(done * 100 / total) : 100); };
+    o.Put(stub.data(), stub.size());
+    o.Copy(src, dataStart, total);
+    C2Index ix = p.ix;
+    for (auto& c : ix.chunks) c.offset = (uint64_t)((int64_t)c.offset + delta);
+    std::string idx = C2Serialize(ix);
+    C2Footer nf{};
+    nf.indexOffset = (uint64_t)((int64_t)p.ft.indexOffset + delta);
+    nf.indexSize = idx.size();
+    Sha s;
+    s.Update(idx.data(), idx.size());
+    s.Final(nf.indexSha);
+    nf.formatVersion = 1;
+    memcpy(nf.magic, "COD2ONLP", 8);
+    o.Put(idx.data(), idx.size());
+    o.Put(&nf, sizeof nf);
+    if (!o.Finish()) {
+        DeleteFileW(out.c_str());
+        return err = "schrijven mislukt (fout " + Err() + ")", false;
+    }
+    // check like a start would: footer, index hash, same files, first and last chunk bytes
+    C2Payload q;
+    bool good = C2Open(out, q) && q.ix.files.size() == p.ix.files.size() && q.ft.indexOffset == nf.indexOffset;
+    if (good && !p.ix.chunks.empty()) {
+        File a, b;
+        good = a.Open(p.exe) && b.Open(out);
+        for (size_t ci : {(size_t)0, p.ix.chunks.size() - 1}) {
+            if (!good) break;
+            size_t n = std::min<size_t>(p.ix.chunks[ci].csize, 1 << 20);
+            std::string x, y;
+            good = a.ReadStr(p.ix.chunks[ci].offset, n, &x) && b.ReadStr(q.ix.chunks[ci].offset, n, &y) && x == y;
+        }
+    }
+    if (!good) {
+        DeleteFileW(out.c_str());
+        return err = "de herbouwde exe klopt niet", false;
+    }
+    newId = q.id;
+    return true;
+}
+
+struct ModFile {
+    std::string path, sha;
+    uint64_t size = 0;
+};
+struct ModDir {
+    std::wstring dir;
+    std::string ver, pkg, pkgSha;
+    uint64_t pkgSize = 0;
+    std::vector<ModFile> files;
+};
+
+bool ModPathOk(const std::string& p) {
+    std::string l = Lower(p);
+    for (char c : l)
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.' || c == '/'))
+            return false;
+    if (l == "mss32.dll") return true;
+    return l.size() > 14 && l.compare(0, 8, "patches/") == 0 && l.compare(l.size() - 6, 6, ".patch") == 0 &&
+           l.find('/', 8) == std::string::npos && l.find("..") == std::string::npos;
+}
+
+bool ParseModManifest(const std::string& text, ModDir& m) {
+    J j;
+    if (!ParseJson(text, &j) || j.t != J::Obj) return false;
+    const J* fmt = j.Get("format");
+    if (!fmt || fmt->t != J::Num || fmt->n != 1) return false;
+    std::vector<int> v;
+    if (!ParseVer(j.GetStr("version"), v)) return false;
+    m.ver = VerStr(v);
+    m.pkg = j.GetStr("package");
+    m.pkgSha = j.GetStr("package_sha256");
+    const J* ps = j.Get("package_size");
+    m.pkgSize = ps && ps->t == J::Num && ps->n > 0 ? (uint64_t)ps->n : 0;
+    if (m.pkg.empty() || m.pkg.size() > 100 || m.pkg.find_first_of("/\\?#:") != std::string::npos || !IsHex64(m.pkgSha) ||
+        !m.pkgSize || m.pkgSize > (64u << 20))
+        return false;
+    const J* fl = j.Get("files");
+    if (!fl || fl->t != J::Arr || fl->a.empty() || fl->a.size() > 16) return false;
+    m.files.clear();
+    for (const auto& e : fl->a) {
+        ModFile f;
+        f.path = e.GetStr("path");
+        f.sha = e.GetStr("sha256");
+        const J* sz = e.Get("size");
+        if (!ModPathOk(f.path) || !IsHex64(f.sha) || !sz || sz->t != J::Num || sz->n < 0 || sz->n > (64u << 20))
+            return false;
+        f.size = (uint64_t)sz->n;
+        for (auto& c : f.path)
+            if (c == '/') c = '\\';
+        for (auto& o : m.files)
+            if (IEq(o.path, f.path)) return false;
+        m.files.push_back(f);
+    }
+    return true;
+}
+
+bool LoadModDir(const std::wstring& dir, ModDir& m) {
+    m = ModDir();
+    m.dir = dir;
+    if (!ParseModManifest(ReadWhole(dir + L"\\.manifest.json", 1 << 20), m)) return false;
+    for (auto& f : m.files) {
+        uint64_t sz;
+        std::string hx;
+        if (!FileSha(dir + L"\\" + util::W(f.path), &sz, &hx) || sz != f.size || hx != f.sha) return false;
+    }
+    return true;
+}
+
+bool ParsePackage(const std::string& d, std::vector<std::pair<std::string, std::string>>& out) {
+    if (d.size() < 12 || d.compare(0, 8, "C2MODPK1") != 0) return false;
+    size_t i = 8;
+    uint32_t n;
+    memcpy(&n, d.data() + i, 4);
+    i += 4;
+    if (n == 0 || n > 16) return false;
+    for (uint32_t k = 0; k < n; k++) {
+        if (i + 2 > d.size()) return false;
+        uint16_t pl;
+        memcpy(&pl, d.data() + i, 2);
+        i += 2;
+        if (!pl || pl > 200 || i + pl + 8 > d.size()) return false;
+        std::string path = d.substr(i, pl);
+        i += pl;
+        uint64_t sz;
+        memcpy(&sz, d.data() + i, 8);
+        i += 8;
+        if (sz > d.size() - i) return false;
+        out.emplace_back(path, d.substr(i, (size_t)sz));
+        i += (size_t)sz;
+    }
+    return i == d.size();
+}
+
+// update.h FindInstalled: the newest valid mod\<version> above base; prune: stage dirs, invalid and old ones go
+bool FindInstalled(const std::wstring& modRoot, const std::string& baseVer, ModDir& best, bool prune) {
+    struct Ent {
+        std::vector<int> v;
+        ModDir m;
+    };
+    std::vector<Ent> good;
+    std::vector<std::wstring> trash;
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW((modRoot + L"\\*").c_str(), &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || !wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L".."))
+                continue;
+            std::wstring dir = modRoot + L"\\" + fd.cFileName;
+            if (!wcsncmp(fd.cFileName, L".stage-", 7)) {
+                trash.push_back(dir);
+                continue;
+            }
+            std::vector<int> v, base;
+            if (fd.cFileName[0] == L'.' || !ParseVer(util::N(fd.cFileName), v)) continue;
+            ParseVer(baseVer, base);
+            Ent e;
+            if (VerCmp(v, base) <= 0 || !LoadModDir(dir, e.m) || VerStr(v) != e.m.ver || util::N(fd.cFileName) != e.m.ver) {
+                trash.push_back(dir);
+                continue;
+            }
+            e.v = v;
+            good.push_back(std::move(e));
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    std::sort(good.begin(), good.end(), [](const Ent& a, const Ent& b) { return VerCmp(a.v, b.v) > 0; });
+    for (size_t i = 2; i < good.size(); i++) trash.push_back(good[i].m.dir);
+    if (prune)
+        for (auto& t : trash) {
+            Log("CoD2: weg " + util::N(t));
+            RemoveTree(t);
+        }
+    if (good.empty()) return false;
+    best = good[0].m;
+    return true;
+}
+
+bool AssetUrlOk(const std::string& url) {
+    if (url.rfind("https://", 0) != 0) return false;
+    std::string host = Lower(url.substr(8, url.find('/', 8) - 8));
+    auto ends = [&](const std::string& suf) { return host.size() > suf.size() && EndsWith(host, suf); };
+    return host == "github.com" || ends(".github.com") || ends(".githubusercontent.com");
+}
+
+std::wstring Cod2Root() { return LocalAppDataRoot() + L"\\CoD2-Online"; }
+
+struct Mutex {
+    HANDLE h = nullptr;
+    bool held = false;
+    Mutex(const std::wstring& name, DWORD ms) {
+        h = CreateMutexW(nullptr, FALSE, name.c_str());
+        held = h && WaitForSingleObject(h, ms) != WAIT_TIMEOUT;
+    }
+    ~Mutex() {
+        if (held) ReleaseMutex(h);
+        if (h) CloseHandle(h);
+    }
+};
+
+bool Cod2Run(const games::Game& g, const Progress& progress, std::string* msg) {
+    C2Payload p;
+    if (!C2Open(g.exe, p)) return *msg = "geen one-file CoD2Online.exe (geen payload)", false;
+    std::wstring cacheRoot = Cod2Root() + L"\\cache", modRoot = Cod2Root() + L"\\mod";
+    std::string baseVer = p.ix.modVersion.empty() ? "0" : p.ix.modVersion;
+    std::string launcherVer = C2LauncherVersion(p);
+    Log("CoD2: launcher " + (launcherVer.empty() ? std::string("?") : launcherVer) + ", payload mod " + baseVer + " (" + p.id +
+        ")");
+
+    std::string body;
+    J rel;
+    if (!HttpGet("https://api.github.com/repos/patatties/cod2-online/releases/latest", &body, 1 << 20,
+                 L"Accept: application/vnd.github+json, application/octet-stream, */*\r\n") ||
+        !ParseJson(body, &rel) || rel.t != J::Obj)
+        return *msg = "geen antwoord van GitHub", false;
+    const J* assets = rel.Get("assets");
+    if (!assets || assets->t != J::Arr) return *msg = "release zonder bestanden", false;
+    auto assetUrl = [&](const std::string& name) {
+        for (const auto& a : assets->a)
+            if (a.GetStr("name") == name && AssetUrlOk(a.GetStr("browser_download_url"))) return a.GetStr("browser_download_url");
+        return std::string();
+    };
+    std::string mu = assetUrl("manifest.json"), mtext;
+    if (mu.empty() || !HttpGet(mu, &mtext, 256 << 10, nullptr)) return *msg = "manifest.json niet beschikbaar", false;
+    J mj;
+    if (!ParseJson(mtext, &mj) || mj.t != J::Obj) return *msg = "manifest.json onleesbaar", false;
+    progress(3);
+
+    // 1. launcher (LauncherSelfUpdate)
+    std::string stub, lver;
+    const J* l = mj.Get("launcher");
+    if (l && l->t == J::Obj) {
+        std::vector<int> v;
+        std::string file = l->GetStr("file"), sha = l->GetStr("sha256");
+        const J* sz = l->Get("size");
+        if (!ParseVer(l->GetStr("version"), v) || file != "CoD2Online-Launcher.exe" || !IsHex64(sha) || !sz ||
+            sz->t != J::Num || sz->n < 4096 || sz->n > (32 << 20)) {
+            Log("CoD2: launcher in manifest ongeldig");
+        } else if (VerNewer(VerStr(v), launcherVer.empty() ? "0" : launcherVer)) {
+            lver = VerStr(v);
+            std::string eu = assetUrl(file);
+            if (eu.empty()) return *msg = "launcher-bestand ontbreekt in de release", false;
+            std::string why;
+            if (!FreeSpace(g.exe, p.exeSize + (256ull << 20), &why)) return *msg = why, false;
+            if (!HttpGet(eu, &stub, (size_t)sz->n + 1, nullptr, Span(progress, 3, 8, (uint64_t)sz->n)) ||
+                stub.size() != (size_t)sz->n || ShaHex(stub) != sha || stub.compare(0, 2, "MZ") != 0)
+                return *msg = "launcher-download mislukt of hash klopt niet", false;
+            if (stub.size() >= 64 && !memcmp(stub.data() + stub.size() - 8, "COD2ONLP", 8))
+                return *msg = "gedownloade launcher draagt een payload, geweigerd", false;
+        } else {
+            Log("CoD2: launcher " + launcherVer + " is actueel (release " + VerStr(v) + ")");
+        }
+    }
+
+    // 2. mod (UpdateCheck + InstallRelease), staged until the exe is in place
+    Mutex lock(L"Local\\CoD2OnlineUpdate", 15000);
+    ModDir active;
+    bool installed = FindInstalled(modRoot, baseVer, active, true);
+    std::string cur = installed ? active.ver : baseVer;
+    std::wstring stage;
+    ModDir m;
+    std::vector<int> tagv;
+    ParseVer(rel.GetStr("tag_name"), tagv);
+    if (VerNewer(VerStr(tagv), cur)) {
+        if (!ParseModManifest(mtext, m)) return *msg = "manifest.json ongeldig", false;
+        if (VerStr(tagv) != m.ver) return *msg = "manifest-versie " + m.ver + " is niet de tag", false;
+        if (VerNewer(m.ver, cur)) {
+            std::string pu = assetUrl(m.pkg), pkg;
+            if (pu.empty()) return *msg = "pakket " + m.pkg + " ontbreekt", false;
+            if (!HttpGet(pu, &pkg, (size_t)m.pkgSize + 1, nullptr, Span(progress, 8, 12, m.pkgSize)) || pkg.size() != m.pkgSize)
+                return *msg = "download van het modpakket mislukt", false;
+            if (ShaHex(pkg) != m.pkgSha) return *msg = "SHA-256 van het modpakket klopt niet", false;
+            std::vector<std::pair<std::string, std::string>> ents;
+            if (!ParsePackage(pkg, ents) || ents.size() != m.files.size()) return *msg = "pakket past niet bij het manifest", false;
+            MkDirs(modRoot);
+            stage = modRoot + L"\\.stage-" + util::W(m.ver) + L"-" + std::to_wstring(GetCurrentProcessId());
+            RemoveTree(stage);
+            MkDirs(stage);
+            bool good = true;
+            for (auto& f : m.files) {
+                const std::string* data = nullptr;
+                for (auto& e : ents) {
+                    std::string pth = e.first;
+                    for (auto& c : pth)
+                        if (c == '/') c = '\\';
+                    if (IEq(pth, f.path)) data = &e.second;
+                }
+                if (!data || data->size() != f.size || ShaHex(*data) != f.sha) {
+                    good = false;
+                    break;
+                }
+                std::wstring dst = stage + L"\\" + util::W(f.path);
+                MkDirs(dst.substr(0, dst.find_last_of(L'\\')));
+                good = good && WriteWhole(dst, *data);
+            }
+            ModDir chk;
+            good = good && WriteWhole(stage + L"\\.manifest.json", mtext) && LoadModDir(stage, chk);
+            if (!good) {
+                RemoveTree(stage);
+                return *msg = "modbestanden kloppen niet met het manifest", false;
+            }
+            Log("CoD2: mod " + cur + " -> " + m.ver + " klaargezet");
+        }
+    } else {
+        Log("CoD2: mod " + cur + " is actueel (release " + VerStr(tagv) + ")");
+    }
+    progress(12);
+    if (stub.empty() && stage.empty()) return *msg = "al up-to-date", true;
+
+    // apply: the exe (long copy), then the mod folder; a failing mod rename puts the old exe back
+    std::wstring exe = g.exe, neu = exe + L".new", old = exe + L".old";
+    std::string newId, oldId = p.id;
+    bool swapped = false;
+    if (!stub.empty()) {
+        std::string err;
+        DeleteFileW(neu.c_str());
+        if (!C2Rebuild(p, stub, neu, newId, [&](int x) { progress(12 + x * 86 / 100); }, err)) {
+            if (!stage.empty()) RemoveTree(stage);
+            return *msg = "launcher-update mislukt: " + err, false;
+        }
+        SetFileAttributesW(old.c_str(), FILE_ATTRIBUTE_NORMAL);
+        DeleteFileW(old.c_str());
+        if (!MoveFileExW(exe.c_str(), old.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+            DeleteFileW(neu.c_str());
+            if (!stage.empty()) RemoveTree(stage);
+            return *msg = "kan de exe niet hernoemen (fout " + Err() + ")", false;
+        }
+        if (!MoveFileExW(neu.c_str(), exe.c_str(), 0)) {
+            MoveFileExW(old.c_str(), exe.c_str(), 0);
+            DeleteFileW(neu.c_str());
+            if (!stage.empty()) RemoveTree(stage);
+            return *msg = "kan de nieuwe exe niet plaatsen", false;
+        }
+        swapped = true;
+        Log("CoD2: launcher " + launcherVer + " -> " + lver + " (payload id " + oldId + " -> " + newId + ")");
+    }
+    if (!stage.empty()) {
+        std::wstring target = modRoot + L"\\" + util::W(m.ver);
+        if (IsDir(target)) RemoveTree(target);
+        ModDir out;
+        if (!MoveFileExW(stage.c_str(), target.c_str(), 0) || !LoadModDir(target, out)) {
+            Log("CoD2: mod-map plaatsen mislukt (fout " + Err() + ")");
+            RemoveTree(stage);
+            RemoveTree(target);
+            if (swapped) {
+                MoveFileExW(exe.c_str(), neu.c_str(), MOVEFILE_REPLACE_EXISTING);
+                MoveFileExW(old.c_str(), exe.c_str(), MOVEFILE_REPLACE_EXISTING);
+                DeleteFileW(neu.c_str());
+            }
+            return *msg = "mod-update kon niet worden geplaatst", false;
+        }
+        Log("CoD2: mod " + m.ver + " geinstalleerd in " + util::N(target));
+        FindInstalled(modRoot, baseVer, active, true);  // prune as the launcher does after an install
+    }
+    if (swapped) {
+        // the extracted game files stay valid: only the chunk offsets changed
+        std::wstring oc = cacheRoot + L"\\" + util::W(oldId), nc = cacheRoot + L"\\" + util::W(newId);
+        if (IsDir(oc) && !IsDir(nc)) {
+            Mutex mtx(L"Local\\CoD2OnlineExtract-" + util::W(oldId), 10000);
+            if (mtx.held && MoveFileExW(oc.c_str(), nc.c_str(), 0)) Log("CoD2: cache " + oldId + " bewaard als " + newId);
+            else Log("CoD2: cache hernoemen mislukt: de game pakt zijn bestanden opnieuw uit");
+        }
+        if (!DeleteFileW(old.c_str())) Log("CoD2: de oude exe blijft als .old staan (de launcher ruimt hem op)");
+    }
+    progress(100);
+    *msg = "bijgewerkt" + std::string(stage.empty() ? "" : " naar " + m.ver) + (lver.empty() ? "" : " (launcher " + lver + ")");
+    return true;
+}
+
+std::string Cod2LocalVersion(const games::Game& g) {
+    C2Payload p;
+    if (!C2Open(g.exe, p)) return {};
+    std::string base = p.ix.modVersion.empty() ? "0" : p.ix.modVersion;
+    ModDir best;
+    if (FindInstalled(Cod2Root() + L"\\mod", base, best, false)) return best.ver;
+    return p.ix.modVersion;
+}
+
+// ================================================================ FIFA 98 (patch build)
+
+#pragma pack(push, 1)
+struct FFooter {
+    char magic[8];
+    uint64_t entries;
+    uint32_t count, mode;
+};
+#pragma pack(pop)
+
+bool FifaFooter(const std::wstring& exe, FFooter* ft) {
+    File f;
+    return f.Open(exe) && f.size > sizeof *ft && f.Read(f.size - sizeof *ft, ft, sizeof *ft) && !memcmp(ft->magic, "F98PAK01", 8);
+}
+
+bool FifaRun(const games::Game& g, const Progress& progress, std::string* msg) {
+    FFooter ft;
+    if (!FifaFooter(g.exe, &ft)) return *msg = "geen FIFA98-online exe", false;
+    if (ft.mode != 1) return *msg = "deze FIFA98.exe (volledige build) werkt zichzelf niet bij", false;
+    std::string json;
+    J rel;
+    if (!HttpGet("https://api.github.com/repos/patatties/fifa98-online/releases/latest", &json, 4u << 20, kGithubJson) ||
+        !ParseJson(json, &rel))
+        return *msg = "geen antwoord van GitHub", false;
+    std::string tag = rel.GetStr("tag_name"), url, digest;
+    if (const J* assets = rel.Get("assets"))
+        for (const auto& a : assets->a)
+            if (a.GetStr("browser_download_url").find("/FIFA98.exe") != std::string::npos) {
+                url = a.GetStr("browser_download_url");
+                digest = a.GetStr("digest");
+                break;
+            }
+    if (tag.empty() || url.empty()) return *msg = "release zonder FIFA98.exe", false;
+    std::string sha = digest.rfind("sha256:", 0) == 0 ? Lower(digest.substr(7)) : std::string();
+    uint64_t sz;
+    std::string mine;
+    if (!sha.empty() && FileSha(g.exe, &sz, &mine) && mine == sha) return *msg = "al up-to-date (" + tag + ")", true;
+    if (!g.localVersion.empty() && Cmp3(tag, g.localVersion) <= 0)
+        return *msg = "al up-to-date (" + g.localVersion + ", nieuwste " + tag + ")", true;
+    Log("FIFA 98: " + g.localVersion + " -> " + tag + ", download " + url);
+    std::string exe;
+    if (!HttpGet(url, &exe, 64u << 20, nullptr, Span(progress, 0, 90))) return *msg = "download mislukt", false;
+    FFooter nf;
+    if (exe.size() < 4096 || (memcpy(&nf, exe.data() + exe.size() - sizeof nf, sizeof nf), memcmp(nf.magic, "F98PAK01", 8)) ||
+        nf.mode != 1)
+        return *msg = "de download is geen FIFA98.exe (patch build)", false;
+    if (!sha.empty() && ShaHex(exe) != sha) return *msg = "SHA-256 klopt niet met GitHub", false;
+    std::wstring neu = g.exe + L".new", old = g.exe + L".old";
+    if (!WriteWhole(neu, exe)) return *msg = "kan niet schrijven naast FIFA98.exe (fout " + Err() + ")", false;
+    std::string why;
+    if (!SwapIn(g.exe, neu, old, MOVEFILE_REPLACE_EXISTING, &why)) return *msg = why, false;
+    *msg = "bijgewerkt naar " + (tag[0] == 'v' ? tag.substr(1) : tag);
+    return true;
+}
+
+}  // namespace
+
+// ---------------------------------------------------------------- public
+
+std::wstring LocalAppDataRoot() {
+    std::wstring t = Env(L"TWOFLY_TEST_LOCALAPPDATA");
+    return t.empty() ? Env(L"LOCALAPPDATA") : t;
+}
+
+bool RunningFrom(const std::wstring& exe) {
+    wchar_t want[MAX_PATH * 2];
+    if (!GetLongPathNameW(exe.c_str(), want, MAX_PATH * 2)) wcsncpy(want, exe.c_str(), MAX_PATH * 2 - 1), want[MAX_PATH * 2 - 1] = 0;
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return false;
+    PROCESSENTRY32W pe;
+    pe.dwSize = sizeof pe;
+    bool found = false;
+    for (BOOL more = Process32FirstW(snap, &pe); more && !found; more = Process32NextW(snap, &pe)) {
+        HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pe.th32ProcessID);
+        if (!h) continue;
+        wchar_t img[MAX_PATH * 2];
+        DWORD len = MAX_PATH * 2;
+        if (QueryFullProcessImageNameW(h, 0, img, &len) && _wcsicmp(img, want) == 0) found = true;
+        CloseHandle(h);
+    }
+    CloseHandle(snap);
+    return found;
+}
+
+std::string Blocker(const games::Game& g) {
+    if (!g.profile) return "onbekende game";
+    if (g.cloudOnly) return "staat alleen online in OneDrive";
+    std::string id = g.profile->id;
+    if (id == "fifa98") {
+        FFooter ft;
+        if (!FifaFooter(g.exe, &ft)) return "geen FIFA98-online exe";
+        if (ft.mode != 1) return "volledige build: werkt zichzelf niet bij";
+    } else if (id == "cod4") {
+        std::wstring d = DatPathOf(g.exe);
+        if (!Exists(d)) return "de .dat naast de exe ontbreekt";
+        if (CloudOnly(d)) return "de .dat staat alleen online in OneDrive";
+    } else if (id == "gta2" || id == "deathrally") {
+        G2Pak p;
+        if (!p.Open(g.exe, id == "gta2" ? kGta2.magic : kDeathRally.magic)) return "geen one-file exe";
+    } else if (id == "generals") {
+        ZPak p;
+        if (!p.Open(g.exe)) return "geen one-file exe";
+    } else if (id == "cod2") {
+        C2Payload p;
+        if (!C2Open(g.exe, p)) return "geen one-file exe";
+    }
+    return {};
+}
+
+std::string LocalVersion(const games::Game& g) {
+    if (!g.profile || g.cloudOnly) return {};
+    std::string id = g.profile->id;
+    if (id == "gta2" || id == "deathrally") {
+        const G2Spec& s = id == "gta2" ? kGta2 : kDeathRally;
+        G2Pak p;
+        if (!p.Open(g.exe, s.magic)) return {};
+        std::string own = G2OwnVersion(p, s);
+        if (own.empty()) return {};
+        std::string kept = G2CacheBest(G2Profile(s) + L"\\update", own, s);
+        return kept.empty() ? own : kept;  // the launcher runs (and writes itself to) the newest kept version
+    }
+    if (id == "generals") {
+        ZPak p;
+        if (!p.Open(g.exe) || !p.ft.version[0]) return {};
+        std::string own = p.ft.version;
+        std::wstring root = GeneralsProfile() + L"\\update";
+        std::string kept = ZBestKept(root, own);
+        if (!kept.empty() && ZUpdateOk(root + L"\\" + util::W(kept) + L".pak", kept)) return kept;
+        return own;
+    }
+    if (id == "cod2") return Cod2LocalVersion(g);
+    return {};
+}
+
+bool Run(const games::Game& g, const std::function<void(int)>& progress, std::string* msg) {
+    std::string block = Blocker(g);
+    if (!block.empty()) return *msg = block, false;
+    if (RunningFrom(g.exe)) return *msg = "de game draait nog: sluit hem eerst", false;
+    std::string id = g.profile->id;
+    Log("start voor " + util::N(g.exe) + " (lokaal " + g.localVersion + ", nieuwste " + g.latestVersion + ")");
+    bool ok = false;
+    try {
+        if (id == "gta2") ok = G2Run(g, kGta2, progress, msg);
+        else if (id == "deathrally") ok = G2Run(g, kDeathRally, progress, msg);
+        else if (id == "generals") ok = GeneralsRun(g, progress, msg);
+        else if (id == "cod4") ok = Cod4Run(g, progress, msg);
+        else if (id == "cod2") ok = Cod2Run(g, progress, msg);
+        else if (id == "fifa98") ok = FifaRun(g, progress, msg);
+        else *msg = "geen updater voor deze game";
+    } catch (const std::exception& e) {
+        *msg = std::string("interne fout: ") + e.what();
+        ok = false;
+    }
+    Log(util::N(g.file) + ": " + (ok ? "klaar, " : "mislukt, ") + *msg);
+    return ok;
+}
+
+}  // namespace gameupdate

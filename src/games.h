@@ -26,9 +26,6 @@ struct Profile {
     // Version as the game itself reports it (preferred over scanning the exe), all under Documents\My Games:
     const wchar_t* versionFile = nullptr;  // a file holding just the version (CoD4: mod-version.txt)
     const wchar_t* updateDir = nullptr;    // folder with one sub folder per downloaded version (highest wins)
-    // UPDATEN on the card: switch that only updates and exits (run hidden). nullptr = the game has none:
-    // UPDATEN then opens the game's own launcher, which updates itself at start.
-    const wchar_t* updateArgs = nullptr;
 };
 
 const std::vector<Profile>& Profiles();
@@ -43,6 +40,7 @@ struct Game {
     bool cloudOnly = false;            // OneDrive placeholder: starting it downloads it first
     std::string localVersion;          // read from the exe ("" = unknown)
     std::string latestVersion;         // newest GitHub release ("" = unknown)
+    std::string updateBlock;           // why UPDATEN cannot work for this exe ("" = it can; gameupdate.cpp)
 };
 
 // Every .exe in the folder and one level of subfolders, known games first. TwoFly itself is skipped.
@@ -52,7 +50,7 @@ std::vector<Game> Scan(const std::wstring& folder);
 // newest release from GitHub (cached for 15 minutes in My Games\TwoFly\cache\releases.txt).
 void ReadVersions(Game& g);
 
-// Documents\My Games (the parent of TwoFly's own data folder).
+// Documents\My Games (the parent of TwoFly's own data folder); TWOFLY_TEST_PROFILE_ROOT replaces it in tests.
 std::wstring MyGames();
 
 // "0.4.39" < "0.4.87"; unknown parts count as 0.

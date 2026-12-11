@@ -9,7 +9,9 @@
 The opening screen is a tribute to the TwoFly CD-ROM from the nineties. After "Ik accepteer dit" there are four tabs:
 
 - **GAMES**: every game in the folder, its version against the newest GitHub release, SPELEN (start without the
-  game's own pre-launcher), Instellingen (open the game's own pre-launcher) and UPDATEN when an update is ready.
+  game's own pre-launcher), Instellingen (open the game's own pre-launcher) and UPDATEN when an update is ready:
+  TwoFly then updates the game itself (progress on the card, the game is never started), exactly like the game's
+  own updater would (`src/gameupdate.cpp`).
 - **JOIN**: one list of Steam lobbies, LAN games and internet servers of all games, with a game filter and a
   source filter (ALLES, STEAM, LAN, INTERNET, FAVORIETEN). Favourites (button, right-click menu or
   Adres... for an ip:port) stay listed with their saved name when they are offline. JOIN starts the right game
@@ -52,6 +54,7 @@ TwoFly updates itself at start from the latest GitHub release of this repo (see 
 | Steam | `src/steamworker.cpp` | `TwoFly.exe --steam-worker` runs as a child process as Spacewar (AppID 480, like the games), lists the lobbies of every game tag plus friends' lobbies and their "connect" string, and prints them as lines. Read-only (no lobby, no rich presence, no networking), so it keeps running next to a game |
 | LAN / internet | `src/servers.cpp` | CoD4 and CoD2 master servers and LAN (Quake 3 `getservers`/`getinfo`), GTA2 Online LAN query, Death Rally and Generals LAN announcements (listen only), favourites file |
 | Self-update | `src/update.cpp` | Incremental: `twofly-manifest.txt` of the latest release lists every file with SHA-256 and size; only what differs is downloaded, the exe is swapped via `.new`/`.old` and TwoFly restarts |
+| Game updates | `src/gameupdate.cpp` | UPDATEN per game, the same downloads, checks and result as its own updater: GTA2 / Death Rally (release zip, mod DLLs kept in `My Games\<game>\update\<v>`, archive in the exe rewritten), Generals (`zh-online-<v>.pak` kept in `update\`, exe pak rewritten), CoD4 (`mod-manifest.txt`: launcher, mod files appended to the `.dat`, CoD4x in My Games), CoD2 (`manifest.json`: launcher stub rebuilt into the exe, mod in `%LOCALAPPDATA%\CoD2-Online\mod\<v>`), FIFA 98 (patch build only: exe from the release). All or nothing; a running game is never touched |
 | Feedback | `src/feedback.cpp` | Message plus zipped logs (last 1 MB per file, Windows `tar.exe`) to a Discord webhook |
 
 Steam lobby tags: `game=cod4online`, `game=cod2online`, `game=death-rally-online`, `game=gta2-online`,
@@ -74,6 +77,9 @@ Test switches: `TWOFLY_GAMES_DIR=<folder>`, `TWOFLY_TAB=games|join|host|instelli
 `TWOFLY_NOUPDATE=1`, `TWOFLY_UPDATE_URL=<folder or URL>` (release folder for update tests),
 `TWOFLY_FEEDBACK_DRYRUN=1` (writes the request to `My Games\TwoFly\feedback-dryrun.txt` instead of sending;
 `TwoFly.exe --feedback-dryrun` builds one without UI).
+`TWOFLY_TEST_UPDATEGAME=<game id>` (presses UPDATEN on that card once the versions are known),
+`TWOFLY_TEST_PROFILE_ROOT=<folder>` (replaces `Documents\My Games` for the games' profiles) and
+`TWOFLY_TEST_LOCALAPPDATA=<folder>` (replaces `%LOCALAPPDATA%` for CoD2) keep update tests away from real profiles.
 
 ## Build
 
@@ -94,4 +100,4 @@ redistributable, as in the game repos.
 - Hosting from the form for Death Rally, Generals and FIFA 98, and the GTA2 map/type/bots: chosen in the game.
 - "Who may join" for CoD4 (always public) and invite-only for CoD2.
 - Internet server lists for the games without a master server (they use Steam lobbies), and FIFA 98's LAN list.
-- An update-only switch in the games: UPDATEN opens the game's own launcher, which updates itself at start.
+- UPDATEN for the full FIFA98.exe build (it has no updater of its own; only the patch build updates).

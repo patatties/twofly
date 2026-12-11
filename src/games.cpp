@@ -10,6 +10,7 @@
 #include <map>
 #include <mutex>
 
+#include "gameupdate.h"
 #include "util.h"
 
 namespace games {
@@ -193,6 +194,9 @@ std::vector<Game> Scan(const std::wstring& folder) {
 }
 
 std::wstring MyGames() {
+    wchar_t test[MAX_PATH];
+    DWORD n = GetEnvironmentVariableW(L"TWOFLY_TEST_PROFILE_ROOT", test, MAX_PATH);
+    if (n && n < MAX_PATH) return std::wstring(test, n);
     std::wstring d = util::DataDir();
     return d.substr(0, d.find_last_of(L'\\'));
 }
@@ -227,6 +231,10 @@ void ReadVersions(Game& g) {
             FindClose(h);
         }
     }
+    // Exact: what the game's own launcher would run (version in the exe's archive, kept updates, CoD2's mod folder).
+    std::string exact = gameupdate::LocalVersion(g);
+    if (!exact.empty()) g.localVersion = exact;
+    if (g.profile) g.updateBlock = gameupdate::Blocker(g);
     if (g.profile) g.latestVersion = LatestRelease(g.profile->repo);
 }
 
