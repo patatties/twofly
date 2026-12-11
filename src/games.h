@@ -70,17 +70,29 @@ using Env = std::vector<std::pair<std::wstring, std::wstring>>;
 struct Choice {
     const wchar_t* id;
     const wchar_t* label;
+    bool ok = true;  // false: listed, but the game cannot do it yet (picking it falls back)
 };
 
 // The fields of the HOST form a game can really take from TwoFly. A field that is off is chosen in the game.
+// Hosting from TwoFly is for LAN and Steam only (no public internet servers): every game shows the Netwerk
+// choice (lan, steam) and, for Steam, who may join (all, friends, invite). netEnabled/whoEnabled say whether
+// TwoFly can pass that choice to the game today.
 struct HostForm {
-    bool name = false, map = false, type = false, max = false, pass = false, who = false, net = false;
+    bool name = false, map = false, type = false, max = false, pass = false;
+    bool netEnabled = false, whoEnabled = false;
     std::vector<Choice> maps, types, whos, nets;
     std::vector<int> maxes;
     int defaultMax = 0;
     const wchar_t* note = L"";  // what still has to be chosen in the game
 };
 const HostForm& HostFormFor(const std::string& id);
+
+// GTA2 hosts over the connection last chosen in GTA2 itself: protocol_selected in
+// My Games\GTA2\gta2-settings.ini (read only). 0 LAN, 1 Steam (iedereen), 2 Steam (vrienden), -1 unknown.
+int Gta2Protocol();
+
+// What the Netwerk / Wie mag joinen choice means for this game right now ("" = nothing to say).
+std::wstring HostNetNote(const std::string& id, const std::wstring& net, const std::wstring& who);
 
 // Form values by key: name, map, type, max, pass, who, net (ids from the Choice lists).
 using HostValues = std::map<std::string, std::wstring>;

@@ -20,9 +20,12 @@ The opening screen is a tribute to the TwoFly CD-ROM from the nineties. After "I
   `twofly.ini` [join]. Favourites (button, right-click menu or
   Adres... for an ip:port) stay listed with their saved name when they are offline. JOIN starts the right game
   straight into that lobby or server where the game allows it.
-- **HOST**: per game a form with only the settings that game takes from the command line (name, map, game type,
-  max players, password, who may join, network); HOST starts the game straight into hosting. The last choices
-  are kept per game (not the password).
+- **HOST**: hosting from TwoFly is for LAN and Steam, not for public internet servers. Every form starts with
+  **Netwerk** (LAN or Steam) and, for Steam, **Wie mag joinen** (Iedereen, Alleen vrienden, Alleen op uitnodiging);
+  what a game cannot take from TwoFly yet is greyed out with a one-line note. Then only the settings that game
+  takes from the command line (name, map, game type, max players, password); HOST starts the game straight into
+  hosting. The last choices are kept per game in `host.ini` (not the password). GTA2 shows the connection last
+  chosen in GTA2 itself (`protocol_selected` in `My Games\GTA2\gta2-settings.ini`, read only).
 - **INSTELLINGEN**: TwoFly's own update (check and install), the log folder, and "debuglogs sturen" to the
   makers' Discord channel (a dialog shows exactly what leaves the computer first).
 
@@ -58,7 +61,7 @@ TwoFly updates itself at start from the latest GitHub release of this repo (see 
 | Steam | `src/steamworker.cpp` | `TwoFly.exe --steam-worker` runs as a child process as Spacewar (AppID 480, like the games), lists the lobbies of every game tag plus friends' lobbies and their "connect" string, and prints them as lines. Read-only (no lobby, no rich presence, no networking), so it keeps running next to a game |
 | LAN / internet | `src/servers.cpp` | CoD4 and CoD2 master servers and LAN (Quake 3 `getservers`/`getinfo`), GTA2 Online LAN query, Death Rally and Generals LAN announcements (listen only), favourites file |
 | Self-update | `src/update.cpp` | Incremental: `twofly-manifest.txt` of the latest release lists every file with SHA-256 and size; only what differs is downloaded, the exe is swapped via `.new`/`.old` and TwoFly restarts |
-| Game updates | `src/gameupdate.cpp` | UPDATEN per game, the same downloads, checks and result as its own updater: GTA2 / Death Rally (release zip, mod DLLs kept in `My Games\<game>\update\<v>`, archive in the exe rewritten), Generals (`zh-online-<v>.pak` kept in `update\`, exe pak rewritten), CoD4 (`mod-manifest.txt`: launcher, mod files appended to the `.dat`, CoD4x in My Games), CoD2 (`manifest.json`: launcher stub rebuilt into the exe, mod in `%LOCALAPPDATA%\CoD2-Online\mod\<v>`), FIFA 98 (patch build only: exe from the release). All or nothing; a running game is never touched |
+| Game updates | `src/gameupdate.cpp` | UPDATEN per game, the same downloads, checks and result as its own updater: GTA2 / Death Rally (release zip, mod DLLs kept in `My Games\<game>\update\<v>`, archive in the exe rewritten), Generals (`zh-online-<v>.pak` kept in `update\`, exe pak rewritten), CoD4 (`mod-manifest.txt`: launcher, mod files appended to the `.dat`, CoD4x in My Games), CoD2 (`manifest.json`: launcher stub rebuilt into the exe, mod in `%LOCALAPPDATA%\CoD2-Online\mod\<v>`), FIFA 98 (patch build only: `FIFA98.exe --update-only` hidden from 0.3.0, else exe from the release; the full build says it cannot update yet). All or nothing; a running game is never touched |
 | Feedback | `src/feedback.cpp` | Message plus zipped logs (last 1 MB per file, Windows `tar.exe`) to a Discord webhook |
 
 Steam lobby tags: `game=cod4online`, `game=cod2online`, `game=death-rally-online`, `game=gta2-online`,
@@ -68,12 +71,12 @@ What each game can do from TwoFly today:
 
 | Game | LAN list | Internet list | Join LAN/internet | Join Steam | Host from the form |
 |---|---|---|---|---|---|
-| CoD4 | yes (getinfo broadcast) | yes (Activision + CoD4x masters) | `+connect ip:port` | no (opens the game) | name, map, type, max, password |
-| CoD2 | yes | yes (Activision master) | `+connect ip:port` | `+connect_lobby` | all fields, no invite-only |
-| GTA2 | yes (G2D1 query) | no | `-N` + `GTA2_NET_JOIN=lan:ip` | `-N` + `GTA2_NET_JOIN=steam:id` | password (rest in the game) |
+| CoD4 | yes (getinfo broadcast) | yes (Activision + CoD4x masters) | `+connect ip:port` | no (opens the game) | name, map, type, max, password; always LAN + public Steam |
+| CoD2 | yes | yes (Activision master) | `+connect ip:port` | `+connect_lobby` | LAN (`--lan`, `steam_host 0`) or Steam (`--steam`, `steam_host 1`, `steam_friendsonly`), all fields, no invite-only |
+| GTA2 | yes (G2D1 query) | no | `-N` + `GTA2_NET_JOIN=lan:ip` | `-N` + `GTA2_NET_JOIN=steam:id` | password; network as last chosen in GTA2 (rest in the game) |
 | Death Rally | yes (listens to adverts) | no | no (opens the game) | `+connect_lobby` (untested) | no |
 | Generals | yes (listens to announces, 11 s) | no | no (opens the game) | `-steamJoin` | no |
-| FIFA 98 | no | no | no | no | no |
+| FIFA 98 | no | no | `-join lan:ip` (0.3.0+) | `-join steam:<lobby>` (0.3.0+) | `-host lan\|steam -who all\|friends -name` (0.3.0+) |
 
 Test switches: `TWOFLY_GAMES_DIR=<folder>`, `TWOFLY_TAB=games|join|host|instellingen`,
 `TWOFLY_SOURCE=alles|steam|lan|internet|favorieten`, `TWOFLY_HOSTGAME=<game id>`, `TWOFLY_TESTMODE=1` (no focus),
@@ -102,7 +105,9 @@ redistributable, as in the game repos.
 
 - Joining a CoD4 Steam lobby from TwoFly (the CoD4 launcher has no command line for it), and LAN/IP joins for
   Death Rally and Generals: TwoFly opens the game and you pick the game in its own list.
-- Hosting from the form for Death Rally, Generals and FIFA 98, and the GTA2 map/type/bots: chosen in the game.
-- "Who may join" for CoD4 (always public) and invite-only for CoD2.
+- Hosting from the form for Death Rally and Generals, and the GTA2 map/type/bots: chosen in the game.
+- Netwerk and "who may join" for CoD4 (always LAN + public Steam), choosing the GTA2 network from TwoFly (pick it
+  once in GTA2), and invite-only for every game.
 - Internet server lists for the games without a master server (they use Steam lobbies), and FIFA 98's LAN list.
-- UPDATEN for the full FIFA98.exe build (it has no updater of its own; only the patch build updates).
+- UPDATEN for the full FIFA98.exe build (it does not update itself yet; only the patch build does, via
+  `FIFA98.exe --update-only` from 0.3.0, older exes through TwoFly's copy of its updater).

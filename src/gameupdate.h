@@ -10,7 +10,8 @@
 //                      the .dat, CoD4x files, mod-version.txt
 //   CoD2               launcher stub swapped into the exe (.new/.old, cache\<payload id> renamed), mod package ->
 //                      %LOCALAPPDATA%\CoD2-Online\mod\<version>
-//   FIFA 98            patch build only: FIFA98.exe from the latest release (.new/.old)
+//   FIFA 98            patch build only: "FIFA98.exe --update-only" (0.3.0+, hidden, exit code), older exes:
+//                      FIFA98.exe from the latest release (.new/.old). The full build does not update itself yet
 // All or nothing: everything is downloaded and checked first; a failure leaves the game as it was.
 //
 // Test overrides: TWOFLY_TEST_PROFILE_ROOT (instead of Documents\My Games, also for Death Rally's

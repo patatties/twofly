@@ -40,7 +40,7 @@ namespace {
 // (CLAUDE.md, Releasen); the CD joke stays last.
 const wchar_t* const kFeatures[] = {
     L"1 lobby-browser voor Steam, LAN en internet",
-    L"hosten vanuit TwoFly",
+    L"hosten via LAN en Steam vanuit TwoFly",
     L"automatische updates",
     L"games bijwerken vanuit TwoFly",
     L"debuglogs naar Discord",
@@ -799,7 +799,8 @@ void PaintGames(HDC dc, const RECT& cr) {
         } else if (pending) {
             st = L"Versie ophalen...";
         } else if (UpdateReady(g) && !g.updateBlock.empty()) {
-            st = L"Update: " + W(g.updateBlock);
+            // a block that is a whole sentence (e.g. the full FIFA build) is shown as it is
+            st = isupper((unsigned char)g.updateBlock[0]) ? W(g.updateBlock) : L"Update: " + W(g.updateBlock);
             sc = kAmber;
             stFont = g_fSmall;
         } else if (UpdateReady(g)) {
@@ -1181,12 +1182,42 @@ struct FieldRow {
 
 std::vector<FieldRow> HostRows() {
     const games::HostForm* f = CurrentForm();
+    // Netwerk first: hosting from TwoFly is LAN or Steam (never a public internet server).
     std::vector<FieldRow> rows = {
+        {L"Netwerk", g_hNet, f != nullptr},           {L"Wie mag joinen (Steam)", g_hWho, f != nullptr},
         {L"Naam van de server", g_hName, f && f->name}, {L"Map", g_hMap, f && f->map},
         {L"Speltype", g_hType, f && f->type},           {L"Max. spelers", g_hMax, f && f->max},
-        {L"Wachtwoord (optioneel)", g_hPass, f && f->pass}, {L"Wie mag joinen", g_hWho, f && f->who},
-        {L"Netwerk", g_hNet, f && f->net}};
+        {L"Wachtwoord (optioneel)", g_hPass, f && f->pass}};
     return rows;
+}
+
+std::wstring ComboId(HWND h, const std::vector<games::Choice>& list) {
+    int i = (int)SendMessageW(h, CB_GETCURSEL, 0, 0);
+    return i >= 0 && i < (int)list.size() ? std::wstring(list[i].id) : std::wstring();
+}
+
+int ComboIndex(const std::vector<games::Choice>& list, const std::wstring& id) {
+    for (size_t i = 0; i < list.size(); ++i)
+        if (id == list[i].id) return (int)i;
+    return -1;
+}
+
+// Netwerk / Wie mag joinen: enabled only where the game takes the choice from TwoFly; who only for Steam.
+void UpdateNetControls() {
+    const games::HostForm* f = CurrentForm();
+    if (!f) return;
+    bool steam = ComboId(g_hNet, f->nets) == L"steam";
+    EnableWindow(g_hNet, f->netEnabled);
+    EnableWindow(g_hWho, f->whoEnabled && steam);
+}
+
+// The choice as it stands, remembered per game in host.ini (GTA2: shown from GTA2's own setting instead).
+void SaveNetChoice() {
+    const games::HostForm* f = CurrentForm();
+    if (!f) return;
+    std::wstring sec = W(g_games[g_hostPick].profile->id);
+    util::IniSet(L"host.ini", sec, L"net", ComboId(g_hNet, f->nets));
+    util::IniSet(L"host.ini", sec, L"who", ComboId(g_hWho, f->whos));
 }
 
 void ComboFill(HWND h, const std::vector<games::Choice>& list, const std::wstring& pick) {
@@ -1215,12 +1246,22 @@ void FillHostForm() {
     wchar_t user[128] = L"TwoFly";
     DWORD un = 128;
     GetUserNameW(user, &un);
-    SetWindowTextW(g_hName, ini(L"name", (std::wstring(user) + L"'s server").c_str()).c_str());
+    // FIFA 98: the name is the player name
+    std::wstring defName = sec == L"fifa98" ? std::wstring(user) : std::wstring(user) + L"'s server";
+    SetWindowTextW(g_hName, ini(L"name", defName.c_str()).c_str());
     SetWindowTextW(g_hPass, L"");
     ComboFill(g_hMap, f->maps, ini(L"map", L""));
     ComboFill(g_hType, f->types, ini(L"type", L""));
-    ComboFill(g_hWho, f->whos, ini(L"who", L""));
-    ComboFill(g_hNet, f->nets, ini(L"net", L""));
+    std::wstring net = ini(L"net", L"lan"), who = ini(L"who", L"all");
+    if (sec == L"gta2") {  // GTA2 hosts over what was last chosen in GTA2 itself: show that
+        int cur = games::Gta2Protocol();
+        if (cur >= 0) net = cur == 0 ? L"lan" : L"steam", who = cur == 2 ? L"friends" : L"all";
+    }
+    if (!f->whoEnabled) who = L"all";  // CoD4: always public; the rest: not from TwoFly yet
+    if (ComboIndex(f->whos, who) < 0 || !f->whos[ComboIndex(f->whos, who)].ok) who = L"all";
+    ComboFill(g_hWho, f->whos, who);
+    ComboFill(g_hNet, f->nets, net);
+    UpdateNetControls();
     std::vector<games::Choice> maxes;
     static std::vector<std::wstring> keep;  // labels must outlive the combo fill
     keep.clear();
@@ -1293,16 +1334,29 @@ void PaintHost(HDC dc, const RECT& cr) {
         ry += S(40);
     }
     const games::HostForm* form = CurrentForm();
-    std::wstring note = form ? form->note : L"";
-    if (!note.empty()) {
-        Text(dc, note, Rc(l.x, ry + S(6), r, ry + S(80)), g_fSmall, kMuted, DT_LEFT | DT_WORDBREAK);
-        ry += S(70);
-    }
-    Text(dc,
-         L"Je speelt zelf mee. Zodra je game open staat, zien je vrienden hem in TwoFly onder JOIN, en in Steam "
-         L"onder \"Join game\". TwoFly blijft open terwijl je speelt.",
-         Rc(l.x, ry + S(6), r, ry + S(60)), g_fSmall, kMuted, DT_LEFT | DT_WORDBREAK);
+    std::string id = g.profile->id;
+    std::wstring net = form ? ComboId(g_hNet, form->nets) : L"", who = form ? ComboId(g_hWho, form->whos) : L"";
     int by = l.panel.bottom - S(22) - S(54);
+    // Notes stay left of the HOST button; each is measured so they never overlap.
+    int nr = r - S(220);
+    auto note = [&](const std::wstring& t, COLORREF c) {
+        if (t.empty()) return;
+        RECT m = Rc(l.x, 0, nr, 0);
+        SelectObject(dc, g_fSmall);
+        DrawTextW(dc, t.c_str(), -1, &m, DT_LEFT | DT_WORDBREAK | DT_CALCRECT);
+        Text(dc, t, Rc(l.x, ry, nr, ry + (m.bottom - m.top) + S(2)), g_fSmall, c, DT_LEFT | DT_WORDBREAK);
+        ry += (m.bottom - m.top) + S(8);
+    };
+    ry += S(2);
+    note(games::HostNetNote(id, net, who), kText);
+    note(form ? form->note : L"", kMuted);
+    note(!form || !form->netEnabled ? L"Je speelt zelf mee. Zodra je game open staat, zien anderen hem in TwoFly onder JOIN. "
+                                       L"TwoFly blijft open terwijl je speelt."
+         : net == L"lan" && id != "cod4" ? L"Je speelt zelf mee. Spelers op je netwerk zien je game in TwoFly onder JOIN (LAN). "
+                         L"TwoFly blijft open terwijl je speelt."
+                       : L"Je speelt zelf mee. Zodra je game open staat, zien je vrienden hem in TwoFly onder JOIN, "
+                         L"en in Steam onder \"Join game\". TwoFly blijft open terwijl je speelt.",
+         kMuted);
     Button(dc, Rc(r - S(200), by, r, by + S(54)), L"HOST", true, kHostGo, g_hostPick, g_fBig);
 }
 
@@ -1324,10 +1378,13 @@ void HostGo(int index) {
         if (i >= 0 && i < (int)f.maxes.size()) v["max"] = std::to_wstring(f.maxes[i]);
     }
     if (f.pass) v["pass"] = GetText(g_hPass);
-    if (f.who) v["who"] = pick(g_hWho, f.whos);
-    if (f.net) v["net"] = pick(g_hNet, f.nets);
-    for (const char* k : {"name", "map", "type", "max", "who", "net"})  // never the password
+    v["net"] = pick(g_hNet, f.nets);
+    v["who"] = pick(g_hWho, f.whos);
+    if (v["net"] != L"steam" || !f.whoEnabled) v["who"] = L"all";
+    for (const char* k : {"name", "map", "type", "max"})  // never the password
         if (v.count(k)) util::IniSet(L"host.ini", sec, W(k).c_str(), v[k]);
+    util::IniSet(L"host.ini", sec, L"net", pick(g_hNet, f.nets));
+    util::IniSet(L"host.ini", sec, L"who", pick(g_hWho, f.whos));
     std::wstring args;
     games::Env env;
     games::HostCommand(p, v, &args, &env);
@@ -1965,6 +2022,20 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                     g_search = buf;
                     g_scroll = 0;
                     SaveJoinPrefs();
+                    InvalidateRect(h, nullptr, FALSE);
+                }
+                return 0;
+            }
+            if ((LOWORD(wp) == IDC_H_NET || LOWORD(wp) == IDC_H_WHO) && HIWORD(wp) == CBN_SELCHANGE) {
+                if (const games::HostForm* f = CurrentForm()) {
+                    static int lastWho = 0;
+                    int i = (int)SendMessageW(g_hWho, CB_GETCURSEL, 0, 0);
+                    if (i >= 0 && i < (int)f->whos.size() && !f->whos[i].ok)  // e.g. invite-only: not yet
+                        SendMessageW(g_hWho, CB_SETCURSEL, lastWho < (int)f->whos.size() ? lastWho : 0, 0);
+                    else if (i >= 0)
+                        lastWho = i;
+                    UpdateNetControls();
+                    SaveNetChoice();
                     InvalidateRect(h, nullptr, FALSE);
                 }
                 return 0;

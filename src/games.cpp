@@ -37,7 +37,8 @@ const std::vector<Profile>& Profiles() {
         {"gta2", L"GTA2 Online", L"GTA2*.exe", "gta2-online", "game", "gta2-online", L"", L"-N",
          L"", L"Start GTA2: kies Network game en host een game.", L"GTA2;GTA2\\update", nullptr, L"GTA2\\update"},
         {"fifa98", L"FIFA 98 Online", L"FIFA98*.exe", "fifa98-online", "game", "fifa98-online", L"",
-         L"", L"", L"Start FIFA 98: host een netwerkwedstrijd.", L"FIFA 98;@"},
+         L"-join steam:{lobby}", L"", L"Start FIFA 98 meteen in de lobby van je eigen wedstrijd.",
+         L"FIFA 98\\logs;FIFA 98;@", L"FIFA 98\\version.txt"},
     };
     return p;
 }
@@ -329,12 +330,12 @@ const HostForm& HostFormFor(const std::string& id) {
                       {L"sd", L"Search and Destroy"}, {L"sab", L"Sabotage"},       {L"koth", L"Headquarters"}};
         cod4.maxes = {2, 4, 6, 8, 10, 12, 14, 16, 18, 24, 32};
         cod4.defaultMax = 12;
-        cod4.note = L"Wie mag joinen: altijd iedereen (de CoD4-launcher kan nog geen vrienden-lobby vanaf de "
-                    L"opdrachtregel). Steam en LAN staan allebei aan.";
+        cod4.netEnabled = true;  // remembered, but CoD4 always hosts on LAN and Steam (see HostNetNote)
         f["cod4"] = cod4;
 
         HostForm cod2;
-        cod2.name = cod2.map = cod2.type = cod2.max = cod2.pass = cod2.who = cod2.net = true;
+        cod2.name = cod2.map = cod2.type = cod2.max = cod2.pass = true;
+        cod2.netEnabled = cod2.whoEnabled = true;
         cod2.maps = {{L"mp_breakout", L"Villers-Bocage"}, {L"mp_brecourt", L"Brecourt"},
                      {L"mp_burgundy", L"Burgundy"},       {L"mp_carentan", L"Carentan"},
                      {L"mp_dawnville", L"St. Mere Eglise"}, {L"mp_decoy", L"El Alamein"},
@@ -345,36 +346,90 @@ const HostForm& HostFormFor(const std::string& id) {
                      {L"mp_trainstation", L"Caen"}};
         cod2.types = {{L"tdm", L"Team Deathmatch"}, {L"dm", L"Deathmatch"}, {L"sd", L"Search and Destroy"},
                       {L"ctf", L"Capture the Flag"}, {L"hq", L"Headquarters"}};
-        cod2.whos = {{L"all", L"Iedereen"}, {L"friends", L"Alleen vrienden"}};
-        cod2.nets = {{L"steam", L"Steam (en internet)"}, {L"lan", L"Alleen LAN"}};
         cod2.maxes = {2, 4, 6, 8, 10, 12, 16, 20, 24, 32, 48, 64};
         cod2.defaultMax = 16;
-        cod2.note = L"Alleen op uitnodiging kan CoD2 nog niet.";
         f["cod2"] = cod2;
 
         HostForm gta2;
         gta2.pass = true;
+        gta2.netEnabled = gta2.whoEnabled = true;
         gta2.note = L"GTA2 opent meteen zijn host-lobby. Map, speltype, politie, tijd en bots kies je daar "
-                    L"(of vooraf in GTA2 Manager); je spelersnaam is de servernaam. Netwerk en wie mag joinen: "
-                    L"zoals in GTA2 Manager ingesteld.";
+                    L"(of vooraf in GTA2 Manager); je spelersnaam is de servernaam.";
         f["gta2"] = gta2;
 
         HostForm dr;
-        dr.note = L"Death Rally kan nog niet vanaf de opdrachtregel hosten: kies in de game Multiplayer en "
-                  L"\"Initialize A New Game\".";
+        dr.note = L"Nu: kies in de game Multiplayer en \"Initialize A New Game\".";
         f["deathrally"] = dr;
         HostForm gen;
-        gen.note = L"Generals kan nog niet vanaf de opdrachtregel hosten: kies in de game Multiplayer en maak "
-                   L"daar een game aan.";
+        gen.note = L"Nu: kies in de game Multiplayer en maak daar een game aan.";
         f["generals"] = gen;
         HostForm fifa;
-        fifa.note = L"FIFA 98 kan nog niet vanaf de opdrachtregel hosten: kies in de game een netwerkwedstrijd.";
+        fifa.name = true;
+        fifa.netEnabled = fifa.whoEnabled = true;
+        fifa.note = L"FIFA 98 opent meteen de lobby van je wedstrijd; de naam is je spelersnaam. Een wachtwoord "
+                    L"kent FIFA 98 niet. Werkt vanaf FIFA 98 Online 0.3.0.";
         f["fifa98"] = fifa;
+
+        // Every game: the same Netwerk and Wie mag joinen lists; what a game cannot do yet is marked.
+        for (auto& kv : f) {
+            HostForm& h = kv.second;
+            h.nets = {{L"lan", L"LAN"}, {L"steam", L"Steam"}};
+            bool invite = false;  // no game can host invite-only from TwoFly yet
+            h.whos = {{L"all", L"Iedereen"},
+                      {L"friends", L"Alleen vrienden"},
+                      {L"invite", invite ? L"Alleen op uitnodiging" : L"Alleen op uitnodiging (kan nog niet)", invite}};
+        }
         return f;
     }();
     static const HostForm none;
     auto it = forms.find(id);
     return it == forms.end() ? none : it->second;
+}
+
+int Gta2Protocol() {
+    std::string raw = util::ReadFile(MyGames() + L"\\GTA2\\gta2-settings.ini");
+    std::string text;
+    if (raw.size() >= 2 && (unsigned char)raw[0] == 0xFF && (unsigned char)raw[1] == 0xFE) {  // UTF-16 LE (regedit 5)
+        for (size_t i = 2; i + 1 < raw.size(); i += 2) text.push_back(raw[i + 1] ? '?' : raw[i]);
+    } else {
+        text = raw;
+    }
+    for (auto& c : text) c = (char)std::tolower((unsigned char)c);
+    // "protocol_selected"=dword:00000001 under [...\GTA2\Network]
+    size_t net = text.find("\\gta2\\network]");
+    size_t k = text.find("\"protocol_selected\"", net == std::string::npos ? 0 : net);
+    if (k == std::string::npos) return -1;
+    size_t d = text.find("dword:", k);
+    size_t eol = text.find('\n', k);
+    if (d == std::string::npos || (eol != std::string::npos && d > eol)) return -1;
+    long v = std::strtol(text.c_str() + d + 6, nullptr, 16);
+    return v >= 0 && v <= 2 ? (int)v : -1;
+}
+
+std::wstring HostNetNote(const std::string& id, const std::wstring& net, const std::wstring& who) {
+    bool lan = net == L"lan";
+    if (id == "cod4")
+        return L"CoD4 host altijd op LAN en Steam (openbaar), wat je hier ook kiest, tot de CoD4-launcher dit "
+               L"vanaf de opdrachtregel ondersteunt.";
+    if (id == "cod2")
+        return lan ? L"Alleen LAN: je game staat niet op Steam." : L"Alleen op uitnodiging kan CoD2 nog niet.";
+    if (id == "gta2") {
+        static const wchar_t* names[] = {L"LAN", L"Steam (iedereen)", L"Steam (alleen vrienden)"};
+        int want = lan ? 0 : (who == L"friends" ? 2 : 1);
+        int cur = Gta2Protocol();
+        if (cur < 0)
+            return L"GTA2 host via de verbinding die je het laatst in GTA2 zelf koos (gta2-settings.ini niet gevonden).";
+        if (cur == want)
+            return std::wstring(L"GTA2 host via ") + names[cur] + L": zo staat het nu in GTA2.";
+        return std::wstring(L"GTA2 host nog via ") + names[cur] + L". Kies " + names[want] +
+               L" een keer in GTA2 zelf (Network game), tot GTA2 dit vanaf TwoFly ondersteunt.";
+    }
+    const Profile* p = ById(id);
+    if (!p) return {};
+    if (id == "fifa98")
+        return lan ? L"Alleen LAN: je wedstrijd staat niet op Steam." : L"Alleen op uitnodiging kan FIFA 98 nog niet.";
+    std::wstring short_ = id == "deathrally" ? L"Death Rally" : id == "generals" ? L"Generals" : p->name;
+    return L"Komt zodra " + short_ + L" hosten vanaf TwoFly ondersteunt.";
 }
 
 void HostCommand(const Profile& p, const HostValues& v, std::wstring* args, Env* env) {
@@ -384,9 +439,8 @@ void HostCommand(const Profile& p, const HostValues& v, std::wstring* args, Env*
     std::wstring name = Clean(Val(v, "name")), pass = Clean(Val(v, "pass"));
     if (id == "cod4" || id == "cod2") {
         if (id == "cod4") *args = L"--play +set sv_punkbuster 0";
-        if (id == "cod2")
-            *args = std::wstring(L"--no-prelauncher ") + (Val(v, "net") == L"lan" ? L"--lan" : L"--steam") +
-                    L" +set net_port 28960";
+        if (id == "cod2")  // LAN or Steam only: no fixed port, no public-internet server settings
+            *args = std::wstring(L"--no-prelauncher ") + (Val(v, "net") == L"lan" ? L"--lan" : L"--steam");
         if (!name.empty()) *args += L" +set sv_hostname " + Q(name);
         if (!Val(v, "type").empty()) *args += L" +set g_gametype " + Clean(Val(v, "type"));
         if (!Val(v, "max").empty()) *args += L" +set sv_maxclients " + Clean(Val(v, "max"));
@@ -394,7 +448,7 @@ void HostCommand(const Profile& p, const HostValues& v, std::wstring* args, Env*
         if (id == "cod2") {
             bool lan = Val(v, "net") == L"lan";
             *args += std::wstring(L" +set steam_host ") + (lan ? L"0" : L"1");
-            *args += std::wstring(L" +set steam_friendsonly ") + (Val(v, "who") == L"friends" ? L"1" : L"0");
+            *args += std::wstring(L" +set steam_friendsonly ") + (!lan && Val(v, "who") == L"friends" ? L"1" : L"0");
         }
         *args += L" +map " + Clean(Val(v, "map"));
         return;
@@ -403,6 +457,13 @@ void HostCommand(const Profile& p, const HostValues& v, std::wstring* args, Env*
         *args = L"-N";
         env->push_back({L"GTA2_NET_AUTO", L"host"});
         if (!pass.empty()) env->push_back({L"GTA2_NET_PASS", pass});
+        return;
+    }
+    if (id == "fifa98") {  // FIFA 98 Online 0.3.0+: -host lan|steam -who all|friends -name <name>
+        bool lan = Val(v, "net") == L"lan";
+        *args = std::wstring(L"-host ") + (lan ? L"lan" : L"steam");
+        if (!lan) *args += std::wstring(L" -who ") + (Val(v, "who") == L"friends" ? L"friends" : L"all");
+        if (!name.empty()) *args += L" -name " + Q(name);
         return;
     }
     *args = p.hostArgs ? p.hostArgs : L"";
@@ -425,6 +486,10 @@ bool AddressJoin(const Profile& p, const std::string& address, const std::wstrin
         *args = L"-N";
         env->push_back({L"GTA2_NET_AUTO", L"join"});
         env->push_back({L"GTA2_NET_JOIN", L"lan:" + host});
+        return true;
+    }
+    if (id == "fifa98") {  // FIFA 98 Online 0.3.0+ (no passwords in FIFA 98)
+        *args = L"-join lan:" + Clean(addr.substr(0, addr.find(L':')));
         return true;
     }
     *args = p.playArgs ? p.playArgs : L"";

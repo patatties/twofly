@@ -2375,10 +2375,59 @@ bool FifaFooter(const std::wstring& exe, FFooter* ft) {
     return f.Open(exe) && f.size > sizeof *ft && f.Read(f.size - sizeof *ft, ft, sizeof *ft) && !memcmp(ft->magic, "F98PAK01", 8);
 }
 
+// FIFA98.exe 0.3.0 and newer: "--update-only" updates without starting the game (exit 0 up to date/updated,
+// 1 failed, 2 updates off). Its ulog text is in the launcher stub at the front of the exe.
+bool FifaHasUpdateOnly(const std::wstring& exe) {
+    File f;
+    if (!f.Open(exe)) return false;
+    std::string head;
+    if (!f.ReadStr(0, (size_t)std::min<uint64_t>(f.size, 4u << 20), &head)) return false;
+    return head.find("--update-only: exit") != std::string::npos;
+}
+
+// Runs "FIFA98.exe --update-only" without a window. -1: could not start or no answer in time.
+int FifaUpdateOnly(const std::wstring& exe, const Progress& progress) {
+    std::wstring dir = exe.substr(0, exe.find_last_of(L'\\'));
+    std::wstring cmd = L"\"" + exe + L"\" --update-only";
+    STARTUPINFOW si{};
+    si.cb = sizeof si;
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    PROCESS_INFORMATION pi{};
+    SetEnvironmentVariableW(L"SteamAppId", nullptr);
+    SetEnvironmentVariableW(L"SteamGameId", nullptr);
+    if (!CreateProcessW(nullptr, &cmd[0], nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, dir.c_str(), &si, &pi)) {
+        Log("FIFA 98: --update-only start mislukt (" + Err() + ")");
+        return -1;
+    }
+    CloseHandle(pi.hThread);
+    DWORD code = (DWORD)-1;
+    for (int s = 0; s < 600; ++s) {  // 10 minutes at most (download of a few MB)
+        if (WaitForSingleObject(pi.hProcess, 1000) == WAIT_OBJECT_0) break;
+        if (progress) progress(std::min(90, 5 + s));
+    }
+    if (WaitForSingleObject(pi.hProcess, 0) == WAIT_OBJECT_0) GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hProcess);
+    return (int)code;
+}
+
 bool FifaRun(const games::Game& g, const Progress& progress, std::string* msg) {
     FFooter ft;
     if (!FifaFooter(g.exe, &ft)) return *msg = "geen FIFA98-online exe", false;
-    if (ft.mode != 1) return *msg = "deze FIFA98.exe (volledige build) werkt zichzelf niet bij", false;
+    if (ft.mode != 1) return *msg = "Volledige FIFA-build: werkt zichzelf nog niet bij (zie tracker #6)", false;
+    if (FifaHasUpdateOnly(g.exe)) {  // the game's own updater does it, exactly as at its own start
+        Log("FIFA 98: " + util::N(g.exe) + " --update-only");
+        int code = FifaUpdateOnly(g.exe, progress);
+        std::string v = util::ReadFile(ProfileRoot() + L"\\FIFA 98\\version.txt");
+        while (!v.empty() && (v.back() == '\n' || v.back() == '\r' || v.back() == ' ')) v.pop_back();
+        Log("FIFA 98: --update-only exit " + std::to_string(code) + ", version.txt " + v);
+        if (code == 0)
+            return *msg = v.empty() ? "up-to-date" : (v != g.localVersion ? "bijgewerkt naar " + v : "al up-to-date (" + v + ")"), true;
+        if (code == 2) return *msg = "Volledige FIFA-build: werkt zichzelf nog niet bij (zie tracker #6)", false;
+        if (code == 1) return *msg = "bijwerken mislukt (zie My Games\\FIFA 98\\logs\\update.log)", false;
+        return *msg = "FIFA98.exe --update-only gaf geen antwoord", false;
+    }
+    // Older FIFA98.exe (before 0.3.0): its self_update, done by TwoFly.
     std::string json;
     J rel;
     if (!HttpGet("https://api.github.com/repos/patatties/fifa98-online/releases/latest", &json, 4u << 20, kGithubJson) ||
@@ -2451,7 +2500,7 @@ std::string Blocker(const games::Game& g) {
     if (id == "fifa98") {
         FFooter ft;
         if (!FifaFooter(g.exe, &ft)) return "geen FIFA98-online exe";
-        if (ft.mode != 1) return "volledige build: werkt zichzelf niet bij";
+        if (ft.mode != 1) return "Volledige FIFA-build: werkt zichzelf nog niet bij (zie tracker #6)";
     } else if (id == "cod4") {
         std::wstring d = DatPathOf(g.exe);
         if (!Exists(d)) return "de .dat naast de exe ontbreekt";
