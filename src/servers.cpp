@@ -1,0 +1,649 @@
+#include "servers.h"
+
+#include <winsock2.h>
+#include <ws2tcpip.h>
+
+#include <algorithm>
+#include <atomic>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <deque>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <set>
+#include <thread>
+
+#include "util.h"
+
+#ifndef SIO_UDP_CONNRESET
+#define SIO_UDP_CONNRESET _WSAIOW(IOC_VENDOR, 12)
+#endif
+
+namespace servers {
+namespace {
+
+double NowMs() {
+    static LARGE_INTEGER freq = [] {
+        LARGE_INTEGER f;
+        QueryPerformanceFrequency(&f);
+        return f;
+    }();
+    LARGE_INTEGER c;
+    QueryPerformanceCounter(&c);
+    return (double)c.QuadPart * 1000.0 / (double)freq.QuadPart;
+}
+
+uint64_t AddrKey(uint32_t ip, uint16_t port) { return ((uint64_t)ip << 16) | port; }
+
+std::string FormatIp(uint32_t ip) {
+    return std::to_string(ip >> 24) + "." + std::to_string((ip >> 16) & 0xFF) + "." + std::to_string((ip >> 8) & 0xFF) +
+           "." + std::to_string(ip & 0xFF);
+}
+std::string FormatAddress(uint32_t ip, uint16_t port) { return FormatIp(ip) + ":" + std::to_string(port); }
+
+bool Resolve(const std::string& host, uint32_t* ip) {
+    addrinfo hints{}, *res = nullptr;
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_DGRAM;
+    if (getaddrinfo(host.c_str(), nullptr, &hints, &res) != 0 || !res) return false;
+    *ip = ntohl(((sockaddr_in*)res->ai_addr)->sin_addr.s_addr);
+    freeaddrinfo(res);
+    return true;
+}
+
+SOCKET UdpSocket(uint16_t bindPort, bool broadcast, bool reuse) {
+    SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (s == INVALID_SOCKET) return s;
+    BOOL on = TRUE;
+    if (reuse) setsockopt(s, SOL_SOCKET, SO_REUSEADDR, (char*)&on, sizeof on);
+    if (broadcast) setsockopt(s, SOL_SOCKET, SO_BROADCAST, (char*)&on, sizeof on);
+    DWORD off = FALSE, ret = 0;
+    WSAIoctl(s, SIO_UDP_CONNRESET, &off, sizeof off, nullptr, 0, &ret, nullptr, nullptr);
+    int big = 1 << 20;
+    setsockopt(s, SOL_SOCKET, SO_RCVBUF, (char*)&big, sizeof big);
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_port = htons(bindPort);
+    if (bind(s, (sockaddr*)&a, sizeof a) != 0) {
+        closesocket(s);
+        return INVALID_SOCKET;
+    }
+    return s;
+}
+
+void SendTo(SOCKET s, uint32_t ip, uint16_t port, const std::string& data) {
+    sockaddr_in to{};
+    to.sin_family = AF_INET;
+    to.sin_addr.s_addr = htonl(ip);
+    to.sin_port = htons(port);
+    sendto(s, data.data(), (int)data.size(), 0, (sockaddr*)&to, sizeof to);
+}
+
+bool Receive(SOCKET s, int ms, std::string* data, uint32_t* ip, uint16_t* port) {
+    fd_set fds;
+    FD_ZERO(&fds);
+    FD_SET(s, &fds);
+    timeval tv{ms / 1000, (ms % 1000) * 1000};
+    if (select(0, &fds, nullptr, nullptr, &tv) != 1) return false;
+    char buf[16384];
+    sockaddr_in from{};
+    int fl = sizeof from;
+    int n = recvfrom(s, buf, sizeof buf, 0, (sockaddr*)&from, &fl);
+    if (n <= 0) return false;
+    data->assign(buf, (size_t)n);
+    *ip = ntohl(from.sin_addr.s_addr);
+    *port = ntohs(from.sin_port);
+    return true;
+}
+
+// ------------------------------------------------------------ shared state of one scan
+
+struct Job {
+    HWND wnd;
+    UINT rowMsg, doneMsg;
+    unsigned id;
+    std::atomic<int> left{0};
+    std::atomic<int> rows{0};
+    std::mutex lock;
+    std::vector<std::string> notes;
+
+    void Post(Server* s) {
+        ++rows;
+        if (!PostMessageW(wnd, rowMsg, id, (LPARAM)s)) delete s;
+    }
+    void Note(const std::string& n) {
+        std::lock_guard<std::mutex> l(lock);
+        notes.push_back(n);
+    }
+    void Done() {
+        if (--left) return;
+        std::string st = std::to_string(rows.load()) + " LAN/internet-server" + (rows == 1 ? "" : "s");
+        for (const auto& n : notes) st += ", " + n;
+        auto* p = new std::string(st);
+        if (!PostMessageW(wnd, doneMsg, id, (LPARAM)p)) delete p;
+    }
+};
+
+// ------------------------------------------------------------ Quake 3 style (CoD4, CoD2)
+
+std::vector<std::pair<uint32_t, uint16_t>> ParseGetServers(const std::string& packet, bool* done) {
+    std::vector<std::pair<uint32_t, uint16_t>> out;
+    *done = false;
+    static const char kHead[] = "\xff\xff\xff\xffgetserversResponse";
+    const size_t headLen = sizeof kHead - 1;
+    if (packet.size() < headLen || packet.compare(0, headLen, kHead) != 0) return out;
+    size_t p = packet.find('\\', headLen);
+    while (p != std::string::npos && p < packet.size()) {
+        if (packet.compare(p + 1, 3, "EOT") == 0) {
+            *done = true;
+            break;
+        }
+        if (p + 7 > packet.size()) break;
+        const auto* b = (const unsigned char*)packet.data() + p + 1;
+        uint32_t ip = ((uint32_t)b[0] << 24) | ((uint32_t)b[1] << 16) | ((uint32_t)b[2] << 8) | b[3];
+        uint16_t port = (uint16_t)((b[4] << 8) | b[5]);
+        if (ip != 0 && port != 0) out.emplace_back(ip, port);
+        p += 7;
+        if (p < packet.size() && packet[p] != '\\') break;
+    }
+    return out;
+}
+
+bool ParseInfoResponse(const std::string& packet, std::map<std::string, std::string>* info) {
+    static const char kHead[] = "\xff\xff\xff\xffinfoResponse";
+    const size_t headLen = sizeof kHead - 1;
+    if (packet.size() < headLen || packet.compare(0, headLen, kHead) != 0) return false;
+    size_t pos = packet.find('\\', headLen);
+    while (pos != std::string::npos && pos < packet.size()) {
+        size_t k = packet.find('\\', pos + 1);
+        if (k == std::string::npos) break;
+        size_t v = packet.find('\\', k + 1);
+        std::string key = packet.substr(pos + 1, k - pos - 1);
+        std::string val = packet.substr(k + 1, v == std::string::npos ? std::string::npos : v - k - 1);
+        while (!val.empty() && (val.back() == '\n' || val.back() == '\0')) val.pop_back();
+        (*info)[key] = val;
+        pos = v;
+    }
+    return true;
+}
+
+std::string StripColors(const std::string& text) {
+    std::string out;
+    for (size_t i = 0; i < text.size(); ++i) {
+        unsigned char c = (unsigned char)text[i];
+        if (c == '^' && i + 1 < text.size() && text[i + 1] >= '0' && text[i + 1] <= '9') {
+            ++i;
+            continue;
+        }
+        if (c < 32) continue;
+        out.push_back((char)c);
+    }
+    size_t a = out.find_first_not_of(' ');
+    if (a == std::string::npos) return {};
+    return out.substr(a, out.find_last_not_of(' ') - a + 1);
+}
+
+std::string Get(const std::map<std::string, std::string>& m, const char* k) {
+    auto it = m.find(k);
+    return it == m.end() ? std::string() : it->second;
+}
+
+// CoD4 1.7 (and CoD4x) report protocol 6..20; CoD2 1.x reports 115..118.
+std::string GameOfProtocol(const std::string& proto) { return std::atoi(proto.c_str()) >= 100 ? "cod2" : "cod4"; }
+
+struct Q3Target {
+    uint32_t ip;
+    uint16_t port;
+    std::string game;
+    int source;
+};
+
+void RunQ3(std::shared_ptr<Job> job, std::vector<std::pair<std::string, std::string>> extra) {
+    SOCKET s = UdpSocket(0, true, false);
+    if (s == INVALID_SOCKET) {
+        job->Note("geen netwerk");
+        job->Done();
+        return;
+    }
+    struct Master {
+        const char* host;
+        uint16_t port;
+        const char* game;
+        const char* query;
+    };
+    static const Master kMasters[] = {
+        {"cod4master.activision.com", 20810, "cod4", "getservers 6 full empty"},
+        {"cod4master.cod4x.ovh", 20810, "cod4", "getservers 6 full empty"},
+        {"cod2master.activision.com", 20710, "cod2", "getservers 118 full empty"},
+    };
+    std::map<uint64_t, std::string> masters;  // address -> game
+    int unreachable = 0;
+    for (const auto& m : kMasters) {
+        uint32_t ip;
+        if (!Resolve(m.host, &ip)) {
+            util::Log(std::string("servers: master onbereikbaar: ") + m.host);
+            ++unreachable;
+            continue;
+        }
+        masters[AddrKey(ip, m.port)] = m.game;
+        SendTo(s, ip, m.port, std::string("\xff\xff\xff\xff") + m.query);
+    }
+    std::map<uint64_t, Q3Target> known;
+    std::set<uint64_t> finished;
+    DWORD start = GetTickCount();
+    while (!masters.empty() && GetTickCount() - start < 3500 && finished.size() < masters.size()) {
+        std::string data;
+        uint32_t ip;
+        uint16_t port;
+        if (!Receive(s, 100, &data, &ip, &port)) continue;
+        auto m = masters.find(AddrKey(ip, port));
+        if (m == masters.end()) continue;
+        bool done = false;
+        for (const auto& a : ParseGetServers(data, &done)) {
+            uint64_t k = AddrKey(a.first, a.second);
+            if (!known.count(k)) known[k] = Q3Target{a.first, a.second, m->second, kInternet};
+        }
+        if (done) finished.insert(m->first);
+    }
+    util::Log("servers: " + std::to_string(known.size()) + " CoD-adressen van " + std::to_string(masters.size()) +
+              " master(s)");
+    if (unreachable == (int)(sizeof kMasters / sizeof kMasters[0])) job->Note("masterservers onbereikbaar");
+    for (const auto& e : extra) {
+        std::string host;
+        uint16_t port;
+        uint32_t ip;
+        if (!ParseAddress(e.second, &host, &port, 28960) || !Resolve(host, &ip)) continue;
+        uint64_t k = AddrKey(ip, port);
+        if (!known.count(k)) known[k] = Q3Target{ip, port, e.first, kInternet};
+    }
+    std::deque<Q3Target> queue;
+    for (const auto& kv : known) queue.push_back(kv.second);
+
+    static const std::string kGetInfo = "\xff\xff\xff\xffgetinfo twofly";
+    std::map<uint64_t, double> sentAt;
+    std::set<uint64_t> seen;
+    DWORD lastSend = 0, lastBroadcast = 0, idleSince = GetTickCount();
+    double broadcastAt = 0;
+    int broadcasts = 0;
+    for (;;) {
+        DWORD now = GetTickCount();
+        if (broadcasts < 3 && now - lastBroadcast > 400) {
+            lastBroadcast = now;
+            broadcastAt = NowMs();
+            ++broadcasts;
+            for (uint16_t p = 28960; p <= 28963; ++p) SendTo(s, INADDR_BROADCAST, p, kGetInfo);
+            idleSince = now;
+        }
+        if (!queue.empty() && now - lastSend >= 25) {
+            lastSend = now;
+            for (int i = 0; i < 20 && !queue.empty(); ++i) {
+                const Q3Target& t = queue.front();
+                sentAt[AddrKey(t.ip, t.port)] = NowMs();
+                SendTo(s, t.ip, t.port, kGetInfo);
+                queue.pop_front();
+            }
+            idleSince = now;
+        }
+        if (queue.empty() && now - idleSince > 2000) break;
+        std::string data;
+        uint32_t ip;
+        uint16_t port;
+        if (!Receive(s, 10, &data, &ip, &port)) continue;
+        std::map<std::string, std::string> info;
+        if (!ParseInfoResponse(data, &info)) continue;
+        uint64_t k = AddrKey(ip, port);
+        if (seen.count(k)) continue;
+        seen.insert(k);
+        auto* row = new Server;
+        auto sent = sentAt.find(k);
+        auto t = known.find(k);
+        if (t != known.end() && sent != sentAt.end()) {
+            row->ping = std::max(1, (int)(NowMs() - sent->second + 0.5));
+            row->game = t->second.game;
+            row->source = t->second.source;
+            bool priv = (ip >> 24) == 10 || (ip >> 24) == 127 || (ip >> 16) == 0xC0A8 ||
+                        ((ip >> 24) == 172 && ((ip >> 16) & 0xF0) == 16);
+            if (priv) row->source = kLan;
+        } else {
+            row->ping = std::max(1, (int)(NowMs() - broadcastAt + 0.5));
+            row->game = GameOfProtocol(Get(info, "protocol"));
+            row->source = kLan;
+        }
+        row->address = row->key = FormatAddress(ip, port);
+        row->name = ToUtf8(StripColors(Get(info, "hostname")));
+        row->map = Get(info, "mapname");
+        std::string cl = Get(info, "clients");
+        row->players = cl.empty() ? 0 : std::atoi(cl.c_str());
+        row->max = std::atoi(Get(info, "sv_maxclients").c_str());
+        row->pw = Get(info, "pswrd") == "1";
+        row->ver = Get(info, "shortversion");
+        job->Post(row);
+    }
+    closesocket(s);
+    job->Done();
+}
+
+// ------------------------------------------------------------ GTA2 Online ("G2D1" query, M_INFO answer)
+
+struct Reader {
+    const unsigned char* p;
+    size_t n, i = 0;
+    bool ok = true;
+    uint32_t U32() {
+        if (i + 4 > n) return ok = false, 0;
+        uint32_t v = p[i] | (p[i + 1] << 8) | (p[i + 2] << 16) | ((uint32_t)p[i + 3] << 24);
+        i += 4;
+        return v;
+    }
+    uint8_t U8() {
+        if (i + 1 > n) return ok = false, 0;
+        return p[i++];
+    }
+    void Skip(size_t k) {
+        if (i + k > n) ok = false;
+        else i += k;
+    }
+    std::string WStr() {
+        uint32_t c = U32();
+        if (!ok || c > 256 || i + c * 2 > n) return ok = false, std::string();
+        std::wstring w;
+        for (uint32_t k = 0; k < c; ++k) w.push_back((wchar_t)(p[i + 2 * k] | (p[i + 2 * k + 1] << 8)));
+        i += c * 2;
+        return util::N(w);
+    }
+};
+
+void RunGta2(std::shared_ptr<Job> job) {
+    SOCKET s = UdpSocket(0, true, false);
+    if (s == INVALID_SOCKET) {
+        job->Done();
+        return;
+    }
+    std::string q("G2D1", 4);
+    q.push_back(1);
+    q.append(16, '\0');
+    std::set<std::string> seen;
+    double sentAt = 0;
+    DWORD start = GetTickCount(), last = 0;
+    while (GetTickCount() - start < 2500) {
+        if (GetTickCount() - last > 800) {
+            last = GetTickCount();
+            sentAt = NowMs();
+            for (uint16_t p = 24680; p <= 24687; ++p) {
+                SendTo(s, INADDR_BROADCAST, p, q);
+                SendTo(s, INADDR_LOOPBACK, p, q);
+            }
+        }
+        std::string d;
+        uint32_t ip;
+        uint16_t port;
+        if (!Receive(s, 50, &d, &ip, &port)) continue;
+        Reader r{(const unsigned char*)d.data(), d.size()};
+        if (r.U32() != 0x31443247 || r.U8() != 2) continue;
+        uint32_t tcpPort = r.U32();
+        std::string inst = d.substr(r.i, 16);
+        r.Skip(32);
+        r.U32();  // flags
+        uint32_t maxP = r.U32(), curP = r.U32();
+        r.Skip(16);
+        std::string name = r.WStr();
+        if (!r.ok || seen.count(inst)) continue;
+        seen.insert(inst);
+        auto* row = new Server;
+        row->game = "gta2";
+        row->source = kLan;
+        row->name = name;
+        row->max = (int)maxP;
+        row->players = (int)curP;
+        row->pw = r.U8() != 0;
+        if (r.ok) {
+            uint32_t people = r.U32();
+            r.U32();  // open slots
+            r.U8();   // started
+            std::string map = r.WStr();
+            if (r.ok) {
+                row->map = map;
+                row->players = (int)people;
+                if (r.U32() == 0x31524556) {
+                    std::string v = r.WStr();
+                    if (r.ok) row->ver = v;
+                }
+            }
+        }
+        row->ping = std::max(1, (int)(NowMs() - sentAt + 0.5));
+        row->address = FormatIp(ip == INADDR_LOOPBACK ? INADDR_LOOPBACK : ip);
+        row->key = FormatAddress(ip, (uint16_t)tcpPort);
+        job->Post(row);
+    }
+    closesocket(s);
+    job->Done();
+}
+
+// ------------------------------------------------------------ Death Rally Online (listen for "DRL" adverts)
+
+void RunDeathRally(std::shared_ptr<Job> job) {
+    SOCKET s = INVALID_SOCKET;
+    for (int p = 20487; p >= 20481 && s == INVALID_SOCKET; --p) s = UdpSocket((uint16_t)p, false, false);
+    if (s == INVALID_SOCKET) {
+        job->Done();
+        return;
+    }
+    std::set<uint32_t> seen;
+    DWORD start = GetTickCount();
+    while (GetTickCount() - start < 2000) {
+        std::string d;
+        uint32_t ip;
+        uint16_t port;
+        if (!Receive(s, 100, &d, &ip, &port)) continue;
+        if (d.size() < 52 || d.compare(0, 3, "DRL") != 0 || (unsigned char)d[3] != 2 || (unsigned char)d[4] != 2)
+            continue;
+        uint32_t from;
+        std::memcpy(&from, d.data() + 8, 4);
+        if (seen.count(from)) continue;
+        seen.insert(from);
+        auto* row = new Server;
+        row->game = "deathrally";
+        row->source = kLan;
+        row->name = ToUtf8(std::string(d.data() + 16, strnlen(d.data() + 16, 12)));
+        row->players = (unsigned char)d[28];
+        row->max = 4;
+        int races = (unsigned char)d[30];
+        row->map = races ? std::to_string(races) + " races" : std::string();
+        row->ver = std::string(d.data() + 36, strnlen(d.data() + 36, 16));
+        row->address = row->key = FormatAddress(ip, port);
+        job->Post(row);
+    }
+    closesocket(s);
+    job->Done();
+}
+
+// ------------------------------------------------------------ Generals Zero Hour (listen for GAME_ANNOUNCE)
+
+void RunGenerals(std::shared_ptr<Job> job) {
+    SOCKET s = UdpSocket(8086, true, true);
+    if (s == INVALID_SOCKET) {
+        util::Log("servers: UDP 8086 bezet, Generals-LAN niet beluisterd");
+        job->Done();
+        return;
+    }
+    std::set<std::string> seen;
+    DWORD start = GetTickCount();
+    while (GetTickCount() - start < 11000) {
+        std::string d;
+        uint32_t ip;
+        uint16_t port;
+        if (!Receive(s, 200, &d, &ip, &port) || d.size() < 80) continue;
+        auto* b = (unsigned char*)&d[0];
+        uint32_t mask = 0xFADE;
+        for (size_t i = 0; i + 4 <= d.size(); i += 4) {
+            uint32_t v = ((uint32_t)b[i] << 24) | ((uint32_t)b[i + 1] << 16) | ((uint32_t)b[i + 2] << 8) | b[i + 3];
+            v ^= mask;
+            mask += 0x321;
+            std::memcpy(b + i, &v, 4);
+        }
+        if (b[4] != 0x0D || b[5] != 0xF0) continue;
+        uint32_t type;
+        std::memcpy(&type, b + 6, 4);
+        if (type != 1) continue;  // MSG_GAME_ANNOUNCE
+        std::wstring gameName;
+        for (int k = 0; k < 17; ++k) {
+            wchar_t c = (wchar_t)(b[40 + 2 * k] | (b[41 + 2 * k] << 8));
+            if (!c) break;
+            gameName.push_back(c);
+        }
+        bool inProgress = b[74] != 0;
+        std::string opts((const char*)b + 75, strnlen((const char*)b + 75, d.size() - 75));
+        std::string map, slots;
+        size_t pos = 0;
+        while (pos < opts.size()) {
+            size_t e = opts.find(';', pos);
+            if (e == std::string::npos) e = opts.size();
+            std::string kv = opts.substr(pos, e - pos);
+            pos = e + 1;
+            if (kv.compare(0, 2, "M=") == 0 && kv.size() > 4) map = kv.substr(4);
+            if (kv.compare(0, 2, "S=") == 0) slots = kv.substr(2);
+        }
+        size_t slash = map.find_last_of("\\/");
+        if (slash != std::string::npos) map = map.substr(slash + 1);
+        if (map.size() > 4 && _stricmp(map.c_str() + map.size() - 4, ".map") == 0) map.resize(map.size() - 4);
+        int humans = 0, closed = 0, total = 0;
+        size_t sp = 0;
+        while (sp < slots.size()) {
+            size_t e = slots.find(':', sp);
+            if (e == std::string::npos) e = slots.size();
+            if (e > sp) {
+                ++total;
+                if (slots[sp] == 'H') ++humans;
+                if (slots[sp] == 'X') ++closed;
+            }
+            sp = e + 1;
+        }
+        std::string key = FormatIp(ip) + "/" + util::N(gameName);
+        if (seen.count(key)) continue;
+        seen.insert(key);
+        auto* row = new Server;
+        row->game = "generals";
+        row->source = kLan;
+        row->name = util::N(gameName) + (inProgress ? " (bezig)" : "");
+        row->map = map;
+        row->players = humans;
+        row->max = (total ? total : 8) - closed;
+        row->address = FormatIp(ip);
+        row->key = FormatAddress(ip, 8086);
+        job->Post(row);
+    }
+    closesocket(s);
+    job->Done();
+}
+
+}  // namespace
+
+std::string ToUtf8(const std::string& s) {
+    if (s.empty()) return {};
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s.data(), (int)s.size(), nullptr, 0) > 0) return s;
+    int high = 0, ascii = 0;
+    for (unsigned char c : s) {
+        if (c >= 0xC0) ++high;
+        else if ((c | 0x20) >= 'a' && (c | 0x20) <= 'z') ++ascii;
+    }
+    UINT cp = high >= 3 && high > ascii ? 1251 : 1252;
+    int n = MultiByteToWideChar(cp, 0, s.data(), (int)s.size(), nullptr, 0);
+    std::wstring w(n, L'\0');
+    MultiByteToWideChar(cp, 0, s.data(), (int)s.size(), &w[0], n);
+    return util::N(w);
+}
+
+void Scan(HWND wnd, UINT rowMsg, UINT doneMsg, unsigned id,
+          const std::vector<std::pair<std::string, std::string>>& extra) {
+    static bool wsa = [] {
+        WSADATA d;
+        return WSAStartup(MAKEWORD(2, 2), &d) == 0;
+    }();
+    (void)wsa;
+    auto job = std::make_shared<Job>();
+    job->wnd = wnd;
+    job->rowMsg = rowMsg;
+    job->doneMsg = doneMsg;
+    job->id = id;
+    job->left = 4;
+    std::thread(RunQ3, job, extra).detach();
+    std::thread(RunGta2, job).detach();
+    std::thread(RunDeathRally, job).detach();
+    std::thread(RunGenerals, job).detach();
+}
+
+bool ParseAddress(const std::string& textIn, std::string* host, unsigned short* port, unsigned short defPort) {
+    std::string t = textIn;
+    auto trim = [](std::string& s) {
+        size_t a = s.find_first_not_of(" \t\r\n");
+        if (a == std::string::npos) return s.clear();
+        s = s.substr(a, s.find_last_not_of(" \t\r\n") - a + 1);
+    };
+    trim(t);
+    if (!t.empty() && (t[0] == '/' || t[0] == '\\')) t.erase(0, 1);
+    if (t.compare(0, 8, "connect ") == 0) t.erase(0, 8);
+    trim(t);
+    if (t.empty() || t.find_first_of(" \t\"") != std::string::npos) return false;
+    *port = defPort;
+    size_t colon = t.rfind(':');
+    if (colon != std::string::npos) {
+        std::string p = t.substr(colon + 1);
+        if (p.empty() || p.size() > 5 || p.find_first_not_of("0123456789") != std::string::npos) return false;
+        long v = std::atol(p.c_str());
+        if (v <= 0 || v > 65535) return false;
+        *port = (unsigned short)v;
+        t = t.substr(0, colon);
+    }
+    if (t.empty()) return false;
+    for (char c : t)
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '-'))
+            return false;
+    *host = t;
+    return true;
+}
+
+unsigned short DefaultPort(const std::string& game) {
+    if (game == "cod4" || game == "cod2") return 28960;
+    if (game == "generals") return 8086;
+    return 0;
+}
+
+std::vector<Favorite> LoadFavorites() {
+    std::vector<Favorite> out;
+    std::string text = util::ReadFile(util::DataDir() + L"\\favorites.txt");
+    size_t pos = 0;
+    while (pos < text.size()) {
+        size_t e = text.find('\n', pos);
+        if (e == std::string::npos) e = text.size();
+        std::string line = text.substr(pos, e - pos);
+        pos = e + 1;
+        while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+        if (line.empty() || line[0] == '#') continue;
+        Favorite f;
+        size_t t1 = line.find('\t'), t2 = t1 == std::string::npos ? t1 : line.find('\t', t1 + 1),
+               t3 = t2 == std::string::npos ? t2 : line.find('\t', t2 + 1);
+        f.key = line.substr(0, t1);
+        if (t1 != std::string::npos) f.game = line.substr(t1 + 1, t2 == std::string::npos ? t2 : t2 - t1 - 1);
+        if (t2 != std::string::npos) f.name = line.substr(t2 + 1, t3 == std::string::npos ? t3 : t3 - t2 - 1);
+        if (t3 != std::string::npos) f.time = std::atoll(line.c_str() + t3 + 1);
+        bool dup = false;
+        for (const auto& o : out) dup |= o.key == f.key;
+        if (!f.key.empty() && !dup) out.push_back(f);
+    }
+    return out;
+}
+
+void SaveFavorites(const std::vector<Favorite>& list) {
+    std::string out = "# twofly: sleutel<TAB>game<TAB>naam<TAB>tijd\n";
+    for (const auto& f : list) {
+        std::string name = f.name;
+        for (char& c : name)
+            if (c == '\t' || c == '\n' || c == '\r') c = ' ';
+        out += f.key + "\t" + f.game + "\t" + name + "\t" + std::to_string(f.time) + "\n";
+    }
+    util::WriteFile(util::DataDir() + L"\\favorites.txt", out);
+}
+
+}  // namespace servers

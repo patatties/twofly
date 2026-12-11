@@ -54,15 +54,52 @@ std::wstring ExeDir() {
     return k == std::wstring::npos ? L"." : p.substr(0, k);
 }
 
+namespace {
+std::mutex g_logLock;
+std::wstring g_logDir;
+}  // namespace
+
+std::wstring IniGet(const wchar_t* file, const std::wstring& section, const wchar_t* key, const wchar_t* def) {
+    wchar_t buf[2048];
+    GetPrivateProfileStringW(section.c_str(), key, def, buf, 2048, (DataDir() + L"\\" + file).c_str());
+    return buf;
+}
+
+void IniSet(const wchar_t* file, const std::wstring& section, const wchar_t* key, const std::wstring& value) {
+    std::wstring path = DataDir() + L"\\" + file;
+    if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) WriteFile(path, "\xFF\xFE");  // UTF-16 LE BOM
+    WritePrivateProfileStringW(section.c_str(), key, value.c_str(), path.c_str());
+}
+
+std::wstring LogDir() {
+    std::lock_guard<std::mutex> lock(g_logLock);
+    if (g_logDir.empty()) {
+        std::wstring chosen = IniGet(L"twofly.ini", L"twofly", L"logdir");
+        if (!chosen.empty() && SHCreateDirectoryExW(nullptr, chosen.c_str(), nullptr) != ERROR_BAD_PATHNAME &&
+            (GetFileAttributesW(chosen.c_str()) & FILE_ATTRIBUTE_DIRECTORY) &&
+            GetFileAttributesW(chosen.c_str()) != INVALID_FILE_ATTRIBUTES)
+            g_logDir = chosen;
+        else
+            g_logDir = DataDir() + L"\\logs";
+    }
+    return g_logDir;
+}
+
+void SetLogDir(const std::wstring& dir) {
+    IniSet(L"twofly.ini", L"twofly", L"logdir", dir);
+    std::lock_guard<std::mutex> lock(g_logLock);
+    g_logDir.clear();
+}
+
 void Log(const std::string& line) {
-    static std::mutex m;
-    std::lock_guard<std::mutex> lock(m);
+    std::wstring dir = LogDir();
+    std::lock_guard<std::mutex> lock(g_logLock);
     SYSTEMTIME t;
     GetLocalTime(&t);
     char stamp[32];
     std::snprintf(stamp, sizeof stamp, "%04d-%02d-%02d %02d:%02d:%02d ", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute,
                   t.wSecond);
-    std::wstring path = DataDir() + L"\\logs\\twofly.log";
+    std::wstring path = dir + L"\\twofly.log";
     HANDLE h = CreateFileW(path.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS,
                            FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) return;

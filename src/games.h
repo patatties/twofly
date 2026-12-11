@@ -19,6 +19,13 @@ struct Profile {
     const wchar_t* joinArgs;   // join a Steam lobby: {lobby} = lobby id, {account} = host's account id
     const wchar_t* hostArgs;   // open the game where you host (its own host screen)
     const wchar_t* hostHow;    // one line for the HOST tab
+    const wchar_t* logDirs;    // ';'-separated folders under Documents\My Games with the game's *.log (@ = game folder)
+    // Version as the game itself reports it (preferred over scanning the exe), all under Documents\My Games:
+    const wchar_t* versionFile = nullptr;  // a file holding just the version (CoD4: mod-version.txt)
+    const wchar_t* updateDir = nullptr;    // folder with one sub folder per downloaded version (highest wins)
+    // UPDATEN on the card: switch that only updates and exits (run hidden). nullptr = the game has none:
+    // UPDATEN then opens the game's own launcher, which updates itself at start.
+    const wchar_t* updateArgs = nullptr;
 };
 
 const std::vector<Profile>& Profiles();
@@ -42,10 +49,16 @@ std::vector<Game> Scan(const std::wstring& folder);
 // newest release from GitHub (cached for 15 minutes in My Games\TwoFly\cache\releases.txt).
 void ReadVersions(Game& g);
 
+// Documents\My Games (the parent of TwoFly's own data folder).
+std::wstring MyGames();
+
 // "0.4.39" < "0.4.87"; unknown parts count as 0.
 int CompareVersions(const std::string& a, const std::string& b);
 
 // Starts the game from its own folder. args may be empty. Returns the process handle (caller closes) or null.
-HANDLE Launch(const Game& g, const std::wstring& args);
+// env: extra environment variables for the game only (name, value). job: when set, the game (and every
+// process it starts) is put in that job object, so TwoFly can see when the whole game has ended.
+HANDLE Launch(const Game& g, const std::wstring& args, const std::vector<std::pair<std::wstring, std::wstring>>& env = {},
+              HANDLE job = nullptr);
 
 }  // namespace games

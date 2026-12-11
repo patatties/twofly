@@ -13,8 +13,16 @@ std::wstring DataDir();
 std::wstring ExePath();
 std::wstring ExeDir();
 
-// Appends a timestamped line to DataDir()\logs\twofly.log.
+// Folder of twofly.log: DataDir()\logs, or the folder chosen in INSTELLINGEN (twofly.ini, [twofly] logdir).
+std::wstring LogDir();
+void SetLogDir(const std::wstring& dir);  // "" = back to the default
+
+// Appends a timestamped line to LogDir()\twofly.log.
 void Log(const std::string& line);
+
+// Unicode .ini in DataDir() (created as UTF-16 so names keep every character).
+std::wstring IniGet(const wchar_t* file, const std::wstring& section, const wchar_t* key, const wchar_t* def = L"");
+void IniSet(const wchar_t* file, const std::wstring& section, const wchar_t* key, const std::wstring& value);
 
 std::string ReadFile(const std::wstring& path);
 bool WriteFile(const std::wstring& path, const std::string& text);

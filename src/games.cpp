@@ -18,19 +18,26 @@ const std::vector<Profile>& Profiles() {
     static const std::vector<Profile> p = {
         {"cod4", L"Call of Duty 4 Online", L"CoD4*.exe", "cod4-online", "game", "cod4online", L"--play",
          L"--play +connect_lobby {lobby}", L"",
-         L"Opent de launcher van CoD4: kies daar SERVERS en dan HOST."},
+         L"Opent de launcher van CoD4: kies daar SERVERS en dan HOST.",
+         L"Call of Duty 4 - Modern Warfare\\logs;Call of Duty 4 - Modern Warfare\\main",
+         L"Call of Duty 4 - Modern Warfare\\mod-version.txt"},
         {"cod2", L"Call of Duty 2 Online", L"CoD2*.exe", "cod2-online", "game", "cod2online", L"",
-         L"+connect_lobby {lobby}", L"", L"Opent de launcher van CoD2: host daar een server."},
+         L"+connect_lobby {lobby}", L"", L"Opent de launcher van CoD2: host daar een server.",
+         L"CoD2-Online\\logs;CoD2-Online;CoD2-Online\\main", nullptr, nullptr,
+         L"--detect-only"},
         {"deathrally", L"Death Rally", L"DeathRally*.exe", "death-rally-online", "game", "death-rally-online",
-         L"-nolauncher", L"+connect_lobby {lobby}", L"-multiplayer",
-         L"Opent Death Rally op het tabblad Multiplayer: kies daar Host."},
+         L"-nolauncher", L"+connect_lobby {lobby}", L"-nolauncher",
+         L"Start Death Rally: kies Multiplayer en host daar.", L"Death Rally;Death Rally\\update", nullptr,
+         L"Death Rally\\update"},
         {"generals", L"Generals Zero Hour Online", L"generals*.exe", "generals-zero-hour-online", "gzh_room", "1",
          L"-nolauncher", L"-steamJoin {account}", L"",
-         L"Start Generals: kies Multiplayer, Online en maak een game aan."},
+         L"Start Generals: kies Multiplayer, Online en maak een game aan.",
+         L"Command and Conquer Generals Zero Hour;Command and Conquer Generals Zero Hour\\Logs", nullptr,
+         L"Command and Conquer Generals Zero Hour\\update"},
         {"gta2", L"GTA2 Online", L"GTA2*.exe", "gta2-online", "game", "gta2-online", L"", L"+connect_lobby {lobby}",
-         L"", L"Start GTA2: kies Network game en host een game."},
+         L"", L"Start GTA2: kies Network game en host een game.", L"GTA2;GTA2\\update", nullptr, L"GTA2\\update"},
         {"fifa98", L"FIFA 98 Online", L"FIFA98*.exe", "fifa98-online", "game", "fifa98", L"",
-         L"+connect_lobby {lobby}", L"", L"Start FIFA 98: host een netwerkwedstrijd."},
+         L"+connect_lobby {lobby}", L"", L"Start FIFA 98: host een netwerkwedstrijd.", L"@"},
     };
     return p;
 }
@@ -63,7 +70,7 @@ void AddExe(std::vector<Game>& out, const std::wstring& dir, const WIN32_FIND_DA
     out.push_back(g);
 }
 
-void ScanDir(std::vector<Game>& out, const std::wstring& dir, int depth) {
+void ScanDir(std::vector<Game>& out, const std::wstring& dir, int depth, bool skipGames) {
     WIN32_FIND_DATAW fd;
     HANDLE h = FindFirstFileW((dir + L"\\*").c_str(), &fd);
     if (h == INVALID_HANDLE_VALUE) return;
@@ -71,7 +78,8 @@ void ScanDir(std::vector<Game>& out, const std::wstring& dir, int depth) {
         std::wstring n = fd.cFileName;
         if (n == L"." || n == L"..") continue;
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-            if (depth > 0) ScanDir(out, dir + L"\\" + n, depth - 1);
+            if (skipGames && _wcsicmp(n.c_str(), L"Games") == 0) continue;  // scanned on its own, deeper
+            if (depth > 0) ScanDir(out, dir + L"\\" + n, depth - 1, false);
         } else if (n.size() > 4 && _wcsicmp(n.c_str() + n.size() - 4, L".exe") == 0) {
             AddExe(out, dir, fd);
         }
@@ -174,7 +182,10 @@ std::string LatestRelease(const std::string& repo) {
 
 std::vector<Game> Scan(const std::wstring& folder) {
     std::vector<Game> out;
-    ScanDir(out, folder, 1);
+    // Layout: TwoFly.exe on top, the games in Games\ (also one folder deeper: Games\CoD4 MW Online\*.exe).
+    // The old layout (games next to TwoFly.exe, or one folder down) keeps working.
+    ScanDir(out, folder + L"\\Games", 2, false);
+    ScanDir(out, folder, 1, true);
     std::stable_sort(out.begin(), out.end(), [](const Game& a, const Game& b) {
         if (!!a.profile != !!b.profile) return a.profile != nullptr;
         return _wcsicmp(a.name.c_str(), b.name.c_str()) < 0;
@@ -182,8 +193,41 @@ std::vector<Game> Scan(const std::wstring& folder) {
     return out;
 }
 
+std::wstring MyGames() {
+    std::wstring d = util::DataDir();
+    return d.substr(0, d.find_last_of(L'\\'));
+}
+
+bool LooksLikeVersion(const std::string& v) {
+    if (v.empty() || v.size() > 20 || !isdigit((unsigned char)v[0])) return false;
+    for (char c : v)
+        if (!isdigit((unsigned char)c) && c != '.') return false;
+    return v.find('.') != std::string::npos;
+}
+
 void ReadVersions(Game& g) {
     if (!g.cloudOnly) g.localVersion = ScanVersion(g);
+    if (g.profile && g.profile->versionFile) {
+        std::string v = util::ReadFile(MyGames() + L"\\" + g.profile->versionFile);
+        while (!v.empty() && (v.back() == '\n' || v.back() == '\r' || v.back() == ' ')) v.pop_back();
+        if (!v.empty() && (v[0] == 'v' || v[0] == 'V')) v.erase(0, 1);
+        if (LooksLikeVersion(v)) g.localVersion = v;
+    }
+    if (g.profile && g.profile->updateDir) {
+        // A downloaded update the game applies at start: newer than what the exe carries.
+        WIN32_FIND_DATAW fd;
+        HANDLE h = FindFirstFileW((MyGames() + L"\\" + g.profile->updateDir + L"\\*").c_str(), &fd);
+        if (h != INVALID_HANDLE_VALUE) {
+            do {
+                std::string v = util::N(fd.cFileName);
+                if (!v.empty() && (v[0] == 'v' || v[0] == 'V')) v.erase(0, 1);
+                if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && LooksLikeVersion(v) &&
+                    CompareVersions(v, g.localVersion) > 0)
+                    g.localVersion = v;
+            } while (FindNextFileW(h, &fd));
+            FindClose(h);
+        }
+    }
     if (g.profile) g.latestVersion = LatestRelease(g.profile->repo);
 }
 
@@ -198,7 +242,8 @@ int CompareVersions(const std::string& a, const std::string& b) {
     return 0;
 }
 
-HANDLE Launch(const Game& g, const std::wstring& args) {
+HANDLE Launch(const Game& g, const std::wstring& args, const std::vector<std::pair<std::wstring, std::wstring>>& env,
+              HANDLE job) {
     std::wstring dir = g.exe.substr(0, g.exe.find_last_of(L'\\'));
     std::wstring cmd = L"\"" + g.exe + L"\"";
     if (!args.empty()) cmd += L" " + args;
@@ -208,11 +253,29 @@ HANDLE Launch(const Game& g, const std::wstring& args) {
     // Each game sets its own SteamAppId; ours must not leak into it.
     SetEnvironmentVariableW(L"SteamAppId", nullptr);
     SetEnvironmentVariableW(L"SteamGameId", nullptr);
-    if (!CreateProcessW(nullptr, &cmd[0], nullptr, nullptr, FALSE, 0, nullptr, dir.c_str(), &si, &pi)) {
-        util::Log("start mislukt (" + std::to_string(GetLastError()) + "): " + util::N(cmd));
+    for (const auto& e : env) SetEnvironmentVariableW(e.first.c_str(), e.second.c_str());
+    BOOL ok = CreateProcessW(nullptr, &cmd[0], nullptr, nullptr, FALSE, CREATE_SUSPENDED, nullptr, dir.c_str(), &si, &pi);
+    DWORD err = GetLastError();
+    for (const auto& e : env) SetEnvironmentVariableW(e.first.c_str(), nullptr);
+    if (!ok) {
+        util::Log("start mislukt (" + std::to_string(err) + "): " + util::N(cmd));
         return nullptr;
     }
-    util::Log("gestart: " + util::N(cmd));
+    if (job && !AssignProcessToJobObject(job, pi.hProcess))
+        util::Log("job: toewijzen mislukt (" + std::to_string(GetLastError()) + "), alleen het eerste proces wordt gevolgd");
+    ResumeThread(pi.hThread);
+    std::string envText;
+    for (const auto& e : env) envText += " " + util::N(e.first) + "=" + (e.first.find(L"PASS") != std::wstring::npos ? "***" : util::N(e.second));
+    std::string shown = util::N(cmd);  // no passwords in the log (it can be sent as feedback)
+    for (const char* key : {"password ", "password \""}) {
+        size_t p = 0;
+        while ((p = shown.find(key, p)) != std::string::npos) {
+            size_t a = p + std::strlen(key), b = shown.find_first_of(" \"", a);
+            shown.replace(a, (b == std::string::npos ? shown.size() : b) - a, "***");
+            p = a;
+        }
+    }
+    util::Log("gestart: " + shown + envText);
     CloseHandle(pi.hThread);
     return pi.hProcess;
 }
