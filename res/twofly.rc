@@ -1,0 +1,30 @@
+#include <windows.h>
+#include "../src/resource.h"
+#include "version.h"
+
+IDI_APP ICON "twofly.ico"
+IDB_HEAD BITMAP "head.bmp"
+IDR_STEAMAPI RCDATA "steam_api.dll"
+CREATEPROCESS_MANIFEST_RESOURCE_ID RT_MANIFEST "twofly.manifest"
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION TF_VER_MAJOR, TF_VER_MINOR, TF_VER_PATCH, 0
+PRODUCTVERSION TF_VER_MAJOR, TF_VER_MINOR, TF_VER_PATCH, 0
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "041304B0"
+    BEGIN
+      VALUE "FileDescription", "TwoFly v2 - Twee vliegen in een klap"
+      VALUE "ProductName", "TwoFly v2"
+      VALUE "FileVersion", TF_VER_STRING
+      VALUE "ProductVersion", TF_VER_STRING
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x0413, 1200
+  END
+END
