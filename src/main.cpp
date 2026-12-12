@@ -151,7 +151,7 @@ std::string g_latest, g_updateMsg, g_sendMsg;
 
 HWND g_hName, g_hMap, g_hType, g_hMax, g_hPass, g_hWho, g_hNet, g_sGame, g_sMsg, g_sLogs;
 int g_formGame = -1;           // the game whose values are in the host form
-int g_formFresh = -1;          // games::HostSwitches of that game when the form was filled
+int g_formFresh = -1;          // FormKind of that game when the form was filled
 games::HostForm g_form;        // the form of g_formGame (per installed version)
 constexpr int kExtras = 6;
 HWND g_hXCombo[kExtras], g_hXEdit[kExtras];  // the game-specific fields (games::Extra)
@@ -1201,12 +1201,15 @@ std::wstring GetText(HWND h) {
     return s;
 }
 
+// What the form depends on in the installed version: 0 = no host switches, +1 = switches, +2 = invite-only.
+int FormKind(const games::Game& g) { return (games::HostSwitches(g) ? 1 : 0) + (games::InviteOnly(g) ? 2 : 0); }
+
 void FillHostForm() {
     g_formGame = -1;
     const games::HostForm* f = CurrentForm();  // recomputed for the installed version
     g_formGame = g_hostPick;
     if (!f) return;
-    g_formFresh = games::HostSwitches(g_games[g_hostPick]);
+    g_formFresh = FormKind(g_games[g_hostPick]);
     std::wstring sec = W(g_games[g_hostPick].profile->id);
     auto ini = [&](const wchar_t* k, const wchar_t* def) { return util::IniGet(L"host.ini", sec, k, def); };
     wchar_t user[128] = L"TwoFly";
@@ -1335,6 +1338,9 @@ void PaintHost(HDC dc, const RECT& cr) {
                                        L"TwoFly blijft open terwijl je speelt."
          : net == L"lan" && (id != "cod4" || games::HostSwitches(g)) ? L"Je speelt zelf mee. Spelers op je netwerk zien je game in TwoFly onder JOIN (LAN). "
                          L"TwoFly blijft open terwijl je speelt."
+                       : id == "fifa98" && who == L"invite"  // a private lobby is in no list and has no "Join game"
+                           ? L"Je speelt zelf mee. Je game staat in geen enkele lijst: nodig je vrienden uit met Invite Friend "
+                             L"in de lobby. TwoFly blijft open terwijl je speelt."
                        : L"Je speelt zelf mee. Zodra je game open staat, zien je vrienden hem in TwoFly onder JOIN, "
                          L"en in Steam onder \"Join game\". TwoFly blijft open terwijl je speelt.",
          kMuted);
@@ -2152,7 +2158,7 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 g_games[wp].latestVersion = v->latest;
                 g_games[wp].updateBlock = v->block;
                 // the HOST form depends on the installed version (old exes get the old command lines)
-                if ((int)wp == g_hostPick && g_formGame == g_hostPick && g_formFresh != (int)games::HostSwitches(g_games[wp])) {
+                if ((int)wp == g_hostPick && g_formGame == g_hostPick && g_formFresh != FormKind(g_games[wp])) {
                     g_formGame = -1;
                     LayoutControls();
                 }

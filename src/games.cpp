@@ -398,7 +398,7 @@ const std::map<std::string, HostForm>& BaseForms() {
         gen.note = L"Nu: kies in de game Multiplayer en maak daar een game aan.";
         f["generals"] = gen;
 
-        // FIFA 98 Online 0.3.0: -host lan|steam -who all|friends -name
+        // FIFA 98 Online 0.3.0: -host lan|steam -who all|friends -name; 0.4.0: also -who private
         HostForm fifa;
         fifa.name = true;
         fifa.netEnabled = fifa.whoEnabled = true;
@@ -410,7 +410,7 @@ const std::map<std::string, HostForm>& BaseForms() {
         for (auto& kv : f) {
             HostForm& h = kv.second;
             h.nets = {{L"lan", L"LAN"}, {L"steam", L"Steam"}};
-            bool invite = kv.first == "cod4" || kv.first == "deathrally";
+            bool invite = kv.first == "cod4" || kv.first == "deathrally" || kv.first == "fifa98";
             h.whos = {{L"all", L"Iedereen"},
                       {L"friends", L"Alleen vrienden"},
                       {L"invite", invite ? L"Alleen op uitnodiging" : L"Alleen op uitnodiging (kan nog niet)", invite}};
@@ -456,11 +456,21 @@ bool HostSwitches(const Game& g) {
     return v.empty() || CompareVersions(v, need) >= 0;
 }
 
+bool InviteOnly(const Game& g) {
+    if (!g.profile) return false;
+    std::string id = g.profile->id;
+    if (id == "cod4" || id == "deathrally") return HostSwitches(g);
+    // An unknown version does not count as new here: an older FIFA 98 would open the game to everyone.
+    return id == "fifa98" && !Version(g).empty() && CompareVersions(Version(g), "0.4.0") >= 0;
+}
+
 HostForm HostFormFor(const Game& g) {
     if (!g.profile) return {};
     auto it = BaseForms().find(g.profile->id);
     if (it == BaseForms().end()) return {};
     HostForm h = it->second;
+    if (g.profile->id == std::string("fifa98") && !InviteOnly(g))
+        h.whos.back() = {L"invite", L"Alleen op uitnodiging (vanaf 0.4.0)", false};
     if (HostSwitches(g)) return h;
     std::string id = g.profile->id;
     if (id == "cod4") {  // old launcher: always LAN + public Steam
@@ -526,6 +536,8 @@ std::wstring HostNetNote(const Game& g, const std::wstring& net, const std::wstr
     if ((id == "deathrally" || id == "fifa98") && !fresh) return update + L" om vanaf TwoFly te hosten.";
     if (id == "generals") return L"Komt zodra Generals hosten vanaf TwoFly ondersteunt.";
     if (lan) return L"Alleen LAN: je game staat niet op Steam.";
+    if (id == "fifa98")
+        return InviteOnly(g) ? L"" : L"Alleen op uitnodiging kan vanaf FIFA 98 0.4.0.";
     auto it = BaseForms().find(id);
     if (it != BaseForms().end() && !it->second.whos.empty() && !it->second.whos.back().ok)
         return L"Alleen op uitnodiging kan " + ShortName(id) + L" nog niet.";
@@ -596,7 +608,9 @@ void HostCommand(const Game& g, const HostValues& v, std::wstring* args, Env* en
     }
     if (id == "fifa98" && fresh) {  // 0.3.0
         *args = std::wstring(L"-host ") + (lan ? L"lan" : L"steam");
-        if (!lan) *args += std::wstring(L" -who ") + (who == L"friends" ? L"friends" : L"all");
+        if (!lan)  // "invite" with an older version: friends, never wider than asked
+            *args += std::wstring(L" -who ") +
+                     (who == L"invite" ? (InviteOnly(g) ? L"private" : L"friends") : who == L"friends" ? L"friends" : L"all");
         if (!name.empty()) *args += L" -name " + Q(name);
         return;
     }

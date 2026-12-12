@@ -103,6 +103,10 @@ struct HostForm {
 // 0.6.0, FIFA 98 0.3.0; an unknown version counts as new). Older exes get the old command lines.
 bool HostSwitches(const Game& g);
 
+// True when the installed version can host a Steam game that is open by invitation only (CoD4 0.5.0, Death Rally
+// 0.6.0, FIFA 98 0.4.0).
+bool InviteOnly(const Game& g);
+
 // The form for this installed game (what its version can take from TwoFly).
 HostForm HostFormFor(const Game& g);
 

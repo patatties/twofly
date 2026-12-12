@@ -62,7 +62,7 @@ TwoFly updates itself at start from the latest GitHub release of this repo (see 
 | JOIN list | `src/join.cpp` | The columns and filters per game (one table), cell texts, sorting, filtering, column widths, twofly.ini [join.<game>] |
 | LAN / internet | `src/servers.cpp` | CoD4 and CoD2 master servers and LAN (Quake 3 `getservers`/`getinfo`), GTA2 Online LAN query, Death Rally and Generals LAN announcements (listen only), favourites file |
 | Self-update | `src/update.cpp` | Incremental: `twofly-manifest.txt` of the latest release lists every file with SHA-256 and size; only what differs is downloaded, the exe is swapped via `.new`/`.old` and TwoFly restarts |
-| Game updates | `src/gameupdate.cpp` | UPDATEN per game, the same downloads, checks and result as its own updater: GTA2 / Death Rally (release zip, mod DLLs kept in `My Games\<game>\update\<v>`, archive in the exe rewritten), Generals (`zh-online-<v>.pak` kept in `update\`, exe pak rewritten), CoD4 (`mod-manifest.txt`: launcher, mod files appended to the `.dat`, CoD4x in My Games), CoD2 (`manifest.json`: launcher stub rebuilt into the exe, mod in `%LOCALAPPDATA%\CoD2-Online\mod\<v>`), FIFA 98 (patch build only: `FIFA98.exe --update-only` hidden from 0.3.0, else exe from the release; the full build says it cannot update yet). All or nothing; a running game is never touched |
+| Game updates | `src/gameupdate.cpp` | UPDATEN per game, the same downloads, checks and result as its own updater: GTA2 / Death Rally (release zip, mod DLLs kept in `My Games\<game>\update\<v>`, archive in the exe rewritten), Generals (`zh-online-<v>.pak` kept in `update\`, exe pak rewritten), CoD4 (`mod-manifest.txt`: launcher, mod files appended to the `.dat`, CoD4x in My Games), CoD2 (`manifest.json`: launcher stub rebuilt into the exe, mod in `%LOCALAPPDATA%\CoD2-Online\mod\<v>`), FIFA 98 (`FIFA98.exe --update-only` hidden: patch build from 0.3.0, full build from 0.4.0; older patch builds get the exe from the release; an older full build must be replaced once by hand, the release exe is only the patch build and never overwrites it). All or nothing; a running game is never touched |
 | Feedback | `src/feedback.cpp` | Message plus zipped logs (last 1 MB per file, Windows `tar.exe`) to a Discord webhook |
 
 JOIN columns and filters per game (`src/join.cpp`, only what the game really sends):
@@ -91,7 +91,7 @@ What each game can do from TwoFly today:
 | GTA2 | yes (G2D1 query) | no | `-N` + `GTA2_NET_JOIN=lan:ip` | `-N` + `GTA2_NET_JOIN=steam:id` | `-N` + `GTA2_NET_AUTO=host`, `GTA2_NET_PROTO`, `_WHO`, `_NAME`, `_PASS`, `_MAP`, `_TYPE`, `_LIMIT`, `_TIME`, `_SPEED`, `_COPS`, `_BOTS` (0.4.88+; older: password only, network as last chosen in GTA2) |
 | Death Rally | yes (listens to adverts) | no | `+connect ip[:port] [-password]` (0.6.0+) | `+connect_lobby` (`-password` for locked lobbies) | `-host lan\|steam -who all\|friends\|private -name -password -races -money -weapons -tracks` (0.6.0+) |
 | Generals | yes (listens to announces, 11 s) | no | no (opens the game) | `-steamJoin` | no |
-| FIFA 98 | no | no | `-join lan:ip` (0.3.0+) | `-join steam:<lobby>` (0.3.0+) | `-host lan\|steam -who all\|friends -name` (0.3.0+) |
+| FIFA 98 | no | no | `-join lan:ip` (0.3.0+) | `-join steam:<lobby>` (0.3.0+) | `-host lan\|steam -who all\|friends -name` (0.3.0+), `-who private` (0.4.0+) |
 
 Test switches: `TWOFLY_GAMES_DIR=<folder>`, `TWOFLY_TAB=games|join|host|instellingen`,
 `TWOFLY_SOURCE=alles|steam|lan|internet|favorieten`, `TWOFLY_HOSTGAME=<game id>`, `TWOFLY_TESTMODE=1` (no focus),
@@ -123,7 +123,6 @@ redistributable, as in the game repos.
 - LAN/IP joins for Generals (TwoFly opens the game and you pick the game in its own list), and Steam/IP joins
   for game versions older than the ones named in the table.
 - Hosting from the form for Generals: chosen in the game.
-- Invite-only for CoD2, GTA2 and FIFA 98 (CoD4 and Death Rally have it).
+- Invite-only for CoD2 and GTA2 (CoD4, Death Rally and FIFA 98 0.4.0 have it).
 - Internet server lists for the games without a master server (they use Steam lobbies), and FIFA 98's LAN list.
-- UPDATEN for the full FIFA98.exe build (it does not update itself yet; only the patch build does, via
-  `FIFA98.exe --update-only` from 0.3.0, older exes through TwoFly's copy of its updater).
+- UPDATEN for a full FIFA98.exe older than 0.4.0: replace it once by a new full build, which then updates itself.

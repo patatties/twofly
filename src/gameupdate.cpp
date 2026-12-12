@@ -2362,7 +2362,10 @@ std::string Cod2LocalVersion(const games::Game& g) {
     return p.ix.modVersion;
 }
 
-// ================================================================ FIFA 98 (patch build)
+// ================================================================ FIFA 98
+
+// Two builds (footer mode): patch (1, ~3 MB, next to an installed FIFA 98; this is the release asset) and full
+// (0, the whole game). The release asset never replaces a full build: from 0.4.0 the full build rebuilds itself.
 
 #pragma pack(push, 1)
 struct FFooter {
@@ -2387,6 +2390,39 @@ bool FifaHasUpdateOnly(const std::wstring& exe) {
     return head.find("--update-only: exit") != std::string::npos;
 }
 
+// The version compiled into FIFA98.exe ("" = not found): the first "\0x.y.z\0" in the launcher stub. version.txt is
+// no proof, it holds the version of the last FIFA98.exe that ran, which can be another one.
+std::string FifaExeVersion(const std::wstring& exe) {
+    File f;
+    FFooter ft;
+    std::string head;
+    if (!FifaFooter(exe, &ft) || !f.Open(exe) || !f.ReadStr(0, (size_t)std::min<uint64_t>(f.size, 1u << 20), &head))
+        return {};
+    for (size_t i = 1; i < head.size(); ++i) {
+        if (head[i - 1] != 0 || !isdigit((unsigned char)head[i])) continue;
+        size_t e = head.find('\0', i);
+        if (e == std::string::npos || e - i > 12) continue;
+        int dots = 0;
+        bool ok = isdigit((unsigned char)head[e - 1]) != 0;
+        for (size_t k = i; k < e && ok; ++k) {
+            if (head[k] == '.') ok = ++dots <= 2 && head[k - 1] != '.';
+            else ok = isdigit((unsigned char)head[k]) != 0;
+        }
+        if (ok && dots == 2) return head.substr(i, e - i);
+    }
+    return {};
+}
+
+// "" when UPDATEN can work, else why not.
+std::string FifaBlocker(const std::wstring& exe) {
+    FFooter ft;
+    if (!FifaFooter(exe, &ft)) return "geen FIFA98-online exe";
+    if (ft.mode == 1) return {};
+    std::string v = FifaExeVersion(exe);
+    if (!v.empty() && Cmp3(v, "0.4.0") >= 0 && FifaHasUpdateOnly(exe)) return {};
+    return "Vervang eenmalig door volledige FIFA 0.4.0+";
+}
+
 // Runs "FIFA98.exe --update-only" without a window. -1: could not start or no answer in time.
 int FifaUpdateOnly(const std::wstring& exe, const Progress& progress) {
     std::wstring dir = exe.substr(0, exe.find_last_of(L'\\'));
@@ -2404,7 +2440,7 @@ int FifaUpdateOnly(const std::wstring& exe, const Progress& progress) {
     }
     CloseHandle(pi.hThread);
     DWORD code = (DWORD)-1;
-    for (int s = 0; s < 600; ++s) {  // 10 minutes at most (download of a few MB)
+    for (int s = 0; s < 600; ++s) {  // 10 minutes at most (a few MB, then a full build is rewritten)
         if (WaitForSingleObject(pi.hProcess, 1000) == WAIT_OBJECT_0) break;
         if (progress) progress(std::min(90, 5 + s));
     }
@@ -2414,22 +2450,22 @@ int FifaUpdateOnly(const std::wstring& exe, const Progress& progress) {
 }
 
 bool FifaRun(const games::Game& g, const Progress& progress, std::string* msg) {
-    FFooter ft;
-    if (!FifaFooter(g.exe, &ft)) return *msg = "geen FIFA98-online exe", false;
-    if (ft.mode != 1) return *msg = "Volledige FIFA-build: werkt zichzelf nog niet bij (zie tracker #6)", false;
+    std::string block = FifaBlocker(g.exe);
+    if (!block.empty()) return *msg = block, false;
     if (FifaHasUpdateOnly(g.exe)) {  // the game's own updater does it, exactly as at its own start
         Log("FIFA 98: " + util::N(g.exe) + " --update-only");
+        std::string before = FifaExeVersion(g.exe);
         int code = FifaUpdateOnly(g.exe, progress);
-        std::string v = util::ReadFile(ProfileRoot() + L"\\FIFA 98\\version.txt");
-        while (!v.empty() && (v.back() == '\n' || v.back() == '\r' || v.back() == ' ')) v.pop_back();
-        Log("FIFA 98: --update-only exit " + std::to_string(code) + ", version.txt " + v);
+        std::string v = FifaExeVersion(g.exe);
+        Log("FIFA 98: --update-only exit " + std::to_string(code) + ", " + before + " -> " + v);
         if (code == 0)
-            return *msg = v.empty() ? "up-to-date" : (v != g.localVersion ? "bijgewerkt naar " + v : "al up-to-date (" + v + ")"), true;
-        if (code == 2) return *msg = "Volledige FIFA-build: werkt zichzelf nog niet bij (zie tracker #6)", false;
+            return *msg = v.empty() ? "up-to-date" : (v != before ? "bijgewerkt naar " + v : "al up-to-date (" + v + ")"), true;
+        if (code == 2)
+            return *msg = "staat uit in FIFA 98 (no-update in My Games\\FIFA 98 of FIFA98_NOUPDATE)", false;
         if (code == 1) return *msg = "bijwerken mislukt (zie My Games\\FIFA 98\\logs\\update.log)", false;
         return *msg = "FIFA98.exe --update-only gaf geen antwoord", false;
     }
-    // Older FIFA98.exe (before 0.3.0): its self_update, done by TwoFly.
+    // Older patch build (before 0.3.0): its self_update, done by TwoFly.
     std::string json;
     J rel;
     if (!HttpGet("https://api.github.com/repos/patatties/fifa98-online/releases/latest", &json, 4u << 20, kGithubJson) ||
@@ -2500,9 +2536,7 @@ std::string Blocker(const games::Game& g) {
     if (g.cloudOnly) return "staat alleen online in OneDrive";
     std::string id = g.profile->id;
     if (id == "fifa98") {
-        FFooter ft;
-        if (!FifaFooter(g.exe, &ft)) return "geen FIFA98-online exe";
-        if (ft.mode != 1) return "Volledige FIFA-build: werkt zichzelf nog niet bij (zie tracker #6)";
+        return FifaBlocker(g.exe);
     } else if (id == "cod4") {
         std::wstring d = DatPathOf(g.exe);
         if (!Exists(d)) return "de .dat naast de exe ontbreekt";
@@ -2542,6 +2576,7 @@ std::string LocalVersion(const games::Game& g) {
         return own;
     }
     if (id == "cod2") return Cod2LocalVersion(g);
+    if (id == "fifa98") return FifaExeVersion(g.exe);
     return {};
 }
 
