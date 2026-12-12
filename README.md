@@ -16,8 +16,8 @@ with only a START button.
 The opening screen is a tribute to the TwoFly CD-ROM from the nineties. After "I accept" there are four tabs:
 
 - **GAMES**: every game in the folder, its version against the newest GitHub release, PLAY (start without the
-  game's own pre-launcher), Settings (open the game's own pre-launcher; for SWAT 4: Expansion, which starts The
-  Stetchkov Syndicate) and UPDATE when an update is ready:
+  game's own pre-launcher), Settings (open the game's own pre-launcher; SWAT 4 has PLAY EXPANSION for The Stetchkov
+  Syndicate and Original for SWAT 4 itself) and UPDATE when an update is ready:
   TwoFly then updates the game itself (progress on the card, the game is never started), exactly like the game's
   own updater would (`src/gameupdate.cpp`).
   **CHECK FOR UPDATES** (or F5) looks in the games folder again, reads the installed versions and asks GitHub for the
@@ -143,7 +143,7 @@ JOIN columns and filters per game (`src/join.cpp`, only what the game really sen
 | Generals | name, map, cash, superweapons, players, bots, status, pw, friend, source | Map, Starting cash, Superweapons, Status, Not full, No password | LAN announce and its options string (name and password from 0.9.8); over Steam only the online lobby and hosting friends, without details |
 | GTA2 | name, map, game type, players, started, pw, version, friend, source | Map, Game type, Started, Version, Not full, No password | LAN answer (no game type), Steam lobby |
 | FIFA 98 | host, match type, players, version, friend, source | Match type, Version, Not full | Steam lobby |
-| SWAT 4 | host, game (SWAT 4 or Stetchkov Syndicate), version, friend, source; map, game type, players, pw once a game sends them | Game, Version; Map, Game type, Not full, No password once sent | Steam lobby, which says no name, map or players yet (0.1.3); LAN games are not listed |
+| SWAT 4 | host, game (SWAT 4 or Stetchkov Syndicate), version, friend, source; map, game type, players, pw once a game sends them | Game, Version; Map, Game type, Not full, No password once sent | Steam lobby, which says no name, map or players yet (0.1.4); LAN games are not listed |
 | FlatOut 2 | host, friend, source; track, race type, cars, laps, players, status, pw, version once a game sends them | Track, Race type, Cars, Laps, Status, Version, Not full, No password once sent | Steam lobby; LAN games are not listed |
 
 An empty cell means the game did not say. Ping and the on/off filters never hide a row that does not know the value.
@@ -161,7 +161,7 @@ What each game can do from TwoFly today:
 | Death Rally | yes (listens to adverts) | no | `+connect ip[:port] [-password]` (0.6.0+) | `+connect_lobby` (`-password` for locked lobbies) | `-host lan\|steam -who all\|friends\|private -name -password -races -money -weapons -tracks` (0.6.0+) |
 | Generals | yes (listens to announces, 11 s) | no | `-join ip [-password]` (0.9.8+; older: opens the game) | `-steamJoin` | `-host lan\|online -who all\|friends -gameName -hostMap -players -startingCash -superweapons -password` (0.9.8+, not released yet; older: no) |
 | FIFA 98 | no | no | `-join lan:ip` (0.3.0+) | `-join steam:<lobby>` (0.3.0+) | `-host lan\|steam -who all\|friends -name` (0.3.0+), `-who private` (0.4.0+) |
-| SWAT 4 | no | no | no | opens the right game (`--swat4`, `--tss`); pick the lobby under Join Game there | no: opens the chosen game, host in its own menu |
+| SWAT 4 | no | no | no | opens the game that the lobby runs: expansion `--tss`, original `--original` (0.1.4+) or `--swat4` (older, with `SWAT4ONLINE_NOUPDATE=1`, or an update at that start would turn it into the expansion); pick the lobby under Join Game there | no: opens the chosen game with the same switches, host in its own menu |
 | FlatOut 2 | no | no | no | opens the game; pick the lobby in its LAN list | LAN or Steam (`FO2_STEAM=0\|1`); the game itself is made in its own menu |
 
 Test switches: `TWOFLY_GAMES_DIR=<folder>`, `TWOFLY_TAB=games|join|host|settings`,

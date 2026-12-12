@@ -38,10 +38,11 @@ const std::vector<Profile>& Profiles() {
         {"fifa98", L"FIFA 98 Online", L"FIFA98*.exe", "fifa98-online", "game", "fifa98-online", L"",
          L"", L"", L"Starts FIFA 98 right in the lobby of your own match.",  // join: SteamJoinArgs (0.3.0)
          L"FIFA 98\\logs;FIFA 98;@", L"FIFA 98\\version.txt"},
-        // No join or host switches yet (0.1.2): TwoFly opens the game, the rest happens in its own menu.
-        {"swat4", L"SWAT 4 Online", L"SWAT 4*.exe", "swat4-online", "game", "swat4online", L"--swat4",
-         L"", L"--swat4", L"Starts SWAT 4: host a game in its own menu.", L"SWAT 4\\logs", nullptr, nullptr,
-         L"Expansion", L"--tss"},
+        // No join or host switches yet (0.1.4): TwoFly opens the game, the rest happens in its own menu. PLAY is the
+        // expansion, as the exe itself starts without switches; the second button is the original (Swat4Command).
+        {"swat4", L"SWAT 4 Online", L"SWAT 4*.exe", "swat4-online", "game", "swat4online", L"--tss",
+         L"", L"", L"Starts SWAT 4: host a game in its own menu.", L"SWAT 4\\logs", nullptr, nullptr,
+         L"Original", L"PLAY EXPANSION", L"EXPANSION"},
         // No release yet (December 2026). The one-file build is "FlatOut 2 Online.exe"; FlatOut2.exe is the original
         // game (modfolder.cpp). It starts the game right away (no settings window) and passes its arguments on, but the
         // original's -host and -join are not tried with the mod yet. LAN or Steam: FO2_STEAM (HostCommand).
@@ -299,13 +300,14 @@ std::wstring PlayArgs(const Game& g) {
     return g.plain == Plain::Modded && g.profile->id == std::string("deathrally") ? g.profile->playArgs : L"";
 }
 
-bool Second(const Game& g, std::wstring* exe, std::wstring* args, std::wstring* label) {
+bool Second(const Game& g, std::wstring* exe, std::wstring* args, std::wstring* label, Env* env) {
     exe->clear();
     args->clear();
+    env->clear();
     *label = L"Settings";
     if (g.plain == Plain::No) {
         if (!g.profile || !g.profile->secondLabel) return false;
-        *args = g.profile->secondArgs;
+        if (g.profile->id == std::string("swat4")) Swat4Command(g, "swat4", args, env);
         *label = g.profile->secondLabel;
         return true;
     }
@@ -494,9 +496,9 @@ const std::map<std::string, HostForm>& BaseForms() {
         gen.note = L"Generals opens the setup screen of your game right away; press Start there.";
         f["generals"] = gen;
 
-        // SWAT 4 Online 0.1.3: no host switches, only which of the two games to start (--swat4, --tss)
+        // SWAT 4 Online 0.1.4: no host switches, only which of the two games to start (Swat4Command)
         HostForm swat;
-        swat.extras = {{"edition", L"Game", {{L"swat4", L"SWAT 4"}, {L"tss", L"The Stetchkov Syndicate"}}, L"swat4"}};
+        swat.extras = {{"edition", L"Game", {{L"tss", L"The Stetchkov Syndicate (expansion)"}, {L"swat4", L"SWAT 4 (original)"}}, L"tss"}};
         swat.note = L"HOST opens the game: host in its own multiplayer menu and choose LAN there (Internet needs the "
                     L"old GameSpy servers). A password there keeps others out.";
         f["swat4"] = swat;
@@ -748,13 +750,22 @@ void HostCommand(const Game& g, const HostValues& v, std::wstring* args, Env* en
     }
     if (id == "flatout2") env->push_back({L"FO2_STEAM", lan ? L"0" : L"1"});  // start.cpp: kept when set, else 1
     if (id == "swat4") {
-        *args = Swat4Args(util::N(Val(v, "edition")));
+        Swat4Command(g, util::N(Val(v, "edition")), args, env);
         return;
     }
     *args = p.hostArgs ? p.hostArgs : L"";
 }
 
-const wchar_t* Swat4Args(const std::string& edition) { return edition == "tss" ? L"--tss" : L"--swat4"; }
+void Swat4Command(const Game& g, const std::string& edition, std::wstring* args, Env* env) {
+    env->clear();
+    *args = L"--tss";  // every version knows it
+    if (edition != "swat4") return;
+    const std::string launcher = gameupdate::Swat4Launcher(g);
+    *args = launcher.empty() || CompareVersions(launcher, "0.1.4") >= 0 ? L"--original" : L"--swat4";
+    // An older launcher can update itself first and then start again with the same --swat4, which by then means the
+    // expansion. So not at this start; UPDATE on the card does it.
+    if (*args == L"--swat4") env->push_back({L"SWAT4ONLINE_NOUPDATE", L"1"});
+}
 
 bool AddressJoinPassword(const Game& g) {
     if (!g.profile) return false;

@@ -12,6 +12,9 @@
 
 namespace games {
 
+// Extra environment variables for a game that TwoFly starts (name, value).
+using Env = std::vector<std::pair<std::wstring, std::wstring>>;
+
 struct Profile {
     const char* id;            // short id, also used by the Steam worker
     const wchar_t* name;       // shown name
@@ -29,9 +32,10 @@ struct Profile {
     const wchar_t* versionFile = nullptr;  // a file holding just the version (CoD4: mod-version.txt)
     const wchar_t* updateDir = nullptr;    // folder with one sub folder per downloaded version (highest wins)
     // The second button of the card: the game's own pre-launcher ("Settings", no arguments), unless the game has
-    // something else to start (SWAT 4: its expansion).
+    // something else to start (SWAT 4: the original game, Swat4Command).
     const wchar_t* secondLabel = L"Settings";
-    const wchar_t* secondArgs = L"";
+    const wchar_t* playLabel = nullptr;     // the PLAY button, when "PLAY" alone does not say what starts ...
+    const wchar_t* playShort = nullptr;     //   ... and when that does not fit
 };
 
 const std::vector<Profile>& Profiles();
@@ -85,7 +89,7 @@ const char* PlainName(Plain p);  // for the log and tests
 
 // What PLAY and the second button start. Second: false = no second button. *exe stays empty for g.exe itself.
 std::wstring PlayArgs(const Game& g);
-bool Second(const Game& g, std::wstring* exe, std::wstring* args, std::wstring* label);
+bool Second(const Game& g, std::wstring* exe, std::wstring* args, std::wstring* label, Env* env);
 
 // The order of the cards: known games first, then by name.
 bool CardOrder(const Game& a, const Game& b);
@@ -121,8 +125,6 @@ HANDLE Launch(const Game& g, const std::wstring& args, const std::vector<std::pa
 
 
 // ---------------------------------------------------------------- host form and direct joins
-
-using Env = std::vector<std::pair<std::wstring, std::wstring>>;
 
 struct Choice {
     const wchar_t* id;
@@ -193,8 +195,10 @@ bool AddressJoinPassword(const Game& g);
 // Joins a Steam lobby where the game takes it from the command line beyond Profile::joinArgs ("" = use joinArgs).
 std::wstring SteamJoinArgs(const Game& g, const std::string& lobby, const std::wstring& password);
 
-// SWAT 4: the switch that starts the game ("swat4") or its expansion ("tss"), as the Steam lobby names them.
-const wchar_t* Swat4Args(const std::string& edition);
+// SWAT 4 has two games in one exe: edition "swat4" (the original) or "tss" (The Stetchkov Syndicate, the expansion), as
+// its Steam lobbies name them. The expansion is the project's default, so anything else also starts that one.
+// The original is --original from launcher 0.1.4, where --swat4 starts the expansion; before that it is --swat4.
+void Swat4Command(const Game& g, const std::string& edition, std::wstring* args, Env* env);
 
 // A command line as it may be logged: the values of password switches and variables become ***.
 std::wstring HidePasswords(const std::wstring& cmd);

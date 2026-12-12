@@ -2757,6 +2757,10 @@ bool Run(const games::Game& g, const std::function<void(int)>& progress, std::st
 
 namespace gameupdate {
 
+std::string Swat4Launcher(const games::Game& g) {
+    return g.cloudOnly || CloudOnly(g.exe) ? std::string() : Swat4LauncherVersion(g.exe);
+}
+
 std::string Cod4Launcher(const games::Game& g) {
     if (g.cloudOnly) return {};  // reading it would make OneDrive download it
     static std::mutex lock;

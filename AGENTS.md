@@ -39,6 +39,10 @@
   hulpprogramma hoort in `HelperName`. Nooit een proces stoppen. UPDATE, INSTALL MOD en REMOVE MOD weigeren zolang er nog
   iets van de game open staat, ook als de balk al weg is. Testen alleen met nepprogramma's: `TWOFLY_TEST_PLAY`,
   `TWOFLY_TEST_NOJOB` (zie README).
+- SWAT 4 (0.1.4): PLAY is de uitbreiding, zoals de exe zelf zonder schakelaar; de tweede knop is het origineel. Vanaf 0.1.4
+  start `--swat4` de uitbreiding en alleen `--original` het basisspel. Alle starts (kaart, HOST, JOIN) gaan via
+  `games::Swat4Command`, op de versie van de launcher (`gameupdate::Swat4Launcher`). 0.1.4 kent geen `--update-only` en zou
+  dan het spel starten.
 - FlatOut 2: `FlatOut 2 Online.exe` is onze build (voet `FO2PACK1`, versie uit de meegepakte `hook.dll`), `FlatOut2.exe`
   is het origineel. Komt er een release, vul dan UPDATE aan in `src/gameupdate.cpp`.
 - Status alleen in `Documenten\My Games\TwoFly` (logs, cache, uitgepakte steam_api.dll, favorites.txt, host.ini,

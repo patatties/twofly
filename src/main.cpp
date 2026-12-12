@@ -737,10 +737,12 @@ void JoinSelected() {
         if (!special.empty()) {
             args = special;  // CoD4 --join-lobby, FIFA 98 -join steam:, Death Rally with -password
         } else if (p->id == std::string("swat4")) {
-            // Its launcher does not know "+connect_lobby" (0.1.3): open the right one of the two games. Before the
-            // friend's connect string below, which is for a game that already runs.
-            if (StartGame(idx, games::Swat4Args(l.edition), {}, "Joining"))
-                g_status = "SWAT 4 started: choose Join Game, \"" + l.name + "\" is in the list there";
+            // Its launcher does not know "+connect_lobby" (0.1.4): open the one of the two games that the lobby runs,
+            // only that one lists it. Before the friend's connect string below, which is for a game that already runs.
+            games::Swat4Command(g_games[idx], l.edition, &args, &env);
+            if (StartGame(idx, args, env, "Joining"))
+                g_status = std::string(l.edition == "swat4" ? "SWAT 4 (original)" : "The Stetchkov Syndicate") +
+                           " started: choose Join Game, \"" + l.name + "\" is in the list there";
             return;
         } else if (!l.connect.empty()) {
             args = W(l.connect);  // exactly what the host's game hands out for a Steam "Join game"
@@ -1099,11 +1101,12 @@ void PaintPlainCard(HDC dc, int i, int x, int y, int right, int by) {
 
     const int wAll = right - x, h = S(36);
     std::wstring exe, args, label;
+    games::Env env;
     if (install) {
         int w = wAll * 3 / 5;
         Button(dc, Rc(x, by, x + w, by + h), L"INSTALL MOD", true, kModInstall, i, nullptr, free);
         Button(dc, Rc(x + w + S(6), by, right, by + h), L"PLAY", false, kPlay, i, nullptr, !working);
-    } else if (games::Second(g, &exe, &args, &label)) {
+    } else if (games::Second(g, &exe, &args, &label, &env)) {
         int wPlay = update ? wAll * 2 / 5 : wAll * 3 / 5, wUpd = update ? wAll * 3 / 10 : 0;
         Button(dc, Rc(x, by, x + wPlay, by + h), L"PLAY", true, kPlay, i, nullptr, !working);
         int bx = x + wPlay + S(6);
@@ -1289,7 +1292,9 @@ void PaintGames(HDC dc, const RECT& cr) {
             const bool second = g.profile->secondLabel != nullptr;
             int wPlay = retry ? wAll / 3 : upd ? wAll * 2 / 5 : second ? wAll * 3 / 5 : wAll;
             int wUpd = retry ? wAll * 2 / 5 : upd ? wAll * 3 / 10 : 0;
-            Button(dc, Rc(x, by, x + wPlay, by + S(36)), L"PLAY", true, kPlay, (int)i);
+            const wchar_t* play = g.profile->playLabel ? g.profile->playLabel : L"PLAY";
+            if (g.profile->playShort && TextWidth(dc, play, g_fButton) > wPlay - S(12)) play = g.profile->playShort;
+            Button(dc, Rc(x, by, x + wPlay, by + S(36)), play, true, kPlay, (int)i);
             int bx = x + wPlay + S(6);
             if (upd) {
                 Button(dc, Rc(bx, by, bx + wUpd - S(6), by + S(36)), retry ? L"Try again" : L"UPDATE", false,
@@ -2586,12 +2591,18 @@ void DoAction(const Hit& h, bool dbl) {
             Go(kSettings);
             if (g_latest.empty() && !g_startupUpdate) StartCheck();
             break;
-        case kPlay: StartGame(h.arg, games::PlayArgs(g_games[h.arg]), {}, "Playing"); break;
-        case kSettingsGame: {  // the second button: the game's own pre-launcher, or SWAT 4's expansion
+        case kPlay: {
+            const games::Game& g = g_games[h.arg];
+            const bool swat = g.profile && g.profile->id == std::string("swat4") && g.plain == games::Plain::No;
+            StartGame(h.arg, games::PlayArgs(g), {}, swat ? "Playing the expansion" : "Playing");
+            break;
+        }
+        case kSettingsGame: {  // the second button: the game's own pre-launcher, or the original SWAT 4
             const games::Profile* p = g_games[h.arg].profile;
             std::wstring exe, args, label;
-            games::Second(g_games[h.arg], &exe, &args, &label);
-            StartGame(h.arg, args, {}, !p ? "Started" : !args.empty() ? "Playing" : "Settings", exe);
+            games::Env env;
+            games::Second(g_games[h.arg], &exe, &args, &label, &env);
+            StartGame(h.arg, args, env, !p ? "Started" : !args.empty() ? "Playing the original" : "Settings", exe);
             break;
         }
         case kUpdateGame: UpdateGame(h.arg); break;
@@ -3216,9 +3227,21 @@ int ModTest(const std::string& what, const std::wstring& part) {
         if (what == "scan") {
             std::wstring exe, args, label;
             if (g.profile) line(L"  play\t\"" + g.file + L"\" " + games::PlayArgs(g));
-            if (games::Second(g, &exe, &args, &label)) line(L"  " + label + L"\t\"" + (exe.empty() ? g.exe : exe) + L"\" " + args);
+            games::Env env;
+            auto all = [](std::wstring a, const games::Env& vars) {
+                for (const auto& e : vars) a += L"  " + e.first + L"=" + e.second;
+                return a;
+            };
+            if (games::Second(g, &exe, &args, &label, &env))
+                line(L"  " + label + L"\t\"" + (exe.empty() ? g.exe : exe) + L"\" " + all(args, env));
+            if (g.plain == games::Plain::No && g.profile && g.profile->id == std::string("swat4"))
+                for (const char* edition : {"tss", "swat4", ""}) {  // HOST's Game choice, and JOIN by the lobby's title
+                    games::HostCommand(g, {{"net", L"lan"}, {"edition", W(edition)}}, &args, &env);
+                    line(L"  host " + W(edition) + L"\t" + all(args, env));
+                    games::Swat4Command(g, edition, &args, &env);
+                    line(L"  join " + W(edition) + L"\t" + all(args, env));
+                }
             if (games::CanPlayOnline(g)) {
-                games::Env env;
                 games::HostCommand(g, {{"net", L"steam"}, {"who", L"all"}, {"name", L"Test"}}, &args, &env);
                 for (const auto& e : env) args += L"  " + e.first + L"=" + e.second;
                 line(L"  host\t\"" + g.file + L"\" " + args);
