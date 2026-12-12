@@ -10,7 +10,7 @@ exes when they are in your games folder:
 [generals-zero-hour-online](https://github.com/patatties/generals-zero-hour-online),
 [gta2-online](https://github.com/patatties/gta2-online), [fifa98-online](https://github.com/patatties/fifa98-online)
 and [swat4-online](https://github.com/patatties/swat4-online). It is ready for
-[flatout2-online](https://github.com/patatties/flatout2-online), which has no release yet. Any other exe shows up too,
+[flatout2-online](https://github.com/patatties/flatout2-online) (`FlatOut 2 Online.exe`), which has no release yet. Any other exe shows up too,
 with only a START button.
 
 The opening screen is a tribute to the TwoFly CD-ROM from the nineties. After "I accept" there are four tabs:
@@ -38,10 +38,16 @@ The opening screen is a tribute to the TwoFly CD-ROM from the nineties. After "I
   makers' Discord channel (a dialog shows exactly what leaves the computer first).
 
 TwoFly never closes or minimises itself. While a game runs, a bar under the tabs shows which game, how it was
-started and for how long; the lists stay live. TwoFly follows the whole process tree of a game (a job object), so
-stub exes that hand over to the real game (CoD4 launcher -> iw3mp.exe, Generals launcher) are tracked correctly.
+started and for how long; the lists stay live. TwoFly looks every second at the real processes (`src/running.cpp`): the
+game itself with its window counts, its launcher only until the game is up, and helpers (Steam, crash handlers, a
+browser) never. So a launcher that hands over to the real game or restarts after an update is followed, and the bar
+goes away when the game closes, also when something of it stays behind: after 5 seconds, or 20 for a game that still
+runs without a window. TwoFly never ends a process for this. **Not running** takes the game off the bar by hand. The
+log says which programs came and went and why a game counted as closed. Changing a game's files (UPDATE, INSTALL MOD,
+REMOVE MOD) waits until all of its programs are closed, also when the bar is gone.
 
-Games that you add to the games folder while TwoFly is open appear by themselves, and removed ones disappear:
+Put your own games in a `Games` folder next to TwoFly; while there are none, the GAMES tab says so and has a button that
+makes and opens that folder. Games that you add while TwoFly is open appear by themselves, and removed ones disappear:
 TwoFly watches the folder, looks again when you come back to it, and every hour checks the folder and the newest
 releases. An exe that is still being copied waits until it is complete, temporary and backup copies (`.old`, `.new`,
 `.bak`, `-old`, ...) are skipped, and a game that is only online in OneDrive is listed without downloading it.
@@ -127,7 +133,7 @@ JOIN columns and filters per game (`src/join.cpp`, only what the game really sen
 | Generals | name, map, cash, superweapons, players, bots, status, pw, friend, source | Map, Starting cash, Superweapons, Status, Not full, No password | LAN announce and its options string (name and password from 0.9.8); over Steam only the online lobby and hosting friends, without details |
 | GTA2 | name, map, game type, players, started, pw, version, friend, source | Map, Game type, Started, Version, Not full, No password | LAN answer (no game type), Steam lobby |
 | FIFA 98 | host, match type, players, version, friend, source | Match type, Version, Not full | Steam lobby |
-| SWAT 4 | host, game (SWAT 4 or Stetchkov Syndicate), version, friend, source; map, game type, players, pw once a game sends them | Game, Version; Map, Game type, Not full, No password once sent | Steam lobby, which says no name, map or players yet (0.1.2); LAN games are not listed |
+| SWAT 4 | host, game (SWAT 4 or Stetchkov Syndicate), version, friend, source; map, game type, players, pw once a game sends them | Game, Version; Map, Game type, Not full, No password once sent | Steam lobby, which says no name, map or players yet (0.1.3); LAN games are not listed |
 | FlatOut 2 | host, friend, source; track, race type, cars, laps, players, status, pw, version once a game sends them | Track, Race type, Cars, Laps, Status, Version, Not full, No password once sent | Steam lobby; LAN games are not listed |
 
 An empty cell means the game did not say. Ping and the on/off filters never hide a row that does not know the value.
@@ -146,7 +152,7 @@ What each game can do from TwoFly today:
 | Generals | yes (listens to announces, 11 s) | no | `-join ip [-password]` (0.9.8+; older: opens the game) | `-steamJoin` | `-host lan\|online -who all\|friends -gameName -hostMap -players -startingCash -superweapons -password` (0.9.8+, not released yet; older: no) |
 | FIFA 98 | no | no | `-join lan:ip` (0.3.0+) | `-join steam:<lobby>` (0.3.0+) | `-host lan\|steam -who all\|friends -name` (0.3.0+), `-who private` (0.4.0+) |
 | SWAT 4 | no | no | no | opens the right game (`--swat4`, `--tss`); pick the lobby under Join Game there | no: opens the chosen game, host in its own menu |
-| FlatOut 2 | no | no | no | opens the game; pick the lobby in its LAN list | no: opens the game, host in its own menu |
+| FlatOut 2 | no | no | no | opens the game; pick the lobby in its LAN list | LAN or Steam (`FO2_STEAM=0\|1`); the game itself is made in its own menu |
 
 Test switches: `TWOFLY_GAMES_DIR=<folder>`, `TWOFLY_TAB=games|join|host|settings`,
 `TWOFLY_SOURCE=all|steam|lan|internet|favorites`, `TWOFLY_HOSTGAME=<game id>`, `TWOFLY_TESTMODE=1` (no focus),
@@ -162,6 +168,10 @@ sort and filters for a test; keys as in `ColKey` and `Toggles` in `src/join.cpp`
 check, no folder watch), `TWOFLY_TEST_UPDATEGAME=<game id>` (presses UPDATE on that card once the versions are known),
 `TWOFLY_TEST_PROFILE_ROOT=<folder>` (replaces `Documents\My Games` for the games' profiles) and
 `TWOFLY_TEST_LOCALAPPDATA=<folder>` (replaces `%LOCALAPPDATA%` for CoD2) keep update tests away from real profiles.
+
+Tests of the running bar, with dummy programs only and `TWOFLY_TESTMODE=1`: `TWOFLY_TEST_PLAY=<part of a path>;...`
+presses PLAY on those cards, `TWOFLY_TEST_ANSWER=yes` agrees to a second game, `TWOFLY_TEST_NOJOB=1` starts without a job
+object.
 
 Tests of INSTALL MOD and REMOVE MOD (only with `TWOFLY_TESTMODE=1`, and only on copies in a temporary folder):
 `TwoFly.exe --mod-test scan|prepare|install|update|remove|remove+ [part of a path]` works without a window on the games in

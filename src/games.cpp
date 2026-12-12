@@ -44,10 +44,12 @@ const std::vector<Profile>& Profiles() {
         {"swat4", L"SWAT 4 Online", L"SWAT 4*.exe", "swat4-online", "game", "swat4online", L"--swat4",
          L"", L"--swat4", L"Starts SWAT 4: host a game in its own menu.", L"SWAT 4\\logs", nullptr, nullptr,
          L"Expansion", L"--tss"},
-        // No release yet (December 2026): its plan names the folder in My Games and the lobby tag, not its switches.
-        {"flatout2", L"FlatOut 2 Online", L"FlatOut2*.exe;FlatOut 2*.exe", "flatout2-online", "game", "flatout2-online",
-         L"", L"", L"", L"Starts FlatOut 2: create a LAN game in its own multiplayer menu.",
-         L"FlatOut 2\\logs;FlatOut 2"},
+        // No release yet (December 2026). The one-file build is "FlatOut 2 Online.exe"; FlatOut2.exe is the original
+        // game (modfolder.cpp). It starts the game right away (no settings window) and passes its arguments on, but the
+        // original's -host and -join are not tried with the mod yet. LAN or Steam: FO2_STEAM (HostCommand).
+        {"flatout2", L"FlatOut 2 Online", L"FlatOut 2 Online*.exe;FlatOut2Online*.exe;FlatOut2-Online*.exe", "flatout2-online",
+         "game", "flatout2-online", L"", L"", L"", L"Starts FlatOut 2: create a LAN game in its own multiplayer menu.",
+         L"FlatOut 2", nullptr, nullptr, nullptr},
     };
     return p;
 }
@@ -278,7 +280,7 @@ void ReadVersions(Game& g) {
     }
     DWORD attr = GetFileAttributesW(g.exe.c_str());  // OneDrive may have freed the space since the scan
     if (attr != INVALID_FILE_ATTRIBUTES && (attr & kNotHere)) g.cloudOnly = true;
-    // Not FlatOut 2: an exe from before its first release says nothing about a version of the mod.
+    // Not FlatOut 2: its version is in the hook.dll it carries, far behind the first part (gameupdate::LocalVersion).
     if (!g.cloudOnly && !(g.profile && g.profile->id == std::string("flatout2"))) g.localVersion = ScanVersion(g);
     if (g.profile && g.profile->versionFile) {
         std::string v = util::ReadFile(MyGames() + L"\\" + g.profile->versionFile);
@@ -327,7 +329,7 @@ bool Second(const Game& g, std::wstring* exe, std::wstring* args, std::wstring* 
     args->clear();
     *label = L"Settings";
     if (g.plain == Plain::No) {
-        if (!g.profile) return false;
+        if (!g.profile || !g.profile->secondLabel) return false;
         *args = g.profile->secondArgs;
         *label = g.profile->secondLabel;
         return true;
@@ -517,16 +519,18 @@ const std::map<std::string, HostForm>& BaseForms() {
         gen.note = L"Generals opens the setup screen of your game right away; press Start there.";
         f["generals"] = gen;
 
-        // SWAT 4 Online 0.1.2: no host switches, only which of the two games to start (--swat4, --tss)
+        // SWAT 4 Online 0.1.3: no host switches, only which of the two games to start (--swat4, --tss)
         HostForm swat;
         swat.extras = {{"edition", L"Game", {{L"swat4", L"SWAT 4"}, {L"tss", L"The Stetchkov Syndicate"}}, L"swat4"}};
         swat.note = L"HOST opens the game: host in its own multiplayer menu and choose LAN there (Internet needs the "
                     L"old GameSpy servers). A password there keeps others out.";
         f["swat4"] = swat;
 
-        // FlatOut 2 Online: no release and no switches yet
+        // FlatOut 2 Online 0.1.0 (not released yet): Steam on or off. Its friends-only lobby (FO2_LOBBY=1) is in no
+        // list and the game takes no invitations, so nobody could join that one.
         HostForm fo2;
-        fo2.note = L"HOST opens the game: choose Multiplayer and create a LAN game there.";
+        fo2.netEnabled = true;
+        fo2.note = L"HOST opens the game: choose Multiplayer and create a LAN game there (also for Steam).";
         f["flatout2"] = fo2;
 
         // FIFA 98 Online 0.3.0: -host lan|steam -who all|friends -name; 0.4.0: also -who private
@@ -674,7 +678,7 @@ std::wstring HostNetNote(const Game& g, const std::wstring& net, const std::wstr
         return L"Hosting from TwoFly comes with Generals " + util::W(need) + L", which is not released yet.";
     if ((id == "deathrally" || id == "fifa98" || id == "generals") && !fresh) return update + L" to host from TwoFly.";
     if (id == "flatout2")
-        return L"FlatOut 2 cannot take these choices from TwoFly yet: FlatOut 2 Online has no release that supports them.";
+        return lan ? L"LAN only: your game is not on Steam." : L"On Steam everyone can join: FlatOut 2 has no friends-only games yet.";
     if (id == "swat4")
         return L"SWAT 4 cannot take these choices from TwoFly yet. While Steam runs, a LAN game you host is always a "
                L"public Steam game too.";
@@ -767,6 +771,7 @@ void HostCommand(const Game& g, const HostValues& v, std::wstring* args, Env* en
             if (!Clean(Val(v, kv.first)).empty()) *args += kv.second + Q(Val(v, kv.first));
         return;
     }
+    if (id == "flatout2") env->push_back({L"FO2_STEAM", lan ? L"0" : L"1"});  // start.cpp: kept when set, else 1
     if (id == "swat4") {
         *args = Swat4Args(util::N(Val(v, "edition")));
         return;

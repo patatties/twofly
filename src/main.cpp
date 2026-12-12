@@ -7,6 +7,7 @@
 #include <commctrl.h>
 #include <dwmapi.h>
 #include <shellapi.h>
+#include <shlobj.h>
 #include <shlwapi.h>
 #include <shobjidl.h>
 #include <uxtheme.h>
@@ -30,6 +31,7 @@
 #include "modfolder.h"
 #include "rescan.h"
 #include "resource.h"
+#include "running.h"
 #include "servers.h"
 #include "update.h"
 #include "util.h"
@@ -62,12 +64,12 @@ enum Screen { kSplash, kGames, kJoin, kHost, kSettings };
 enum Action {
     kNone, kAccept, kTabGames, kTabJoin, kTabHost, kTabSettings, kPlay, kSettingsGame, kUpdateGame, kFilter, kSource,
     kRow, kJoinBtn, kRefresh, kFavBtn, kAddrBtn, kHostPick, kHostGo, kCheckUpdate, kDoUpdate, kLogPick, kLogDefault,
-    kLogOpen, kSend, kSortCol, kFilterMenu, kToggle, kClearFilters, kModInstall, kModRemove
+    kLogOpen, kSend, kSortCol, kFilterMenu, kToggle, kClearFilters, kModInstall, kModRemove, kHideRun, kOpenGames
 };
 
 constexpr UINT WM_STEAMLINE = WM_APP + 1;    // LPARAM std::string*
 constexpr UINT WM_VERSIONS = WM_APP + 2;     // LPARAM Versions*
-constexpr UINT WM_GAMEEXIT = WM_APP + 3;     // WPARAM generation
+constexpr UINT WM_GAMESTATE = WM_APP + 3;    // WPARAM run (Running::id), LPARAM running::State
 constexpr UINT WM_SERVERROW = WM_APP + 4;    // WPARAM scan id, LPARAM servers::Server*
 constexpr UINT WM_SERVERDONE = WM_APP + 5;   // WPARAM scan id, LPARAM std::string*
 constexpr UINT WM_UPDATED = WM_APP + 6;      // WPARAM update::Result, LPARAM std::string*
@@ -80,7 +82,7 @@ constexpr UINT WM_SCANNED = WM_APP + 12;     // LPARAM Scanned*
 constexpr UINT WM_MODPLAN = WM_APP + 13;     // LPARAM ModPlan*
 
 // Timers: 1 screenshot, 2 the running time, 3 repaint after a burst of rows, and for the games folder:
-constexpr UINT_PTR kTimerHourly = 4, kTimerFolder = 5, kTimerApply = 6, kTimerPlan = 7;
+constexpr UINT_PTR kTimerHourly = 4, kTimerFolder = 5, kTimerApply = 6, kTimerPlan = 7, kTimerTestPlay = 8;
 
 enum ControlId {
     IDC_H_NAME = 200, IDC_H_MAP, IDC_H_TYPE, IDC_H_MAX, IDC_H_PASS, IDC_H_WHO, IDC_H_NET,
@@ -159,16 +161,37 @@ std::map<join::Col, std::vector<std::string>> g_choices;  // what the filter men
 
 HANDLE g_steamProc, g_steamIn;
 
-// The game TwoFly started last (and how many still run).
+// The games TwoFly started, oldest first, until no process of them is left (running.cpp).
 struct Running {
-    int count = 0;
-    unsigned gen = 0;
-    int game = -1;
+    unsigned id = 0;
+    int game = -1;          // index into g_games, -1 = gone from the list
     std::wstring name;
     std::string what;
     DWORD start = 0;
-} g_run;
-std::atomic<bool> g_gameRunning{false};
+    bool playing = true;    // false: closed, but something of it is still open in the background
+    bool hidden = false;    // the user took it off the bar
+};
+std::vector<Running> g_runs;
+std::atomic<bool> g_gameRunning{false};  // one is in the bar
+
+// The newest game in the bar, nullptr = none.
+const Running* Playing(int* count = nullptr) {
+    const Running* last = nullptr;
+    if (count) *count = 0;
+    for (const auto& r : g_runs)
+        if (r.playing && !r.hidden) {
+            last = &r;
+            if (count) ++*count;
+        }
+    return last;
+}
+bool IsPlaying(int game) {
+    return std::any_of(g_runs.begin(), g_runs.end(), [&](const Running& r) { return r.game == game && r.playing && !r.hidden; });
+}
+// Some program of it is still open, in the bar or not.
+bool IsOpen(int game) {
+    return std::any_of(g_runs.begin(), g_runs.end(), [&](const Running& r) { return r.game == game; });
+}
 
 // Self-update and SETTINGS.
 bool g_startupUpdate = false, g_checking = false, g_updating = false, g_sending = false;
@@ -494,8 +517,8 @@ std::string NotInstalled(const games::Profile* p) {
     return "Your " + util::N(g_games[i].name) + " is the original game, and cannot play online from TwoFly";
 }
 
-// Starts a game and follows it (and every process it starts: stubs that hand over to the real game)
-// through a job object. TwoFly itself stays open and the Steam worker keeps running (see README).
+// Starts a game and follows it, with the processes it starts (stubs that hand over to the real game): running.cpp.
+// TwoFly itself stays open and the Steam worker keeps running (see README).
 // exe: another program of the game's folder ("" = the game's own exe).
 bool StartGame(int index, const std::wstring& args, const games::Env& env, const char* what, const std::wstring& exe = L"") {
     if (index < 0 || index >= (int)g_games.size()) return false;
@@ -505,56 +528,42 @@ bool StartGame(int index, const std::wstring& args, const games::Env& env, const
         g_status = util::N(g.name) + ": TwoFly is still working on its files";
         return false;
     }
-    if (g_run.count > 0) {
-        std::wstring q = g_run.name + L" is still running. Start " + g.name + L" as well?";
-        if (!AskYesNo(q, L"TwoFly", MB_ICONQUESTION)) {
-            g_status = util::N(g_run.name) + " is still running: close it first";
+    if (const Running* now = Playing()) {
+        const std::wstring name = now->name;  // the list can change while the question is open
+        std::wstring q = name + L" is still running. Start " + g.name + L" as well?";
+        const bool test = Env(L"TWOFLY_TESTMODE") == L"1" && Env(L"TWOFLY_TEST_ANSWER") == L"yes";
+        if (!test && !AskYesNo(q, L"TwoFly", MB_ICONQUESTION)) {
+            g_status = util::N(name) + " is still running: close it first";
             return false;
         }
     }
-    HANDLE job = CreateJobObjectW(nullptr, nullptr);
-    HANDLE port = CreateIoCompletionPort(INVALID_HANDLE_VALUE, nullptr, 0, 1);
-    JOBOBJECT_ASSOCIATE_COMPLETION_PORT acp{job, port};
-    bool useJob = job && port && SetInformationJobObject(job, JobObjectAssociateCompletionPortInformation, &acp, sizeof acp);
-    HANDLE h = games::Launch(g, args, env, useJob ? job : nullptr);
+    HANDLE job = Env(L"TWOFLY_TESTMODE") == L"1" && Env(L"TWOFLY_TEST_NOJOB") == L"1" ? nullptr : CreateJobObjectW(nullptr, nullptr);
+    HANDLE h = games::Launch(g, args, env, job);
     if (!h) {
         if (job) CloseHandle(job);
-        if (port) CloseHandle(port);
         g_status = "Starting " + util::N(g.name) + " failed (see twofly.log)";
         return false;
     }
     BOOL inJob = FALSE;
-    if (useJob) IsProcessInJob(h, job, &inJob);
+    if (job && (!IsProcessInJob(h, job, &inJob) || !inJob)) {
+        CloseHandle(job);
+        job = nullptr;
+    }
     g_status = std::string(what) + ": " + util::N(g.name);
     if (g.cloudOnly) g_status += "  - OneDrive downloads the game first, this can take a while";
-    ++g_run.count;
-    g_run.gen++;
-    g_run.game = index;
-    g_run.name = g.name;
-    g_run.what = what;
-    g_run.start = GetTickCount();
+    static unsigned lastId = 0;
+    Running r;
+    r.id = ++lastId;
+    r.game = index;
+    r.name = g.name;
+    r.what = what;
+    r.start = GetTickCount();
+    g_runs.push_back(r);
     g_gameRunning = true;
     LayoutControls();  // the bar under the tabs moves everything down
     SetTimer(g_wnd, 2, 1000, nullptr);
-    HWND wnd = g_wnd;
-    unsigned gen = g_run.gen;
-    std::thread([h, job, port, inJob, wnd, gen] {
-        if (inJob) {
-            DWORD msg;
-            ULONG_PTR key;
-            LPOVERLAPPED ov;
-            while (GetQueuedCompletionStatus(port, &msg, &key, &ov, INFINITE) &&
-                   msg != JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO) {
-            }
-        } else {
-            WaitForSingleObject(h, INFINITE);
-        }
-        CloseHandle(h);
-        if (job) CloseHandle(job);
-        if (port) CloseHandle(port);
-        PostMessageW(wnd, WM_GAMEEXIT, gen, 0);
-    }).detach();
-    util::Log(std::string(what) + ": " + util::N(g.name) + (inJob ? " (followed through a job)" : " (first process only)"));
+    util::Log(std::string(what) + ": " + util::N(g.name) + " #" + std::to_string(r.id));
+    running::Follow(h, job, g.profile ? g.profile->id : "", g.plain != games::Plain::No, g.exe, g.name, g_wnd, WM_GAMESTATE, r.id);
     return true;
 }
 
@@ -627,7 +636,7 @@ void JoinSelected() {
         if (!special.empty()) {
             args = special;  // CoD4 --join-lobby, FIFA 98 -join steam:, Death Rally with -password
         } else if (p->id == std::string("swat4")) {
-            // Its launcher does not know "+connect_lobby" (0.1.2): open the right one of the two games. Before the
+            // Its launcher does not know "+connect_lobby" (0.1.3): open the right one of the two games. Before the
             // friend's connect string below, which is for a game that already runs.
             if (StartGame(idx, games::Swat4Args(l.edition), {}, "Joining"))
                 g_status = "SWAT 4 started: choose Join Game, \"" + l.name + "\" is in the list there";
@@ -742,7 +751,7 @@ int FirstHostable() {
 }
 
 // Content starts below the band, and below the "is running" bar while a game runs.
-int Top() { return S(82) + (g_run.count > 0 ? S(40) : 0); }
+int Top() { return S(82) + (Playing() ? S(40) : 0); }
 
 // ---------------------------------------------------------------- screens
 
@@ -750,7 +759,7 @@ void PaintSplash(HDC dc, const RECT& cr) {
     Fill(dc, cr, kSplashBg);
     int w = cr.right;
     // smaller in a low window, so the link stays clear of the footer
-    int logoW = std::min({w - S(80), S(760), (int)(cr.bottom - S(400)) * 4}), logoH = logoW / 4;
+    int logoW = std::min({w - S(80), S(760), (int)(cr.bottom - S(450)) * 4}), logoH = logoW / 4;
     int y = S(24);
     if (g_head) {
         HDC m = CreateCompatibleDC(dc);
@@ -778,13 +787,18 @@ void PaintSplash(HDC dc, const RECT& cr) {
         y += S(26);
     }
     y += S(16);
-    std::wstring a = L"It is ", b = L"strictly forbidden", c = L" to reproduce this article.";
+    std::wstring a = L"It is ", b = L"strictly required", c = L" to bring your own games,";
     int wa = TextWidth(dc, a, g_fSerif), wb = TextWidth(dc, b, g_fSerifU), wc = TextWidth(dc, c, g_fSerif);
     int x = (w - wa - wb - wc) / 2;
     Text(dc, a, Rc(x, y, x + wa + S(2), y + S(28)), g_fSerif, kSplashText);
     Text(dc, b, Rc(x + wa, y, x + wa + wb + S(2), y + S(28)), g_fSerifU, kSplashText);
     Text(dc, c, Rc(x + wa + wb, y, x + wa + wb + wc + S(4), y + S(28)), g_fSerif, kSplashText);
-    y += S(44);
+    y += S(25);
+    for (const wchar_t* t : {L"put them in a Games folder next to TwoFly,", L"and support the developers who made them."}) {
+        Text(dc, t, Rc(0, y, w, y + S(28)), g_fSerif, kSplashText, DT_CENTER | DT_SINGLELINE);
+        y += S(25);
+    }
+    y += S(19);
     std::wstring link = L"I accept";
     int wl = TextWidth(dc, link, g_fLink);
     RECT lr = Rc((w - wl) / 2 - S(10), y - S(6), (w + wl) / 2 + S(10), y + S(36));
@@ -837,16 +851,20 @@ void PaintBand(HDC dc, const RECT& cr) {
     std::string st = g_steamStatus + (g_serverStatus.empty() ? "" : "  ·  " + g_serverStatus);
     Text(dc, W(st), Rc(x + S(12), S(14), cr.right - S(20), S(50)), g_fSmall, kMuted,
          DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
-    if (g_run.count > 0) {
+    int count = 0;
+    if (const Running* run = Playing(&count)) {
         RECT bar = Rc(0, S(66), cr.right, S(66) + S(36));
         Fill(dc, bar, RGB(18, 64, 40));
         Fill(dc, Rc(0, bar.bottom, cr.right, bar.bottom + S(1)), kGreen);
-        std::wstring t = L"\x25B6  " + g_run.name + L" is running  ·  " + W(g_run.what) + L"  ·  " +
-                         Duration(GetTickCount() - g_run.start);
-        if (g_run.count > 1) t += L"  ·  " + std::to_wstring(g_run.count) + L" games";
+        std::wstring t = L"\x25B6  " + run->name + L" is running  ·  " + W(run->what) + L"  ·  " +
+                         Duration(GetTickCount() - run->start);
+        if (count > 1) t += L"  ·  " + std::to_wstring(count) + L" games";
         Text(dc, t, Rc(S(20), bar.top, cr.right - S(20), bar.bottom), g_fButton, kGreen,
              DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-        Text(dc, L"TwoFly stays open: JOIN stays live", Rc(S(20), bar.top, cr.right - S(20), bar.bottom), g_fSmall,
+        // In case TwoFly has it wrong: off the bar by hand. The game itself is left alone.
+        const RECT hide = Rc(cr.right - S(20) - S(90), bar.top + S(7), cr.right - S(20), bar.bottom - S(7));
+        Button(dc, hide, L"Not running", false, kHideRun, (int)run->id, g_fSmall);
+        Text(dc, L"TwoFly stays open: JOIN stays live", Rc(S(20), bar.top, hide.left - S(12), bar.bottom), g_fSmall,
              kMuted, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
     }
 }
@@ -879,7 +897,7 @@ void PaintPlainCard(HDC dc, int i, int x, int y, int right, int by) {
     using games::Plain;
     const games::Game& g = g_games[i];
     const bool mod = modfolder::Supported(g.profile->id), working = g_gameUpdating.count(i) > 0;
-    const bool running = g.running || (g_run.count > 0 && g_run.game == i);
+    const bool playing = IsPlaying(i), running = g.running || IsOpen(i);
     const bool free = !working && !running;  // the files may be changed
     auto failed = g_gameUpdErr.find(i);
     std::wstring folder = g.root.substr(g.root.find_last_of(L'\\') + 1);
@@ -939,8 +957,8 @@ void PaintPlainCard(HDC dc, int i, int x, int y, int right, int by) {
         sc = kAmber;
         sf = g_fBody;
     } else if (running) {
-        st = L"The game is running";
-        sc = kGreen;
+        st = playing ? L"The game is running" : L"Something of this game is still open";
+        sc = playing ? kGreen : kAmber;
         sf = g_fBody;
         if (install || remove) sub = L"Close it to change the mod";
     } else if (failed != g_gameUpdErr.end()) {
@@ -989,8 +1007,11 @@ void PaintGames(HDC dc, const RECT& cr) {
     g_scroll = std::max(0, std::min(g_scroll, Top() + rows * (ch + gap) + S(32) - (int)cr.bottom));
     int top = Top() - g_scroll;
     if (g_games.empty()) {
-        Text(dc, L"No games found in " + g_folder + L"\\Games. Put TwoFly.exe next to your Games folder.",
-             Rc(pad, top, cr.right - pad, top + S(30)), g_fBody, kMuted);
+        Text(dc, L"No games yet: put your own games in a Games folder next to TwoFly.",
+             Rc(pad, top, cr.right - pad, top + S(30)), g_fCard, kText);
+        Button(dc, Rc(pad, top + S(42), pad + S(260), top + S(82)), L"OPEN GAMES FOLDER", true, kOpenGames);
+        Text(dc, g_folder + L"\\Games", Rc(pad, top + S(92), cr.right - pad, top + S(114)), g_fSmall, kMuted,
+             DT_LEFT | DT_SINGLELINE | DT_PATH_ELLIPSIS);
         return;
     }
     for (size_t i = 0; i < g_games.size(); ++i) {
@@ -1045,7 +1066,7 @@ void PaintGames(HDC dc, const RECT& cr) {
         } else if (!g.profile) {
             st = L"Unknown game: start only";
         } else {
-            st = L"Version unknown";
+            st = g.localVersion.empty() ? L"Version unknown" : L"Newest version unknown";
         }
         Text(dc, st, Rc(x, y, right, y + S(20)), stFont, sc);
         y += S(22);
@@ -1062,7 +1083,8 @@ void PaintGames(HDC dc, const RECT& cr) {
             bool retry = failed != g_gameUpdErr.end() && !updating && !g.cloudOnly;
             bool upd = (UpdateReady(g) && g.updateBlock.empty() && !updating) || retry;
             int wAll = right - x;
-            int wPlay = retry ? wAll / 3 : upd ? wAll * 2 / 5 : wAll * 3 / 5;
+            const bool second = g.profile->secondLabel != nullptr;
+            int wPlay = retry ? wAll / 3 : upd ? wAll * 2 / 5 : second ? wAll * 3 / 5 : wAll;
             int wUpd = retry ? wAll * 2 / 5 : upd ? wAll * 3 / 10 : 0;
             Button(dc, Rc(x, by, x + wPlay, by + S(36)), L"PLAY", true, kPlay, (int)i);
             int bx = x + wPlay + S(6);
@@ -1071,7 +1093,8 @@ void PaintGames(HDC dc, const RECT& cr) {
                        kUpdateGame, (int)i, retry ? g_fBody : g_fButton);
                 bx += wUpd;
             }
-            Button(dc, Rc(bx, by, right, by + S(36)), g.profile->secondLabel, false, kSettingsGame, (int)i, g_fBody);
+            if (second)
+                Button(dc, Rc(bx, by, right, by + S(36)), g.profile->secondLabel, false, kSettingsGame, (int)i, g_fBody);
         } else {
             Button(dc, Rc(x, by, right, by + S(36)), L"START", true, kSettingsGame, (int)i);
         }
@@ -1584,7 +1607,10 @@ void PaintHost(HDC dc, const RECT& cr) {
     note(form ? form->note : L"", kMuted);
     note(id == "swat4" ? L"You play too. While Steam runs, others see your game in TwoFly under JOIN; everyone else on "
                          L"your network finds it in SWAT 4's own Join Game list. TwoFly stays open while you play."
-         : id == "flatout2" ? L"You play too. TwoFly stays open while you play."
+         : id == "flatout2" ? (net == L"lan" ? L"You play too. Players on your network find your game in FlatOut 2's own LAN list. "
+                                               L"TwoFly stays open while you play."
+                                             : L"You play too. As soon as your game is open, others see it in TwoFly under JOIN, "
+                                               L"and in FlatOut 2's own LAN list. TwoFly stays open while you play.")
          : !form || !form->netEnabled ? L"You play too. As soon as your game is open, others see it in TwoFly under JOIN. "
                                        L"TwoFly stays open while you play."
          : net == L"lan" && (id != "cod4" || games::HostSwitches(g)) ? L"You play too. Players on your network see your game in TwoFly under JOIN (LAN). "
@@ -2034,17 +2060,22 @@ void RunOnCard(int index, std::function<bool(const games::Game&, const std::func
     InvalidateRect(g_wnd, nullptr, FALSE);
 }
 
+// No changes to the files of a game while anything of it is open, also when it has left the bar.
+bool StillOpen(int index) {
+    if (!IsOpen(index)) return false;
+    g_status = util::N(g_games[index].name) + (IsPlaying(index) ? " is still running: close it first"
+                                                                : " still has a program open in the background: close that first");
+    InvalidateRect(g_wnd, nullptr, FALSE);
+    return true;
+}
+
 // UPDATE: TwoFly itself does what the game's own updater does (gameupdate.cpp), on a worker thread, with the
 // progress on the card. The game is never started; TwoFly stays open.
 void UpdateGame(int index) {
     if (index < 0 || index >= (int)g_games.size() || !games::CanPlayOnline(g_games[index])) return;
     if (g_gameUpdating.count(index)) return;
     const auto& g = g_games[index];
-    if (g_run.count > 0 && g_run.game == index) {
-        g_status = util::N(g.name) + " is still running: close it first, then it can be updated";
-        InvalidateRect(g_wnd, nullptr, FALSE);
-        return;
-    }
+    if (StillOpen(index)) return;
     g_gameUpdErr.erase(index);
     g_gameOp[index] = kUpdateGame;
     g_status = util::N(g.name) + ": updating";
@@ -2145,7 +2176,7 @@ std::vector<std::unique_ptr<ModPlan>> g_modPlans;  // wait until no other dialog
 void ModButton(int index, Action op) {
     if (index < 0 || index >= (int)g_games.size() || g_gameUpdating.count(index)) return;
     const games::Game copy = g_games[index];
-    if (copy.plain == games::Plain::No) return;
+    if (copy.plain == games::Plain::No || StillOpen(index)) return;
     g_gameUpdErr.erase(index);
     g_gameOp[index] = op;
     g_gameUpdating[index] = -1;  // only looking and asking, but nothing else may touch the folder meanwhile
@@ -2238,7 +2269,7 @@ void ApplyScan() {
     movedMap(g_gameUpdating);
     movedMap(g_gameUpdErr);
     movedMap(g_gameOp);
-    g_run.game = moved(g_run.game);
+    for (auto& run : g_runs) run.game = moved(run.game);
     bool formMoved = g_formGame >= 0 && g_formGame == g_hostPick;
     g_hostPick = moved(g_hostPick);
     g_formGame = formMoved ? g_hostPick : -1;  // the same form: what was typed there stays
@@ -2300,6 +2331,18 @@ void Go(Screen s) {
     InvalidateRect(g_wnd, nullptr, FALSE);
 }
 
+// A game has left the bar.
+void AfterRun(const Running& r) {
+    if (!Playing()) {
+        g_gameRunning = false;
+        KillTimer(g_wnd, 2);
+        if (!g_steamProc) StartSteam();
+    }
+    g_status = "Done with " + util::N(r.name) + ". Welcome back!";
+    ReadVersionsAsync({r.game});  // it may have updated itself
+    LayoutControls();             // the bar is gone, or names another game
+}
+
 void DoAction(const Hit& h, bool dbl) {
     switch (h.action) {
         case kAccept: Go(kGames); break;
@@ -2319,6 +2362,26 @@ void DoAction(const Hit& h, bool dbl) {
             break;
         }
         case kUpdateGame: UpdateGame(h.arg); break;
+        case kOpenGames: {
+            const std::wstring dir = g_folder + L"\\Games";
+            const int e = SHCreateDirectoryExW(nullptr, dir.c_str(), nullptr);
+            if (e != ERROR_SUCCESS && e != ERROR_ALREADY_EXISTS && e != ERROR_FILE_EXISTS)
+                g_status = "Windows does not let TwoFly make a Games folder here (error " + std::to_string(e) + ")";
+            else if (Env(L"TWOFLY_TESTMODE") == L"1")
+                util::Log("test: would open " + util::N(dir));
+            else
+                ShellExecuteW(g_wnd, L"open", dir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            break;
+        }
+        case kHideRun:
+            for (auto& r : g_runs)
+                if ((int)r.id == h.arg) {
+                    r.hidden = true;
+                    util::Log("running: " + util::N(r.name) + " #" + std::to_string(r.id) + ": taken off the bar by the user");
+                    AfterRun(r);
+                    break;
+                }
+            break;
         case kModInstall:
         case kModRemove: ModButton(h.arg, h.action); break;
         case kFilter:
@@ -2687,6 +2750,9 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 pressed = true;
                 std::wstring id = Env(L"TWOFLY_TEST_UPDATEGAME");
                 if (!id.empty()) UpdateGame(FindInstalled(util::N(id)));
+                // TWOFLY_TEST_PLAY=<part of a path>;... presses PLAY on those cards, one second apart (dummy programs
+                // only; TWOFLY_TEST_ANSWER=yes says yes to a second game, TWOFLY_TEST_NOJOB=1 starts without a job).
+                if (Env(L"TWOFLY_TESTMODE") == L"1" && !Env(L"TWOFLY_TEST_PLAY").empty()) SetTimer(h, kTimerTestPlay, 1000, nullptr);
                 // TWOFLY_TEST_MOD=install:<game id> or remove:<game id> presses that button.
                 auto mod = Split(util::N(Env(L"TWOFLY_TEST_MOD")), ':');
                 if (mod.size() == 2) ModButton(FindCard(mod[1]), mod[0] == "remove" ? kModRemove : kModInstall);
@@ -2765,18 +2831,24 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             InvalidateRect(h, nullptr, FALSE);
             return 0;
         }
-        case WM_GAMEEXIT:
-            if (g_run.count > 0) --g_run.count;
-            if (g_run.count == 0) {
-                g_gameRunning = false;
-                KillTimer(h, 2);
-                g_status = "Done with " + util::N(g_run.name) + ". Welcome back!";
-                if (!g_steamProc) StartSteam();
+        case WM_GAMESTATE: {
+            auto r = std::find_if(g_runs.begin(), g_runs.end(), [&](const Running& x) { return x.id == (unsigned)wp; });
+            if (r == g_runs.end()) return 0;
+            if (lp == running::kPlaying) {
+                r->playing = true;
+                if (!r->hidden) g_gameRunning = true, SetTimer(h, 2, 1000, nullptr);
+                LayoutControls();
+            } else if (lp == running::kOver) {
+                r->playing = false;
+                AfterRun(*r);
+            } else {
+                const int game = r->game;
+                g_runs.erase(r);
+                ReadVersionsAsync({game});
             }
-            ReadVersionsAsync({g_run.game});  // it may have updated itself
-            LayoutControls();
             InvalidateRect(h, nullptr, FALSE);
             return 0;
+        }
         case WM_UPDATED: {
             std::unique_ptr<std::string> s((std::string*)lp);
             g_updating = false;
@@ -2839,6 +2911,17 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 KillTimer(h, kTimerFolder);
                 g_folderTimer = false;
                 Rescan(false);
+            }
+            if (wp == kTimerTestPlay) {
+                static size_t next = 0;
+                auto parts = Split(util::N(Env(L"TWOFLY_TEST_PLAY")), ';');
+                if (next >= parts.size()) return KillTimer(h, kTimerTestPlay), 0;
+                const std::wstring part = W(parts[next++]);
+                for (size_t i = 0; i < g_games.size(); ++i)
+                    if (StrStrIW(g_games[i].exe.c_str(), part.c_str())) {
+                        DoAction(Hit{{}, g_games[i].profile ? kPlay : kSettingsGame, (int)i}, false);
+                        break;
+                    }
             }
             if (wp == kTimerPlan) {
                 KillTimer(h, kTimerPlan);

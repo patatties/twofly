@@ -245,7 +245,7 @@ std::string LobbyLine(const std::string& id, const Getter& get, const std::strin
         if (hosting) players.clear();
         add("status", hosting ? "open" : "lobby");
     } else if (id == "swat4") {
-        // 0.1.2 says which game and version, nothing else. The lobby's members are not the players: who joins
+        // 0.1.3 says which game and version, nothing else. The lobby's members are not the players: who joins
         // leaves it. So players only when the game says it itself, as with the other keys TwoFly asks for.
         add("edition", get("title"));
         add("mode", get("mode"));

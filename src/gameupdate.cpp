@@ -28,6 +28,7 @@
 #include <vector>
 
 #include "modfolder.h"
+#include "running.h"
 #include "util.h"
 
 namespace gameupdate {
@@ -2752,6 +2753,36 @@ bool RunningFrom(const std::wstring& exe) {
     return found;
 }
 
+// FlatOut 2 (flatout2-online-claude\spike\pack.h): [starter, 4 MB] [files] [table] [footer]. The version is only in the
+// hook.dll it carries, as the text of the main menu. nullptr out: just says whether this is such a file.
+#pragma pack(push, 1)
+struct Fo2Entry { char name[48]; uint64_t off, size, hash; uint32_t extract; };
+struct Fo2Foot { uint64_t table; uint32_t count, zero; char magic[8]; };
+#pragma pack(pop)
+
+bool Fo2Open(const std::wstring& exe, std::string* version) {
+    File f;
+    Fo2Foot t;
+    if (!f.Open(exe) || f.size < sizeof t || !f.Read(f.size - sizeof t, &t, sizeof t) || memcmp(t.magic, "FO2PACK1", 8) ||
+        !t.count || t.count > 1000 || t.table > f.size || t.table + (uint64_t)t.count * sizeof(Fo2Entry) + sizeof t != f.size)
+        return false;
+    std::vector<Fo2Entry> e(t.count);
+    if (!f.Read(t.table, e.data(), e.size() * sizeof(Fo2Entry))) return false;
+    for (const auto& x : e) {
+        if (!version || strncmp(x.name, "hook.dll", sizeof x.name) || x.size > (32u << 20) || x.off > t.table || x.size > t.table - x.off) continue;
+        std::string dll((size_t)x.size, '\0');
+        if (dll.empty() || !f.Read(x.off, &dll[0], dll.size())) break;
+        const char mark[] = "FlatOut 2 Online v";
+        size_t p = dll.find(mark);
+        if (p == std::string::npos) break;
+        p += sizeof mark - 1;
+        const std::string v = dll.substr(p, strspn(dll.c_str() + p, "0123456789."));
+        if (v.find('.') != std::string::npos) *version = v;
+        break;
+    }
+    return true;
+}
+
 std::string Blocker(const games::Game& g) {
     if (!g.profile) return "unknown game";
     if (g.plain != games::Plain::No) return g.plain == games::Plain::Modded ? g.updateBlock : "the mod is not in this folder";
@@ -2773,7 +2804,7 @@ std::string Blocker(const games::Game& g) {
         C2Payload p;
         if (!C2Open(g.exe, p)) return "not a one-file exe";
     } else if (id == "flatout2") {
-        return "TwoFly does not know how FlatOut 2 updates yet";
+        return Fo2Open(g.exe, nullptr) ? "TwoFly does not know how FlatOut 2 updates yet" : "not a one-file exe";
     } else if (id == "swat4") {
         std::wstring bin = Swat4Container(g.exe);
         if (!Exists(bin)) return "the .bin next to the exe is missing";
@@ -2806,6 +2837,11 @@ std::string LocalVersion(const games::Game& g) {
     if (id == "cod2") return Cod2LocalVersion(g);
     if (id == "swat4") return Swat4LocalVersion(g.exe);
     if (id == "fifa98") return FifaExeVersion(g.exe);
+    if (id == "flatout2") {
+        std::string v;
+        Fo2Open(g.exe, &v);
+        return v;
+    }
     return {};
 }
 
@@ -2814,6 +2850,10 @@ bool Run(const games::Game& g, const std::function<void(int)>& progress, std::st
     if (!block.empty()) return *msg = block, false;
     if (RunningFrom(g.exe)) return *msg = "the game is still running: close it first", false;
     std::string id = g.profile->id;
+    if (g.plain == games::Plain::No) {  // the game of a one-file build runs from another folder; modfolder.cpp checks a plain one
+        const std::string game = running::GameProcess(id);
+        if (!game.empty()) return *msg = game + " is still open, perhaps without a window: close it first", false;
+    }
     Log("start for " + util::N(g.exe) + " (local " + g.localVersion + ", newest " + g.latestVersion + ")");
     bool ok = false;
     try {

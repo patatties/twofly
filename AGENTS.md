@@ -33,7 +33,14 @@
   alleen online in OneDrive staat nooit openen. Een exe die nog gekopieerd wordt wacht; tijdelijke namen en
   back-ups staan in `games::TemporaryName`. Een exe zonder profiel blijft gewoon zichtbaar met START.
 - TwoFly sluit of minimaliseert nooit door een actie; alleen de gebruiker sluit het venster. Een draaiende game
-  staat in een balk onder de tabs (gevolgd via een job object). De Steam-worker blijft draaien naast een game.
+  staat in een balk onder de tabs. De Steam-worker blijft draaien naast een game.
+- Of een game nog draait bepaalt `src/running.cpp` elke seconde uit de echte processen, nooit uit één gebeurtenis. Alleen
+  het spel zelf met een venster telt; krijgt een game een andere exe-naam, pas dan `GameExes()` aan, en een nieuw
+  hulpprogramma hoort in `HelperName`. Nooit een proces stoppen. UPDATE, INSTALL MOD en REMOVE MOD weigeren zolang er nog
+  iets van de game open staat, ook als de balk al weg is. Testen alleen met nepprogramma's: `TWOFLY_TEST_PLAY`,
+  `TWOFLY_TEST_NOJOB` (zie README).
+- FlatOut 2: `FlatOut 2 Online.exe` is onze build (voet `FO2PACK1`, versie uit de meegepakte `hook.dll`), `FlatOut2.exe`
+  is het origineel. Komt er een release, vul dan UPDATE aan in `src/gameupdate.cpp`.
 - Status alleen in `Documenten\My Games\TwoFly` (logs, cache, uitgepakte steam_api.dll, favorites.txt, host.ini,
   twofly.ini). Niets in het register, niets naast de exe. Sla taalneutrale ids op (`join::Id`), nooit de tekst op het
   scherm. De Nederlandse sleutels en waarden van 0.2.3 en ouder blijven leesbaar (`MigrateIni`, `FromOldValue` en
