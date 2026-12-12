@@ -20,6 +20,15 @@ The opening screen is a tribute to the TwoFly CD-ROM from the nineties. After "I
   Stetchkov Syndicate) and UPDATE when an update is ready:
   TwoFly then updates the game itself (progress on the card, the game is never started), exactly like the game's
   own updater would (`src/gameupdate.cpp`).
+  **CHECK FOR UPDATES** (or F5) looks in the games folder again, reads the installed versions and asks GitHub for the
+  newest release of every game. Next to it: how far it is, then for example "2 updates ready" and when GitHub was last
+  asked. It never starts an update, and leaves a game that is being updated alone. A card with a newer release gets an
+  amber border and stays where it is. A game whose version TwoFly cannot see (unknown, or only online in OneDrive) is
+  named as such, not called up to date. **What's new** on a card shows the release notes of every version newer than
+  yours, as plain text, with an UPDATE button when TwoFly can do that update.
+  GitHub allows 60 questions per hour for one internet connection, and every game takes one, so the button works once a
+  minute. Without a connection, or over that limit (TwoFly then says from when you can check again, and keeps the last
+  few questions for UPDATE), the last known versions stay on the cards.
 - **JOIN**: one list of Steam lobbies, LAN games and internet servers of all games, with a game filter and a
   source filter (ALL, STEAM, LAN, INTERNET, FAVORITES). Every game has its own columns and filters (table below);
   "All" shows the common ones. Menu filters offer the values in the list, a search box looks in names and maps.
@@ -112,7 +121,8 @@ TwoFly updates itself at start from the latest GitHub release of this repo (see 
 | Part | File | What |
 |---|---|---|
 | Window | `src/main.cpp` | Win32, self-drawn, DPI aware. Opening screen, tabs, game cards, server list, host form, settings |
-| Games | `src/games.cpp` | Built-in profile per game (exe pattern, repo, Steam lobby tag, play/join/host command lines, log folders, version file), folder scan, version from the exe or My Games, newest release from the GitHub API (cached 15 min), host form fields and command lines, address joins |
+| Games | `src/games.cpp` | Built-in profile per game (exe pattern, repo, Steam lobby tag, play/join/host command lines, log folders, version file), folder scan, version from the exe or My Games, host form fields and command lines, address joins |
+| Releases | `src/releases.cpp` | The newest versions and release notes from the GitHub API, one request per game (kept in `cache\releases`; asked again after 15 minutes, or by CHECK FOR UPDATES), GitHub's request limit, and release notes as plain text. `src/json.h` reads the JSON |
 | Steam | `src/steamworker.cpp` | `TwoFly.exe --steam-worker` runs as a child process as Spacewar (AppID 480, like the games), lists the lobbies of every game tag plus friends' lobbies and their "connect" string, and prints them as lines. Read-only (no lobby, no rich presence, no networking), so it keeps running next to a game |
 | Games folder | `src/rescan.cpp` | What a new scan changes in the list (added, removed, renamed, changed, still being copied) and the watch on the folder |
 | JOIN list | `src/join.cpp` | The columns and filters per game (one table), cell texts, sorting, filtering, column widths, twofly.ini [join.<game>] |
@@ -168,6 +178,10 @@ sort and filters for a test; keys as in `ColKey` and `Toggles` in `src/join.cpp`
 check, no folder watch), `TWOFLY_TEST_UPDATEGAME=<game id>` (presses UPDATE on that card once the versions are known),
 `TWOFLY_TEST_PROFILE_ROOT=<folder>` (replaces `Documents\My Games` for the games' profiles) and
 `TWOFLY_TEST_LOCALAPPDATA=<folder>` (replaces `%LOCALAPPDATA%` for CoD2) keep update tests away from real profiles.
+
+Tests of CHECK FOR UPDATES: `tools\test-github.ps1` stands in for the GitHub API on this PC (answers, delays, the request
+limit, errors, and a list of what was asked); `TWOFLY_TEST_API=http://127.0.0.1:<port>` with `TWOFLY_TESTMODE=1` makes
+TwoFly ask it. A port where nothing listens is a PC without a connection. UPDATE itself still goes to GitHub.
 
 Tests of the running bar, with dummy programs only and `TWOFLY_TESTMODE=1`: `TWOFLY_TEST_PLAY=<part of a path>;...`
 presses PLAY on those cards, `TWOFLY_TEST_ANSWER=yes` agrees to a second game, `TWOFLY_TEST_NOJOB=1` starts without a job

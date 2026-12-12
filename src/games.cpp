@@ -6,9 +6,7 @@
 #include <cctype>
 #include <cstdlib>
 #include <cstring>
-#include <ctime>
 #include <map>
-#include <mutex>
 
 #include "gameupdate.h"
 #include "modfolder.h"
@@ -195,52 +193,6 @@ std::string ScanVersion(const Game& g) {
     return best;
 }
 
-std::mutex g_cacheLock;
-
-std::string LatestRelease(const std::string& repo) {
-    if (!gameupdate::TestSource().empty()) {
-        gameupdate::Release rel;
-        std::string why;
-        return gameupdate::NewestRelease(repo, &rel, &why) ? rel.version : std::string();
-    }
-    std::lock_guard<std::mutex> lock(g_cacheLock);
-    std::wstring path = util::DataDir() + L"\\cache\\releases.txt";
-    std::string text = util::ReadFile(path);
-    long long now = (long long)std::time(nullptr);
-    // lines: repo<TAB>unix time<TAB>tag
-    std::string out, keep, last;
-    size_t pos = 0;
-    while (pos < text.size()) {
-        size_t e = text.find('\n', pos);
-        if (e == std::string::npos) e = text.size();
-        std::string line = text.substr(pos, e - pos);
-        pos = e + 1;
-        size_t t1 = line.find('\t'), t2 = line.find('\t', t1 + 1);
-        if (t1 == std::string::npos || t2 == std::string::npos) continue;
-        if (line.substr(0, t1) == repo) {
-            long long when = std::atoll(line.substr(t1 + 1, t2 - t1 - 1).c_str());
-            last = line.substr(t2 + 1);
-            if (now - when < 15 * 60) return last;
-            continue;
-        }
-        keep += line + "\n";
-    }
-    std::string body;
-    if (!util::HttpsGet(L"api.github.com", L"/repos/patatties/" + util::W(repo) + L"/releases?per_page=5", body)) {
-        util::Log("github: no answer for " + repo);
-        return last;  // offline or over GitHub's limit: what it was last time
-    }
-    size_t k = body.find("\"tag_name\"");
-    if (k != std::string::npos) {
-        size_t q1 = body.find('"', body.find(':', k) + 1), q2 = body.find('"', q1 + 1);
-        if (q1 != std::string::npos && q2 != std::string::npos) out = body.substr(q1 + 1, q2 - q1 - 1);
-    }
-    if (!out.empty() && (out[0] == 'v' || out[0] == 'V')) out.erase(0, 1);
-    keep += repo + "\t" + std::to_string(now) + "\t" + out + "\n";
-    util::WriteFile(path, keep);
-    return out;
-}
-
 }  // namespace
 
 std::vector<Game> Scan(const std::wstring& folder, std::vector<std::wstring>* busy, bool* ok) {
@@ -272,12 +224,9 @@ bool LooksLikeVersion(const std::string& v) {
     return v.find('.') != std::string::npos;
 }
 
-void ReadVersions(Game& g) {
+void ReadLocal(Game& g) {
     if (g.plain != Plain::No) modfolder::Inspect(&g);
-    if (g.plain != Plain::No) {
-        if (g.profile && modfolder::Supported(g.profile->id)) g.latestVersion = LatestRelease(g.profile->repo);
-        return;
-    }
+    if (g.plain != Plain::No) return;
     DWORD attr = GetFileAttributesW(g.exe.c_str());  // OneDrive may have freed the space since the scan
     if (attr != INVALID_FILE_ATTRIBUTES && (attr & kNotHere)) g.cloudOnly = true;
     // Not FlatOut 2: its version is in the hook.dll it carries, far behind the first part (gameupdate::LocalVersion).
@@ -307,7 +256,33 @@ void ReadVersions(Game& g) {
     std::string exact = gameupdate::LocalVersion(g);
     if (!exact.empty()) g.localVersion = exact;
     if (g.profile) g.updateBlock = gameupdate::Blocker(g);
-    if (g.profile) g.latestVersion = LatestRelease(g.profile->repo);
+}
+
+releases::Answer ReadLatest(Game& g, releases::Query* query) {
+    if (!g.profile || (g.plain != Plain::No && !modfolder::Supported(g.profile->id))) return releases::Answer::Cached;
+    const releases::Answer answer = releases::Ask(g.profile->repo, query);
+    const releases::Info info = releases::Known(g.profile->repo);
+    g.latestVersion = releases::Newest(info, PreReleases(g));
+    g.noRelease = info.time && g.latestVersion.empty();
+    g.asked = info.time;
+    return answer;
+}
+
+void ReadVersions(Game& g) {
+    ReadLocal(g);
+    releases::Query query = releases::Automatic();
+    ReadLatest(g, &query);
+}
+
+bool PreReleases(const Game& g) {
+    if (!g.profile || g.plain != Plain::No) return false;
+    const std::string id = g.profile->id;
+    return id == "gta2" || id == "deathrally" || id == "generals";
+}
+
+bool Outdated(const Game& g) {
+    return CanPlayOnline(g) && !g.cloudOnly && !g.localVersion.empty() && !g.latestVersion.empty() &&
+           CompareVersions(g.localVersion, g.latestVersion) < 0;
 }
 
 bool CanPlayOnline(const Game& g) { return g.profile && (g.plain == Plain::No || g.plain == Plain::Modded); }

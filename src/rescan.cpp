@@ -91,6 +91,8 @@ Result Merge(const std::vector<games::Game>& old, const std::vector<games::Game>
             if (renamed->g.profile == old[i].profile) {  // what is known of it still holds until it is read again
                 renamed->g.localVersion = old[i].localVersion;
                 renamed->g.latestVersion = old[i].latestVersion;
+                renamed->g.noRelease = old[i].noRelease;
+                renamed->g.asked = old[i].asked;
                 renamed->g.updateBlock = old[i].updateBlock;
                 renamed->g.checked = old[i].checked;
                 if (renamed->g.plain != games::Plain::No && old[i].plain != games::Plain::No)

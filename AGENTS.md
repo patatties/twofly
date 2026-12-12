@@ -70,6 +70,16 @@
 - De games zelf worden niet aangepast vanuit dit repo: TwoFly start ze met de opdrachtregel die ze al kennen.
   Alleen UPDATE schrijft in een game, en dan precies wat de eigen updater van die game zou schrijven (`src/gameupdate.cpp`),
   en INSTALL MOD / REMOVE MOD in een eigen, originele gamemap van de speler (`src/modfolder.cpp`).
+- CHECK FOR UPDATES en What's new op GAMES (Peter, 2026-12-12): `src/releases.cpp` is de enige plek die voor de kaarten de
+  releases bij GitHub opvraagt, met één verzoek per repo (versies én notes). GitHub staat zonder login 60 verzoeken per uur
+  per IP toe en telt een 304 (ETag) gewoon mee (gemeten, 2026-12-12): de ETag spaart alleen de download. Vraag dus niets
+  extra's op, laat de pauze van een minuut en de reserve voor UPDATE (`kReserve`) staan. Zonder antwoord blijft wat bekend was.
+  Een repo zonder release is geen fout. "Everything is up to date" alleen als dat voor elke game vaststaat; een onbekende
+  versie of een exe die alleen online staat wordt genoemd. Een controle start nooit een update. Bestanden van een game lezen
+  of wijzigen gaat via `FileGate` (`src/main.cpp`), zodat een controle en een update elkaar niet raken. Of pre-releases
+  meetellen staat in `games::PreReleases` en moet gelijk zijn aan wat de updater van die game doet (`src/gameupdate.cpp`).
+  Release notes zijn onvertrouwde tekst: alleen via `releases::PlainText` in een tekstvak, met een maximum, nooit een link openen.
+  Testen: `tools\test-github.ps1` met `TWOFLY_TEST_API=http://127.0.0.1:<poort>` (zie README).
 - Eigen games van spelers (Peter, 2026-12-12): `Signatures()` in `src/modfolder.cpp` herkent originele mappen (naam en
   grootte bij de scan, SHA-256 op een thread, gecachet in `cache\hashes.txt`); een map is een kaart. INSTALL MOD kan nu
   bij Death Rally en GTA2. TwoFly downloadt alleen modbestanden, nooit gamebestanden, en voert nooit een gedownload

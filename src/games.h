@@ -8,6 +8,8 @@
 #include <utility>
 #include <vector>
 
+#include "releases.h"
+
 namespace games {
 
 struct Profile {
@@ -57,7 +59,9 @@ struct Game {
     bool checked = false;              // ReadVersions has answered at least once
     bool cloudOnly = false;            // OneDrive placeholder: starting it downloads it first
     std::string localVersion;          // read from the exe ("" = unknown)
-    std::string latestVersion;         // newest GitHub release ("" = unknown)
+    std::string latestVersion;         // newest GitHub release ("" = unknown, or noRelease)
+    bool noRelease = false;            // GitHub answered: there is no release (yet)
+    long long asked = 0;               // when GitHub last answered for this game (Unix time), 0 = never
     std::string updateBlock;           // why UPDATE cannot work for this exe ("" = it can; gameupdate.cpp)
     Plain plain = Plain::No;
     std::wstring root;                 // plain: the game folder
@@ -89,9 +93,19 @@ bool CardOrder(const Game& a, const Game& b);
 // "~x.exe", "x.old.exe", "x.exe.40412.dronline-old", "x - backup.exe": left behind by updaters and copies.
 bool TemporaryName(const std::wstring& file);
 
-// Slow part, for a worker thread: local version from the exe (only when it is on disk) and the
-// newest release from GitHub (cached for 15 minutes in My Games\TwoFly\cache\releases.txt).
+// Slow parts, for a worker thread. ReadLocal: the local version from the exe (only when it is on disk), and why UPDATE
+// cannot work; opens the files of the game. ReadLatest: the newest release on GitHub (releases.h); opens none of them.
+void ReadLocal(Game& g);
+releases::Answer ReadLatest(Game& g, releases::Query* query);
+// Both, with GitHub's answers of the last 15 minutes.
 void ReadVersions(Game& g);
+
+// Whether pre-releases count for this game: the same rule as its UPDATE (gameupdate.cpp). GTA2, Death Rally and
+// Generals take the highest version, the others GitHub's "latest" release, and a plain folder never a pre-release.
+bool PreReleases(const Game& g);
+
+// Both versions are known and the installed one is older. False for an exe that is only online in OneDrive.
+bool Outdated(const Game& g);
 
 // Documents\My Games (the parent of TwoFly's own data folder); TWOFLY_TEST_PROFILE_ROOT replaces it in tests.
 std::wstring MyGames();

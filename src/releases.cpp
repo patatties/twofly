@@ -1,0 +1,540 @@
+#include "releases.h"
+
+#include <windows.h>
+#include <shlobj.h>
+#include <winhttp.h>
+
+#include <algorithm>
+#include <cwctype>
+#include <ctime>
+#include <map>
+#include <mutex>
+
+#include "games.h"
+#include "gameupdate.h"
+#include "json.h"
+#include "util.h"
+
+namespace releases {
+
+namespace {
+
+constexpr int kPerPage = 20;                     // the same list as the updaters ask for
+constexpr size_t kMaxAnswer = 4u << 20;          // bytes of one answer
+constexpr size_t kMaxNotes = 16 * 1024;          // bytes kept of the notes of one release
+constexpr size_t kMaxText = 60 * 1000;           // characters in the dialog
+constexpr int kReserve = 5;                      // requests left alone, for UPDATE
+constexpr char kHeader[] = "twofly-releases 1";  // first line of a cache file
+
+struct Entry {
+    Info info;
+    std::string etag;
+};
+
+std::mutex g_lock;  // the two below; never held while waiting for the network
+std::map<std::string, Entry> g_known;
+long long g_limited = -1;  // -1 = not read from the file yet
+std::mutex g_net;          // one request at a time
+
+long long Now() { return (long long)std::time(nullptr); }
+
+bool VersionOk(const std::string& v) {
+    return !v.empty() && v.size() <= 20 && v[0] != '.' && v.find_first_not_of("0123456789.") == std::string::npos;
+}
+
+// At most max bytes, not in the middle of a character.
+std::string Cut(const std::string& s, size_t max) {
+    if (s.size() <= max) return s;
+    size_t n = max;
+    while (n && ((unsigned char)s[n] & 0xC0) == 0x80) --n;
+    return s.substr(0, n);
+}
+
+// ---------------------------------------------------------------- cache files
+
+std::wstring CachePath(const std::string& name) {
+    const std::wstring dir = util::DataDir() + L"\\cache\\releases";
+    static const bool made = [&dir] {
+        SHCreateDirectoryExW(nullptr, dir.c_str(), nullptr);
+        DeleteFileW((util::DataDir() + L"\\cache\\releases.txt").c_str());  // up to 0.4.0: versions only
+        return true;
+    }();
+    (void)made;
+    return dir + L"\\" + util::W(name) + L".txt";
+}
+
+std::string Escape(const std::string& s) {
+    std::string out;
+    for (char c : s) {
+        if (c == '\\') out += "\\\\";
+        else if (c == '\n') out += "\\n";
+        else if (c == '\t') out += "\\t";
+        else if (c != '\r' && c != '\0') out += c;
+    }
+    return out;
+}
+
+std::string Unescape(const std::string& s) {
+    std::string out;
+    for (size_t i = 0; i < s.size(); ++i) {
+        if (s[i] != '\\' || i + 1 == s.size()) out += s[i];
+        else if (s[++i] == 'n') out += '\n';
+        else if (s[i] == 't') out += '\t';
+        else out += s[i];
+    }
+    return out;
+}
+
+std::vector<std::string> SplitAt(const std::string& s, char sep) {
+    std::vector<std::string> out;
+    size_t p = 0;
+    for (size_t e; (e = s.find(sep, p)) != std::string::npos; p = e + 1) out.push_back(s.substr(p, e - p));
+    out.push_back(s.substr(p));
+    return out;
+}
+
+// Lines: the header, "time <TAB> etag <TAB> more", and per release "version <TAB> time <TAB> pre <TAB> notes".
+Entry ReadEntry(const std::string& repo) {
+    Entry e;
+    const auto lines = SplitAt(util::ReadFile(CachePath(repo)), '\n');
+    if (lines.size() < 2 || lines[0] != kHeader) return e;
+    auto f = SplitAt(lines[1], '\t');
+    if (f.size() != 3) return e;
+    e.info.time = std::atoll(f[0].c_str());
+    if (e.info.time > Now()) e.info.time = 1;  // the clock was wrong then: ask again soon
+    e.etag = f[1];
+    e.info.more = f[2] == "1";
+    for (size_t i = 2; i < lines.size(); ++i) {
+        f = SplitAt(lines[i], '\t');
+        if (f.size() != 4 || !VersionOk(f[0])) continue;
+        Release r;
+        r.version = f[0];
+        r.time = f[1];
+        r.pre = f[2] == "1";
+        r.notes = Unescape(f[3]);
+        e.info.list.push_back(r);
+    }
+    return e;
+}
+
+void WriteEntry(const std::string& repo, const Entry& e) {
+    std::string s = std::string(kHeader) + "\n" + std::to_string(e.info.time) + "\t" + Escape(e.etag) + "\t" +
+                    (e.info.more ? "1" : "0") + "\n";
+    for (const auto& r : e.info.list)
+        s += r.version + "\t" + Escape(r.time) + "\t" + (r.pre ? "1" : "0") + "\t" + Escape(r.notes) + "\n";
+    util::WriteFile(CachePath(repo), s);
+}
+
+Entry Load(const std::string& repo) {
+    std::lock_guard<std::mutex> hold(g_lock);
+    auto it = g_known.find(repo);
+    if (it == g_known.end()) it = g_known.emplace(repo, ReadEntry(repo)).first;
+    return it->second;
+}
+
+void Store(const std::string& repo, const Entry& e) {
+    std::lock_guard<std::mutex> hold(g_lock);
+    g_known[repo] = e;
+    WriteEntry(repo, e);
+}
+
+void SetLimited(long long until) {
+    {
+        std::lock_guard<std::mutex> hold(g_lock);
+        g_limited = until;
+        util::WriteFile(CachePath("limit"), std::to_string(until));  // a restart does not lift it
+    }
+    util::Log("github: limit reached, not asking again for " + std::to_string(until - Now()) + " s");
+}
+
+// ---------------------------------------------------------------- the request
+
+struct Reply {
+    DWORD status = 0;  // 0 = no answer
+    std::string body, etag;
+    long long date = 0, reset = 0, retryAfter = -1, remaining = -1;
+    bool whole = false;
+};
+
+std::string Header(HINTERNET r, const wchar_t* name) {
+    wchar_t buf[512];
+    DWORD len = sizeof buf;
+    if (!WinHttpQueryHeaders(r, WINHTTP_QUERY_CUSTOM, name, buf, &len, WINHTTP_NO_HEADER_INDEX)) return {};
+    return util::N(std::wstring(buf, len / sizeof(wchar_t)));
+}
+
+long long Number(const std::string& s) {
+    return s.empty() || s.find_first_not_of("0123456789") != std::string::npos ? -1 : std::atoll(s.c_str());
+}
+
+Reply Get(const std::string& repo, const std::string& etag) {
+    Reply out;
+    std::wstring host = L"api.github.com";
+    INTERNET_PORT port = INTERNET_DEFAULT_HTTPS_PORT;
+    DWORD flags = WINHTTP_FLAG_SECURE;
+    wchar_t test[64], mode[4];
+    const std::wstring local = L"http://127.0.0.1:";
+    DWORD n = GetEnvironmentVariableW(L"TWOFLY_TEST_API", test, 64);
+    if (n > local.size() && n < 64 && std::wstring(test, local.size()) == local &&
+        GetEnvironmentVariableW(L"TWOFLY_TESTMODE", mode, 4) == 1 && mode[0] == L'1') {
+        host = L"127.0.0.1";
+        port = (INTERNET_PORT)_wtoi(test + local.size());
+        flags = 0;
+    }
+    HINTERNET s = WinHttpOpen(L"twofly-launcher", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME,
+                              WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!s) return out;
+    WinHttpSetTimeouts(s, 5000, 5000, 5000, 8000);
+    HINTERNET c = WinHttpConnect(s, host.c_str(), port, 0);
+    const std::wstring path = L"/repos/patatties/" + util::W(repo) + L"/releases?per_page=" + std::to_wstring(kPerPage);
+    HINTERNET r = c ? WinHttpOpenRequest(c, L"GET", path.c_str(), nullptr, WINHTTP_NO_REFERER,
+                                         WINHTTP_DEFAULT_ACCEPT_TYPES, flags)
+                    : nullptr;
+    std::wstring headers = L"Accept: application/vnd.github+json\r\n";
+    if (!etag.empty()) headers += L"If-None-Match: " + util::W(etag) + L"\r\n";
+    if (r && WinHttpSendRequest(r, headers.c_str(), (DWORD)-1L, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
+        WinHttpReceiveResponse(r, nullptr)) {
+        DWORD len = sizeof out.status;
+        WinHttpQueryHeaders(r, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX,
+                            &out.status, &len, WINHTTP_NO_HEADER_INDEX);
+        out.etag = Header(r, L"ETag");
+        out.remaining = Number(Header(r, L"X-RateLimit-Remaining"));
+        out.reset = Number(Header(r, L"X-RateLimit-Reset"));
+        out.retryAfter = Number(Header(r, L"Retry-After"));
+        SYSTEMTIME st;
+        len = sizeof st;
+        FILETIME ft;
+        if (WinHttpQueryHeaders(r, WINHTTP_QUERY_DATE | WINHTTP_QUERY_FLAG_SYSTEMTIME, WINHTTP_HEADER_NAME_BY_INDEX, &st,
+                                &len, WINHTTP_NO_HEADER_INDEX) &&
+            SystemTimeToFileTime(&st, &ft))
+            out.date = (long long)((((unsigned long long)ft.dwHighDateTime << 32) | ft.dwLowDateTime) / 10000000ull) -
+                       11644473600ll;
+        for (;;) {
+            DWORD avail = 0, got = 0;
+            if (!WinHttpQueryDataAvailable(r, &avail)) break;
+            if (!avail) {
+                out.whole = true;
+                break;
+            }
+            const size_t old = out.body.size();
+            if (old + avail > kMaxAnswer) break;
+            out.body.resize(old + avail);
+            if (!WinHttpReadData(r, &out.body[old], avail, &got)) got = 0;
+            out.body.resize(old + got);
+            if (!got) break;
+        }
+    }
+    if (r) WinHttpCloseHandle(r);
+    if (c) WinHttpCloseHandle(c);
+    WinHttpCloseHandle(s);
+    return out;
+}
+
+bool Parse(const std::string& body, Info* info) {
+    json::J list;
+    if (!json::ParseJson(body, &list) || list.t != json::J::Arr) return false;
+    info->list.clear();
+    info->more = list.a.size() >= (size_t)kPerPage;
+    for (const auto& r : list.a) {
+        const json::J *pre = r.Get("prerelease"), *draft = r.Get("draft");
+        Release out;
+        out.version = r.GetStr("tag_name");
+        if (!out.version.empty() && (out.version[0] == 'v' || out.version[0] == 'V')) out.version.erase(0, 1);
+        if (!VersionOk(out.version) || (draft && draft->n)) continue;
+        out.pre = pre && pre->n;
+        out.time = Cut(r.GetStr("published_at"), 20);
+        out.notes = r.GetStr("body");
+        if (out.notes.size() > kMaxNotes) out.notes = Cut(out.notes, kMaxNotes) + "\n\n(the rest of these notes is on GitHub)";
+        info->list.push_back(out);
+    }
+    std::stable_sort(info->list.begin(), info->list.end(),
+                     [](const Release& a, const Release& b) { return games::CompareVersions(a.version, b.version) > 0; });
+    return true;
+}
+
+}  // namespace
+
+Query Automatic() {
+    Query q;
+    q.notBefore = Now() - 15 * 60;
+    return q;
+}
+
+Info Known(const std::string& repo) { return Load(repo).info; }
+
+long long LimitedUntil() {
+    std::lock_guard<std::mutex> hold(g_lock);
+    if (g_limited < 0) g_limited = std::max(0ll, std::atoll(util::ReadFile(CachePath("limit")).c_str()));
+    // GitHub's limit is per hour: a longer wait means that the clock was changed.
+    if (g_limited <= Now() || g_limited > Now() + 2 * 3600) g_limited = 0;
+    return g_limited;
+}
+
+Answer Ask(const std::string& repo, Query* query) {
+    auto recent = [&](const Entry& k) { return k.info.time && k.info.time >= query->notBefore; };
+    if (recent(Load(repo))) return Answer::Cached;  // without waiting for the request of another thread
+    std::lock_guard<std::mutex> one(g_net);
+    Entry e = Load(repo);
+    if (recent(e)) return Answer::Cached;
+
+    const std::wstring folder = gameupdate::TestSource();
+    if (!folder.empty()) {  // tests of INSTALL MOD: files instead of GitHub
+        if (!Parse(util::ReadFile(folder + L"\\" + util::W(repo) + L"-releases.json"), &e.info)) return Answer::Offline;
+        e.info.time = Now();
+        Store(repo, e);
+        return Answer::Fresh;
+    }
+    if (LimitedUntil()) return Answer::Limited;
+    if (query->offline >= 2) return Answer::Offline;
+
+    const Reply r = Get(repo, e.etag);
+    if (!r.status) {
+        ++query->offline;
+        util::Log("github: no answer for " + repo);
+        return Answer::Offline;
+    }
+    query->offline = 0;
+    // How long to wait by GitHub's own clock: the one of this PC can be off.
+    const long long date = r.date ? r.date : Now();
+    const long long wait = r.reset > date ? std::min(r.reset - date, 3600ll) + 1 : 0;
+    if (r.status == 403 || r.status == 429) {
+        SetLimited(Now() + (r.retryAfter >= 0 ? std::min(std::max(r.retryAfter, 1ll), 3600ll) : r.remaining == 0 && wait ? wait : 60));
+        return Answer::Limited;
+    }
+    if (r.remaining >= 0 && r.remaining <= kReserve && wait) SetLimited(Now() + wait);  // this answer still counts
+
+    if (r.status == 200) {
+        if (!r.whole || !Parse(r.body, &e.info)) {
+            util::Log("github: unreadable answer for " + repo + " (" + std::to_string(r.body.size()) + " bytes)");
+            return Answer::Failed;
+        }
+        e.etag = r.etag;
+    } else if (r.status == 404) {  // no such repo (yet): the same as no releases
+        e = Entry();
+    } else if (r.status != 304 || e.etag.empty()) {
+        util::Log("github: answer " + std::to_string(r.status) + " for " + repo);
+        return Answer::Failed;
+    }
+    e.info.time = Now();
+    Store(repo, e);
+    return Answer::Fresh;
+}
+
+std::string Newest(const Info& info, bool pre) {
+    for (const auto& r : info.list)
+        if (pre || !r.pre) return r.version;
+    return {};
+}
+
+// ---------------------------------------------------------------- notes as plain text
+
+namespace {
+
+// Nothing invisible, and nothing that turns the text around it: the notes come from the internet.
+std::wstring Visible(const std::wstring& s) {
+    std::wstring out;
+    for (wchar_t c : s) {
+        if (c == L'\t' || c == 0xA0) out += L' ';
+        else if (c == L'\n' || (c >= 0x20 && !(c >= 0x7F && c < 0xA0) && !(c >= 0x200B && c <= 0x200F && c != 0x200D) &&
+                                !(c >= 0x2028 && c <= 0x202E) && !(c >= 0x2060 && c <= 0x206F) && c != 0xFEFF && c != 0x61C))
+            out += c;
+    }
+    return out;
+}
+
+bool Has(const std::wstring& s, size_t at, const wchar_t* what) { return s.compare(at, wcslen(what), what) == 0; }
+
+// The HTML tags that release notes use; any other <word> is text ("--join-lobby <id>").
+size_t HtmlTag(const std::wstring& s, size_t at) {
+    static const wchar_t* const known[] = {L"a", L"b", L"br", L"code", L"details", L"div", L"em", L"h1", L"h2", L"h3", L"h4",
+                                           L"hr", L"i", L"img", L"kbd", L"li", L"ol", L"p", L"picture", L"pre", L"s", L"script",
+                                           L"source", L"span", L"strong", L"style", L"sub", L"summary", L"sup", L"table",
+                                           L"tbody", L"td", L"th", L"thead", L"tr", L"u", L"ul"};
+    size_t b = at + 1 + (at + 1 < s.size() && s[at + 1] == L'/'), e = b;
+    while (e < s.size() && e - b < 10 && iswalnum(s[e])) ++e;
+    const size_t close = s.find(L'>', e);
+    if (e == b || close == std::wstring::npos || close - at > 1000 || !(s[e] == L'>' || s[e] == L'/' || s[e] == L' ')) return 0;
+    const std::wstring name = s.substr(b, e - b);
+    for (const wchar_t* k : known)
+        if (_wcsicmp(k, name.c_str()) == 0) return close + 1 - at;
+    return 0;
+}
+
+std::wstring Inline(const std::wstring& s, int depth = 0) {
+    if (s.size() > 4000) return s;  // not written by a person: do not spend time on it
+    static const std::pair<const wchar_t*, const wchar_t*> entities[] = {
+        {L"&lt;", L"<"}, {L"&gt;", L">"}, {L"&quot;", L"\""}, {L"&#39;", L"'"}, {L"&nbsp;", L" "}, {L"&amp;", L"&"}};
+    std::wstring out;
+    for (size_t i = 0; i < s.size();) {
+        const wchar_t c = s[i];
+        if (c == L'\\' && i + 1 < s.size() && s[i + 1] < 128 && iswpunct(s[i + 1])) {
+            out += s[i + 1];
+            i += 2;
+            continue;
+        }
+        if (c == L'`') {  // code: exactly as it is
+            size_t n = 1;
+            while (i + n < s.size() && s[i + n] == L'`') ++n;
+            const size_t e = s.find(std::wstring(n, L'`'), i + n);
+            if (e != std::wstring::npos) {
+                out += s.substr(i + n, e - i - n);
+                i = e + n;
+            } else {
+                out += s.substr(i, n);
+                i += n;
+            }
+            continue;
+        }
+        if (c == L'<') {
+            if (const size_t n = HtmlTag(s, i)) {
+                i += n;
+                continue;
+            }
+            const size_t e = s.find(L'>', i);  // <https://...>
+            if (Has(s, i, L"<http") && e != std::wstring::npos) {
+                out += s.substr(i + 1, e - i - 1);
+                i = e + 1;
+                continue;
+            }
+        }
+        if (c == L'&') {
+            bool hit = false;
+            for (const auto& en : entities)
+                if (!hit && Has(s, i, en.first)) out += en.second, i += wcslen(en.first), hit = true;
+            if (hit) continue;
+        }
+        const bool image = c == L'!' && i + 1 < s.size() && s[i + 1] == L'[';
+        if ((c == L'[' || image) && depth < 4) {  // [text](address) -> text (address); an image is only its text
+            const size_t b = i + (image ? 2 : 1);
+            size_t t = b;
+            for (int open = 1; t < s.size(); ++t)
+                if ((s[t] == L'[' && ++open) || (s[t] == L']' && --open == 0)) {
+                    if (!open) break;
+                }
+            const size_t e = t + 1 < s.size() && s[t + 1] == L'(' ? s.find(L')', t) : std::wstring::npos;
+            if (e != std::wstring::npos) {
+                const std::wstring text = Inline(s.substr(b, t - b), depth + 1);
+                std::wstring url = s.substr(t + 2, e - t - 2);
+                url = url.substr(0, url.find(L' '));
+                if (image) out += text.empty() ? L"" : L"(picture: " + text + L")";
+                else out += text.empty() || text == url ? url : text + L" (" + url + L")";
+                i = e + 1;
+                continue;
+            }
+        }
+        if (c == L'*' || c == L'_' || c == L'~') {
+            size_t n = 1;
+            while (i + n < s.size() && s[i + n] == c) ++n;
+            // Markup when it hugs a word and its pair follows or went before; "2 * 3" and GTA2_NET_JOIN stay.
+            const bool before = i > 0 && !iswspace(s[i - 1]), after = i + n < s.size() && !iswspace(s[i + n]);
+            const std::wstring mark(n, c);
+            const bool word = c == L'_' && i > 0 && i + n < s.size() && iswalnum(s[i - 1]) && iswalnum(s[i + n]);
+            const bool pair = (after && s.find(mark, i + n) != std::wstring::npos) || (before && i && s.rfind(mark, i - 1) != std::wstring::npos);
+            if (n > 3 || (c == L'~' && n != 2) || word || !pair) out += mark;
+            i += n;
+            continue;
+        }
+        out += c;
+        ++i;
+    }
+    return out;
+}
+
+std::wstring TrimRight(std::wstring s) {
+    while (!s.empty() && iswspace(s.back())) s.pop_back();
+    return s;
+}
+
+}  // namespace
+
+std::wstring PlainText(const std::string& markdown, const std::string& version) {
+    std::wstring all = util::W(markdown);
+    for (size_t b; (b = all.find(L"<!--")) != std::wstring::npos;) {
+        const size_t e = all.find(L"-->", b);
+        all.erase(b, e == std::wstring::npos ? e : e + 3 - b);
+    }
+    all = Visible(all);
+    std::vector<std::wstring> lines;
+    bool code = false, first = true;
+    size_t p = 0;
+    while (p <= all.size()) {
+        size_t e = all.find(L'\n', p);
+        if (e == std::wstring::npos) e = all.size();
+        std::wstring line = TrimRight(all.substr(p, e - p));
+        p = e + 1;
+        size_t in = line.find_first_not_of(L' ');
+        if (in == std::wstring::npos) in = line.size();
+        if (Has(line, in, L"```") || Has(line, in, L"~~~")) {
+            code = !code;
+            continue;
+        }
+        if (code) {
+            lines.push_back(L"    " + line);
+            continue;
+        }
+        std::wstring t = line.substr(in);
+        while (!t.empty() && t[0] == L'>') t.erase(0, t.size() > 1 && t[1] == L' ' ? 2 : 1);
+        if (t.size() >= 3 && t.find_first_not_of(L"-=*_ |:") == std::wstring::npos) continue;  // rules, table headers
+        size_t hash = t.find_first_not_of(L'#');
+        if (hash != std::wstring::npos && hash >= 1 && hash <= 6 && t[hash] == L' ') {
+            t = Inline(TrimRight(t.substr(hash + 1)));
+            if (first && !version.empty() && t.find(util::W(version)) != std::wstring::npos && t.size() < 60) {
+                first = false;
+                continue;
+            }
+            if (!lines.empty()) lines.push_back(L"");
+            lines.push_back(t);
+        } else if (t.size() > 2 && (t[0] == L'-' || t[0] == L'*' || t[0] == L'+') && t[1] == L' ') {
+            lines.push_back(std::wstring(std::min(in, (size_t)12), L' ') + L"\x2022 " + Inline(t.substr(2)));
+        } else {
+            lines.push_back(std::wstring(std::min(in, (size_t)12), L' ') + Inline(t));
+        }
+        if (!t.empty()) first = false;
+    }
+    std::wstring out;
+    bool blank = true;  // no empty lines at the start, and one at a time
+    for (const auto& l : lines) {
+        const bool empty = TrimRight(l).empty();
+        if (empty && blank) continue;
+        blank = empty;
+        out += (empty ? L"" : l) + L"\r\n";
+    }
+    return TrimRight(out);
+}
+
+std::wstring Notes(const Info& info, bool pre, const std::string& local) {
+    std::wstring out;
+    bool reached = false;  // the installed version, or an older one, is in the list
+    int count = 0;
+    for (const auto& r : info.list) {
+        if (r.pre && !pre) continue;
+        if (local.empty() ? count > 0 : games::CompareVersions(r.version, local) <= 0) {
+            reached = true;
+            break;
+        }
+        ++count;
+        std::wstring when;
+        SYSTEMTIME utc{}, here{};
+        if (swscanf(util::W(r.time).c_str(), L"%4hu-%2hu-%2huT%2hu:%2hu", &utc.wYear, &utc.wMonth, &utc.wDay, &utc.wHour,
+                    &utc.wMinute) == 5 &&
+            SystemTimeToTzSpecificLocalTime(nullptr, &utc, &here)) {
+            static const wchar_t* const month[] = {L"January", L"February", L"March", L"April", L"May", L"June", L"July",
+                                                   L"August", L"September", L"October", L"November", L"December"};
+            if (here.wMonth >= 1 && here.wMonth <= 12)
+                when = L"  \x00B7  " + std::to_wstring(here.wDay) + L" " + month[here.wMonth - 1] + L" " + std::to_wstring(here.wYear);
+        }
+        std::wstring text = PlainText(r.notes, r.version);
+        if (text.empty()) text = L"No notes for this version.";
+        if (!out.empty()) out += L"\r\n\r\n\r\n";
+        out += L"VERSION " + util::W(r.version) + when + (r.pre ? L"  \x00B7  pre-release" : L"") + L"\r\n\r\n" + text;
+        if (out.size() > kMaxText) {
+            size_t n = kMaxText;
+            if (out[n - 1] >= 0xD800 && out[n - 1] < 0xDC00) --n;
+            return out.substr(0, n) + L"...\r\n\r\nThere is more: see the releases of this game on GitHub.";
+        }
+    }
+    if (!reached && info.more && !local.empty()) out += L"\r\n\r\n\r\nThere are older versions in between; their notes are on GitHub.";
+    return out;
+}
+
+}  // namespace releases

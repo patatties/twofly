@@ -31,9 +31,6 @@ void IniDeleteKey(const wchar_t* file, const std::wstring& section, const wchar_
 std::string ReadFile(const std::wstring& path);
 bool WriteFile(const std::wstring& path, const std::string& text);
 
-// HTTPS GET via WinHTTP; false on any error or a status other than 200.
-bool HttpsGet(const wchar_t* host, const std::wstring& path, std::string& body, int timeoutMs = 4000);
-
 // Writes a resource (RCDATA) to a file when the file is missing or has another size.
 bool ExtractResource(int id, const std::wstring& path);
 

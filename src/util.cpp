@@ -1,7 +1,6 @@
 #include "util.h"
 
 #include <shlobj.h>
-#include <winhttp.h>
 
 #include <cstdio>
 #include <mutex>
@@ -143,39 +142,6 @@ bool WriteFile(const std::wstring& path, const std::string& text) {
     DWORD w;
     bool ok = ::WriteFile(h, text.data(), (DWORD)text.size(), &w, nullptr) && w == text.size();
     CloseHandle(h);
-    return ok;
-}
-
-bool HttpsGet(const wchar_t* host, const std::wstring& path, std::string& body, int timeoutMs) {
-    body.clear();
-    bool ok = false;
-    HINTERNET s = WinHttpOpen(L"twofly-launcher", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME,
-                              WINHTTP_NO_PROXY_BYPASS, 0);
-    if (!s) return false;
-    WinHttpSetTimeouts(s, timeoutMs, timeoutMs, timeoutMs, timeoutMs);
-    HINTERNET c = WinHttpConnect(s, host, INTERNET_DEFAULT_HTTPS_PORT, 0);
-    HINTERNET r = c ? WinHttpOpenRequest(c, L"GET", path.c_str(), nullptr, WINHTTP_NO_REFERER,
-                                         WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE)
-                    : nullptr;
-    if (r && WinHttpSendRequest(r, L"Accept: application/vnd.github+json\r\n", (DWORD)-1L, WINHTTP_NO_REQUEST_DATA, 0,
-                                0, 0) &&
-        WinHttpReceiveResponse(r, nullptr)) {
-        DWORD status = 0, len = sizeof status;
-        WinHttpQueryHeaders(r, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX,
-                            &status, &len, WINHTTP_NO_HEADER_INDEX);
-        DWORD avail;
-        while (WinHttpQueryDataAvailable(r, &avail) && avail) {
-            std::string chunk(avail, '\0');
-            DWORD got = 0;
-            if (!WinHttpReadData(r, &chunk[0], avail, &got) || !got) break;
-            body.append(chunk.data(), got);
-            if (body.size() > (8u << 20)) break;
-        }
-        ok = status == 200;
-    }
-    if (r) WinHttpCloseHandle(r);
-    if (c) WinHttpCloseHandle(c);
-    WinHttpCloseHandle(s);
     return ok;
 }
 

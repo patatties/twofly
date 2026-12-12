@@ -14,11 +14,13 @@
 
 #include <algorithm>
 #include <atomic>
+#include <condition_variable>
 #include <cstdlib>
 #include <ctime>
 #include <functional>
 #include <memory>
 #include <map>
+#include <mutex>
 #include <set>
 #include <string>
 #include <thread>
@@ -64,7 +66,8 @@ enum Screen { kSplash, kGames, kJoin, kHost, kSettings };
 enum Action {
     kNone, kAccept, kTabGames, kTabJoin, kTabHost, kTabSettings, kPlay, kSettingsGame, kUpdateGame, kFilter, kSource,
     kRow, kJoinBtn, kRefresh, kFavBtn, kAddrBtn, kHostPick, kHostGo, kCheckUpdate, kDoUpdate, kLogPick, kLogDefault,
-    kLogOpen, kSend, kSortCol, kFilterMenu, kToggle, kClearFilters, kModInstall, kModRemove, kHideRun, kOpenGames
+    kLogOpen, kSend, kSortCol, kFilterMenu, kToggle, kClearFilters, kModInstall, kModRemove, kHideRun, kOpenGames,
+    kCheckGames, kNotes
 };
 
 constexpr UINT WM_STEAMLINE = WM_APP + 1;    // LPARAM std::string*
@@ -82,7 +85,8 @@ constexpr UINT WM_SCANNED = WM_APP + 12;     // LPARAM Scanned*
 constexpr UINT WM_MODPLAN = WM_APP + 13;     // LPARAM ModPlan*
 
 // Timers: 1 screenshot, 2 the running time, 3 repaint after a burst of rows, and for the games folder:
-constexpr UINT_PTR kTimerHourly = 4, kTimerFolder = 5, kTimerApply = 6, kTimerPlan = 7, kTimerTestPlay = 8;
+constexpr UINT_PTR kTimerHourly = 4, kTimerFolder = 5, kTimerApply = 6, kTimerPlan = 7, kTimerTestPlay = 8,
+    kTimerCheck = 9;
 
 enum ControlId {
     IDC_H_NAME = 200, IDC_H_MAP, IDC_H_TYPE, IDC_H_MAX, IDC_H_PASS, IDC_H_WHO, IDC_H_NET,
@@ -102,9 +106,13 @@ const COLORREF kBg = RGB(14, 31, 29), kPanel = RGB(22, 48, 44), kAccent = RGB(72
 
 using join::Row;  // one line in the JOIN list
 
-// What ReadVersions found, by exe path: the list may have changed in the meantime.
+// What a worker found out about one game, by exe path: the list may have changed in the meantime.
 struct Versions {
     games::Game g;
+    unsigned round = 0;                                    // the ReadVersionsAsync it belongs to
+    bool skipped = false;                                  // TwoFly is changing its files: g says nothing new
+    bool last = false;                                     // the round is over:
+    releases::Answer answer = releases::Answer::Cached;    //   the worst answer GitHub gave in it
 };
 
 struct Hit {
@@ -131,12 +139,21 @@ std::map<int, Action> g_gameOp;         // index into g_games -> what runs or fa
 struct Scanned {
     std::vector<games::Game> games;
     std::vector<std::wstring> busy;
-    bool ok = true, full = false;
+    bool ok = true, full = false, check = false;
 };
 rescan::Memory g_scanMemory;
 std::unique_ptr<Scanned> g_scanned;  // a result that waits for an open dialog or menu
-bool g_rescanning = false, g_rescanAgain = false, g_rescanFull = false, g_folderTimer = false;
+bool g_rescanning = false, g_rescanAgain = false, g_rescanFull = false, g_rescanCheck = false, g_folderTimer = false;
 ULONGLONG g_lastRescan = 0;
+// CHECK FOR UPDATES on GAMES, and the same line for the checks that TwoFly does by itself.
+struct Check {
+    bool pressed = false;          // the button was pressed and that check is not over yet
+    unsigned round = 0;            // the round that the progress is about, 0 = none
+    int done = 0, total = 0;
+    ULONGLONG again = 0;           // GetTickCount64 from when the button works again
+    releases::Answer problem = releases::Answer::Cached;  // why GitHub gave no answer last time (Cached, Fresh: it did)
+};
+Check g_check;
 std::vector<Row> g_lobbies;     // Steam
 std::vector<Row> g_servers;     // LAN and internet
 std::vector<servers::Favorite> g_favs;
@@ -424,20 +441,73 @@ void LayoutControls();
 
 const char* ShortName(const games::Profile* p) { return p ? join::ShortName(p->id) : "?"; }
 
-// Reads the versions of these games on a worker thread, one after the other.
-void ReadVersionsAsync(const std::vector<int>& indices) {
+// The files of a game are either read or changed. A change waits until the reading is done; reading a game that TwoFly
+// is changing is skipped (its versions are read again afterwards).
+class FileGate {
+public:
+    bool BeginRead(const std::wstring& exe) {
+        std::lock_guard<std::mutex> hold(lock_);
+        if (changing_.count(exe)) return false;
+        reading_.insert(exe);
+        return true;
+    }
+    void EndRead(const std::wstring& exe) {
+        std::lock_guard<std::mutex> hold(lock_);
+        reading_.erase(reading_.find(exe));
+        done_.notify_all();
+    }
+    void BeginChange(const std::wstring& exe) {
+        std::unique_lock<std::mutex> hold(lock_);
+        changing_.insert(exe);
+        done_.wait(hold, [&] { return !reading_.count(exe); });
+    }
+    void EndChange(const std::wstring& exe) {
+        std::lock_guard<std::mutex> hold(lock_);
+        changing_.erase(exe);
+    }
+
+private:
+    std::mutex lock_;
+    std::condition_variable done_;
+    std::multiset<std::wstring> reading_;
+    std::set<std::wstring> changing_;
+};
+FileGate& Gate() {
+    static FileGate* g = new FileGate;  // never freed: threads may still use it when TwoFly ends
+    return *g;
+}
+
+// Reads the versions of these games on a worker thread, one after the other. all: show the progress on GAMES. check:
+// ask GitHub also when it answered in the last 15 minutes. Returns false when there is nothing to read.
+bool ReadVersionsAsync(const std::vector<int>& indices, bool all = false, bool check = false) {
     std::vector<games::Game> copy;
     for (int i : indices)
         if (i >= 0 && i < (int)g_games.size() && !g_gameUpdating.count(i)) copy.push_back(g_games[i]);
-    if (copy.empty()) return;
+    if (copy.empty()) return false;
+    static unsigned rounds = 0;
+    const unsigned round = ++rounds;
+    if (all) g_check.round = round, g_check.done = 0, g_check.total = (int)copy.size();
+    releases::Query query = releases::Automatic();
+    if (check) query.notBefore = (long long)std::time(nullptr);  // two cards of one game: one question
     HWND wnd = g_wnd;
-    std::thread([copy, wnd]() mutable {
-        for (auto& g : copy) {
-            games::ReadVersions(g);
-            auto* v = new Versions{g};
+    std::thread([copy, wnd, round, query]() mutable {
+        auto worst = releases::Answer::Cached;
+        for (size_t i = 0; i < copy.size(); ++i) {
+            auto* v = new Versions;
+            v->round = round;
+            v->skipped = !Gate().BeginRead(copy[i].exe);
+            if (!v->skipped) {
+                games::ReadLocal(copy[i]);
+                Gate().EndRead(copy[i].exe);
+                worst = std::max(worst, games::ReadLatest(copy[i], &query));
+            }
+            v->g = copy[i];
+            v->last = i + 1 == copy.size();
+            v->answer = worst;
             if (!PostMessageW(wnd, WM_VERSIONS, 0, (LPARAM)v)) delete v;
         }
     }).detach();
+    return true;
 }
 
 std::vector<int> AllGames() {
@@ -463,30 +533,61 @@ void LoadGames() {
         }
     }
     util::Log("games folder " + util::N(g_folder) + ": " + std::to_string(g_games.size()) + " exe(s)");
-    ReadVersionsAsync(AllGames());
+    ReadVersionsAsync(AllGames(), true);
     if (!busy.empty()) SetTimer(g_wnd, kTimerFolder, 3000, nullptr);  // an exe is being copied: look again
 }
 
 // Looks at the games folder again, on a worker thread (WM_SCANNED). full: the hourly one, which also reads every
-// version and the newest releases again (GitHub's answers are kept 15 minutes, games::ReadVersions).
-void Rescan(bool full) {
+// version and the newest releases again (GitHub's answers are kept 15 minutes). check: CHECK FOR UPDATES, the same but
+// always asks GitHub.
+void Rescan(bool full, bool check = false) {
     g_rescanFull |= full;
+    g_rescanCheck |= check;
     if (g_rescanning) {
         g_rescanAgain = true;
         return;
     }
     g_rescanning = true;
     full = g_rescanFull;
-    g_rescanFull = false;
+    check = g_rescanCheck;
+    g_rescanFull = g_rescanCheck = false;
     g_lastRescan = GetTickCount64();
     std::wstring folder = g_folder;
     HWND wnd = g_wnd;
-    std::thread([folder, wnd, full] {
+    std::thread([folder, wnd, full, check] {
         auto* s = new Scanned;
         s->full = full;
+        s->check = check;
         s->games = games::Scan(folder, &s->busy, &s->ok);
         if (!PostMessageW(wnd, WM_SCANNED, 0, (LPARAM)s)) delete s;
     }).detach();
+}
+
+// The button on GAMES, and F5 there. Looks at the folder, reads the local versions and asks GitHub; never starts an
+// update. One at a time, and not again within a minute (a few seconds when GitHub was not reached): its limit is 60
+// requests per hour, one per game.
+constexpr ULONGLONG kCheckPause = 60000, kCheckRetry = 5000;
+
+int CheckWait() {  // seconds until the button works again
+    const ULONGLONG now = GetTickCount64();
+    return g_check.again > now ? (int)((g_check.again - now + 999) / 1000) : 0;
+}
+
+void CheckGames() {
+    if (g_check.pressed || CheckWait()) return;
+    g_check.pressed = true;
+    util::Log("check for updates: " + std::to_string(g_games.size()) + " game(s)");
+    Rescan(true, true);
+}
+
+void CheckDone() {
+    if (!g_check.pressed) return;
+    g_check.pressed = false;
+    const bool answered = g_check.problem == releases::Answer::Cached || g_check.problem == releases::Answer::Fresh;
+    g_check.again = GetTickCount64() + (answered ? kCheckPause : kCheckRetry);
+    SetTimer(g_wnd, kTimerCheck, 1000, nullptr);
+    static const char* const names[] = {"ok", "ok", "over GitHub's limit", "GitHub's answer was not usable", "no connection"};
+    util::Log(std::string("check for updates: done, ") + names[(int)g_check.problem]);
 }
 
 // The installed game that can host and join: one of our builds first, else a game folder with the mod in it.
@@ -878,9 +979,24 @@ std::wstring SizeText(unsigned long long b) {
     return std::to_wstring(b >> 20) + L" MB";
 }
 
-bool UpdateReady(const games::Game& g) {
-    return games::CanPlayOnline(g) && !g.cloudOnly && !g.localVersion.empty() && !g.latestVersion.empty() &&
-           games::CompareVersions(g.localVersion, g.latestVersion) < 0;
+// An update that the UPDATE button can do.
+bool UpdateReady(const games::Game& g) { return games::Outdated(g) && g.updateBlock.empty(); }
+
+// The What's new button: on a card with a newer release, or when TwoFly cannot tell whether it is newer.
+bool HasNotes(const games::Game& g) {
+    return games::CanPlayOnline(g) && !g.latestVersion.empty() &&
+           (g.localVersion.empty() ? g.checked : games::CompareVersions(g.localVersion, g.latestVersion) < 0);
+}
+
+// The line with the versions, with What's new at the end of it.
+void VersionLine(HDC dc, int i, const std::wstring& ver, int x, int y, int right) {
+    if (HasNotes(g_games[i])) {
+        const std::wstring label = L"What's new";
+        const int w = TextWidth(dc, label, g_fSmall) + S(16);
+        Button(dc, Rc(right - w, y - S(2), right, y + S(19)), label, false, kNotes, i, g_fSmall);
+        right -= w + S(6);
+    }
+    Text(dc, ver, Rc(x, y, right, y + S(18)), g_fSmall, kMuted);
 }
 
 // How a running or failed job on a card is called.
@@ -906,7 +1022,7 @@ void PaintPlainCard(HDC dc, int i, int x, int y, int right, int by) {
     std::wstring ver = g.plain == Plain::Modded ? L"mod v" + W(g.localVersion) : L"original game";
     if (mod && !g.latestVersion.empty())
         ver += (g.plain == Plain::Modded ? L"  ·  newest v" : L"  ·  newest mod v") + W(g.latestVersion);
-    if (g.plain != Plain::Checking) Text(dc, ver, Rc(x, y, right, y + S(18)), g_fSmall, kMuted);
+    if (g.plain != Plain::Checking) VersionLine(dc, i, ver, x, y, right);
     y += S(20);
 
     std::wstring st, sub;  // the state, and a small line below it
@@ -942,10 +1058,10 @@ void PaintPlainCard(HDC dc, int i, int x, int y, int right, int by) {
             break;
         case Plain::Modded:
             remove = true;
-            update = UpdateReady(g) && g.updateBlock.empty();
-            if (!g.updateBlock.empty() && UpdateReady(g)) st = L"Mod installed; " + W(g.updateBlock), sc = kAmber, sf = g_fSmall;
+            update = UpdateReady(g);
+            if (!g.updateBlock.empty() && games::Outdated(g)) st = L"Mod installed; " + W(g.updateBlock), sc = kAmber, sf = g_fSmall;
             else if (update) st = L"Mod update ready: press UPDATE", sc = kAmber;
-            else if (g.latestVersion.empty()) st = L"Mod installed";
+            else if (g.latestVersion.empty() || g.localVersion.empty()) st = L"Mod installed";
             else st = L"Mod installed, up to date", sc = kGreen;
             break;
         default:
@@ -998,15 +1114,100 @@ void PaintPlainCard(HDC dc, int i, int x, int y, int right, int by) {
     }
 }
 
+// "18:20", or "11 December, 18:20" on another day.
+std::wstring ClockText(long long unix) {
+    const std::time_t t = (std::time_t)unix, now = std::time(nullptr);
+    const std::tm at = *std::localtime(&t), today = *std::localtime(&now);
+    wchar_t buf[48];
+    wcsftime(buf, 48, L"%H:%M", &at);
+    if (at.tm_yday == today.tm_yday && at.tm_year == today.tm_year) return buf;
+    static const wchar_t* const month[] = {L"January", L"February", L"March", L"April", L"May", L"June", L"July",
+                                           L"August", L"September", L"October", L"November", L"December"};
+    return std::to_wstring(at.tm_mday) + L" " + month[at.tm_mon] + L", " + buf;
+}
+
+// The row above the cards: CHECK FOR UPDATES, and what TwoFly knows. Everything up to date is said only when that is
+// true for every game: a game whose version TwoFly cannot see is named instead.
+struct CheckText {
+    std::wstring head, sub;
+    COLORREF color = kMuted;
+};
+CheckText Summary() {
+    CheckText t;
+    int ready = 0, blocked = 0, updating = 0, fine = 0, cloud = 0, unknown = 0, unasked = 0;
+    long long asked = 0;  // the game that was asked longest ago
+    for (size_t i = 0; i < g_games.size(); ++i) {
+        const games::Game& g = g_games[i];
+        if (!g.profile || (!games::CanPlayOnline(g) && g.plain != games::Plain::Online)) continue;
+        if (g.asked && (!asked || g.asked < asked)) asked = g.asked;
+        if (g_gameUpdating.count((int)i)) ++updating;
+        else if (g.cloudOnly || g.plain == games::Plain::Online) ++cloud;
+        else if (g.noRelease) continue;
+        else if (g.latestVersion.empty()) ++unasked;
+        else if (g.localVersion.empty()) ++unknown;
+        else if (!games::Outdated(g)) ++fine;
+        else if (g.updateBlock.empty()) ++ready;
+        else ++blocked;
+    }
+    auto count = [](int n, const wchar_t* one, const wchar_t* more) { return std::to_wstring(n) + (n == 1 ? one : more); };
+    if (ready) t.head = count(ready, L" update ready", L" updates ready"), t.color = kAmber;
+    else if (updating) t.head = L"Updating " + count(updating, L" game", L" games"), t.color = kAmber;
+    else if (blocked + cloud + unknown + unasked) t.head = fine + blocked ? L"No updates ready" : L"Nothing to compare";
+    else if (fine) t.head = L"Everything is up to date", t.color = kGreen;
+    else t.head = L"No games to check";
+
+    std::vector<std::wstring> sub;
+    const long long limit = releases::LimitedUntil();
+    using releases::Answer;
+    Answer problem = g_check.problem;
+    if (problem == Answer::Limited && !limit) problem = Answer::Cached;  // it may be tried again
+    if (g_check.pressed || g_check.round) {
+        t.head = g_check.round ? L"Checking " + std::to_wstring(std::min(g_check.done + 1, g_check.total)) + L" of " +
+                                     std::to_wstring(g_check.total) + L"..."
+                               : L"Looking in your games folder...";
+        t.color = kText;
+    } else if (problem == Answer::Offline || problem == Answer::Failed || problem == Answer::Limited) {
+        const std::wstring old = asked ? L": these are the last known versions" : L"";
+        if (asked) sub.push_back(t.head);
+        t.head = problem == Answer::Offline  ? L"No connection to GitHub" + old
+                 : problem == Answer::Failed ? L"GitHub gave no usable answer" + old
+                                             : L"GitHub's hourly limit is reached: you can check again at " + ClockText(limit + 59);
+        t.color = kAmber;
+    }
+    sub.push_back(asked ? L"Last checked " + ClockText(asked) : L"Not checked yet");
+    if (cloud) sub.push_back(std::to_wstring(cloud) + L" only online in OneDrive");
+    if (unknown) sub.push_back(count(unknown, L" installed version unknown", L" installed versions unknown"));
+    if (unasked && asked) sub.push_back(std::to_wstring(unasked) + L" without an answer");
+    if (blocked) sub.push_back(std::to_wstring(blocked) + L" that TwoFly cannot update");
+    for (const auto& s : sub) t.sub += (t.sub.empty() ? L"" : L"  \x00B7  ") + s;
+    return t;
+}
+
+void PaintCheckRow(HDC dc, const RECT& cr) {
+    const int y = Top() - S(8), pad = S(20);
+    Fill(dc, Rc(0, Top() - S(16), cr.right, Top() + S(32)), kBg);  // the cards scroll under it
+    const int wait = CheckWait();
+    const std::wstring normal = L"CHECK FOR UPDATES (F5)";
+    const std::wstring label = g_check.pressed ? L"CHECKING..." : wait ? L"CHECK AGAIN IN " + std::to_wstring(wait) + L" S" : normal;
+    const RECT b = Rc(pad, y, pad + TextWidth(dc, normal, g_fButton) + S(28), y + S(34));
+    Button(dc, b, label, false, kCheckGames, 0, nullptr, !g_check.pressed && !wait);
+    const CheckText t = Summary();
+    const int x = b.right + S(14), right = cr.right - pad;
+    Text(dc, t.head, Rc(x, y - S(1), right, y + S(19)), g_fBody, t.color);
+    Text(dc, t.sub, Rc(x, y + S(18), right, y + S(35)), g_fSmall, kMuted);
+}
+
 void PaintGames(HDC dc, const RECT& cr) {
     int pad = S(20), gap = S(14);
     int avail = cr.right - 2 * pad;
     int cols = std::max(1, (avail + gap) / (S(300) + gap));
     int cw = (avail - (cols - 1) * gap) / cols, ch = S(176);
     int rows = ((int)g_games.size() + cols - 1) / cols;
-    g_scroll = std::max(0, std::min(g_scroll, Top() + rows * (ch + gap) + S(32) - (int)cr.bottom));
-    int top = Top() - g_scroll;
+    const int first = Top() + S(36);  // below the CHECK FOR UPDATES row
+    g_scroll = std::max(0, std::min(g_scroll, first + rows * (ch + gap) + S(32) - (int)cr.bottom));
+    int top = first - g_scroll;
     if (g_games.empty()) {
+        top = Top();
         Text(dc, L"No games yet: put your own games in a Games folder next to TwoFly.",
              Rc(pad, top, cr.right - pad, top + S(30)), g_fCard, kText);
         Button(dc, Rc(pad, top + S(42), pad + S(260), top + S(82)), L"OPEN GAMES FOLDER", true, kOpenGames);
@@ -1020,7 +1221,9 @@ void PaintGames(HDC dc, const RECT& cr) {
         RECT r = Rc(pad + col * (cw + gap), top + row * (ch + gap), pad + col * (cw + gap) + cw,
                     top + row * (ch + gap) + ch);
         if (r.bottom < S(66) || r.top > cr.bottom) continue;
-        Round(dc, r, kPanel, kPanel, 10);
+        const bool news = games::Outdated(g) && !g_gameUpdating.count((int)i);  // stands out, but stays where it is
+        Round(dc, r, news ? kAmber : kPanel, news ? kAmber : kPanel, 10);
+        if (news) Round(dc, Rc(r.left + S(2), r.top + S(2), r.right - S(2), r.bottom - S(2)), kPanel, kPanel, 8);
         int x = r.left + S(14), y = r.top + S(12), right = r.right - S(14);
         Text(dc, g.name, Rc(x, y, right, y + S(24)), g_fCard, kText);
         y += S(26);
@@ -1033,7 +1236,7 @@ void PaintGames(HDC dc, const RECT& cr) {
         std::wstring ver;
         if (!g.localVersion.empty()) ver = L"v" + W(g.localVersion);
         if (!g.latestVersion.empty()) ver += (ver.empty() ? L"" : L"  ·  ") + (L"newest v" + W(g.latestVersion));
-        Text(dc, ver, Rc(x, y, right, y + S(18)), g_fSmall, kMuted);
+        VersionLine(dc, (int)i, ver, x, y, right);
         y += S(20);
         std::wstring st;
         COLORREF sc = kMuted;
@@ -1052,7 +1255,7 @@ void PaintGames(HDC dc, const RECT& cr) {
             stFont = g_fSmall;
         } else if (pending) {
             st = L"Getting the version...";
-        } else if (UpdateReady(g) && !g.updateBlock.empty()) {
+        } else if (games::Outdated(g) && !g.updateBlock.empty()) {
             // a block that is a whole sentence (e.g. the full FIFA build) is shown as it is
             st = isupper((unsigned char)g.updateBlock[0]) ? W(g.updateBlock) : L"Update: " + W(g.updateBlock);
             sc = kAmber;
@@ -1066,7 +1269,7 @@ void PaintGames(HDC dc, const RECT& cr) {
         } else if (!g.profile) {
             st = L"Unknown game: start only";
         } else {
-            st = g.localVersion.empty() ? L"Version unknown" : L"Newest version unknown";
+            st = g.noRelease ? L"No release to compare with yet" : g.localVersion.empty() ? L"Installed version unknown" : L"Newest version unknown";
         }
         Text(dc, st, Rc(x, y, right, y + S(20)), stFont, sc);
         y += S(22);
@@ -1081,7 +1284,7 @@ void PaintGames(HDC dc, const RECT& cr) {
         int by = r.bottom - S(12) - S(36);
         if (g.profile) {
             bool retry = failed != g_gameUpdErr.end() && !updating && !g.cloudOnly;
-            bool upd = (UpdateReady(g) && g.updateBlock.empty() && !updating) || retry;
+            bool upd = (UpdateReady(g) && !updating) || retry;
             int wAll = right - x;
             const bool second = g.profile->secondLabel != nullptr;
             int wPlay = retry ? wAll / 3 : upd ? wAll * 2 / 5 : second ? wAll * 3 / 5 : wAll;
@@ -1099,6 +1302,13 @@ void PaintGames(HDC dc, const RECT& cr) {
             Button(dc, Rc(x, by, right, by + S(36)), L"START", true, kSettingsGame, (int)i);
         }
     }
+    // What has scrolled under the row above or the line below cannot be clicked.
+    const RECT seen = Rc(0, Top() + S(32), cr.right, cr.bottom - S(32));
+    std::vector<Hit> hits;
+    for (Hit h : g_hits)
+        if (IntersectRect(&h.r, &h.r, &seen)) hits.push_back(h);
+    g_hits = std::move(hits);
+    PaintCheckRow(dc, cr);
 }
 
 void Chip(HDC dc, int& x, int y, const std::wstring& label, bool on, Action a, int arg, HFONT f = nullptr, int pad = 26) {
@@ -2054,7 +2264,9 @@ void RunOnCard(int index, std::function<bool(const games::Game&, const std::func
             if (!PostMessageW(wnd, WM_GAMEUPDPROG, 0, (LPARAM)u)) delete u;
         };
         auto* u = new GameUpd{copy.exe, 100};
+        Gate().BeginChange(copy.exe);
         u->ok = job(copy, progress, &u->msg);
+        Gate().EndChange(copy.exe);
         if (!PostMessageW(wnd, WM_GAMEUPDATED, 0, (LPARAM)u)) delete u;
     }).detach();
     InvalidateRect(g_wnd, nullptr, FALSE);
@@ -2088,8 +2300,9 @@ void UpdateGame(int index) {
 HWND g_readDlg;  // the open ReadDialog, for screenshots
 
 // A text to read before anything happens, perhaps with a checkbox. yes empty: only a Close button.
+// reader: there is nothing to decide, only to read: Close instead of Cancel, and the keys scroll the text.
 bool ReadDialog(const std::wstring& title, const std::wstring& text, const std::wstring& yes, const std::wstring& check,
-                bool* checked) {
+                bool* checked, bool reader = false) {
     const bool test = Env(L"TWOFLY_TESTMODE") == L"1";
     const std::wstring answer = test ? Env(L"TWOFLY_TEST_ANSWER") : L"";
     if (!answer.empty()) {  // background tests: yes, yes+ (with the checkbox), no
@@ -2102,7 +2315,7 @@ bool ReadDialog(const std::wstring& title, const std::wstring& text, const std::
     g_dlg = &st;
     RECT wr, cr;
     GetWindowRect(g_wnd, &wr);
-    const int w = S(680), hgt = S(yes.empty() ? 270 : 570);
+    const int w = S(680), hgt = S(yes.empty() && !reader ? 270 : 570);
     HWND d = CreateWindowExW(WS_EX_DLGMODALFRAME, L"TwoFlyDlg", title.c_str(), WS_POPUP | WS_CAPTION | WS_SYSMENU,
                              (wr.left + wr.right - w) / 2, (wr.top + wr.bottom - hgt) / 2, w, hgt, g_wnd, nullptr,
                              g_inst, nullptr);
@@ -2115,16 +2328,17 @@ bool ReadDialog(const std::wstring& title, const std::wstring& text, const std::
     };
     const int pad = S(14), bh = S(32), bw = S(150), by = cr.bottom - pad - bh, inner = cr.right - 2 * pad;
     const int bottom = by - S(12) - (check.empty() ? 0 : S(30));
-    make(L"EDIT", text.c_str(), WS_BORDER | WS_TABSTOP | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL, pad,
+    HWND edit = make(L"EDIT", text.c_str(), WS_BORDER | WS_TABSTOP | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL, pad,
          pad, inner, bottom - pad, 12);
     HWND box = check.empty() ? nullptr
                              : make(L"BUTTON", check.c_str(), BS_AUTOCHECKBOX | WS_TABSTOP, pad, bottom + S(6), inner, S(22), 13);
     if (!yes.empty()) make(L"BUTTON", yes.c_str(), WS_TABSTOP, pad, by, bw, bh, IDOK);
-    HWND no = make(L"BUTTON", yes.empty() ? L"Close" : L"Cancel", BS_DEFPUSHBUTTON | WS_TABSTOP, cr.right - pad - bw, by,
+    HWND no = make(L"BUTTON", yes.empty() || reader ? L"Close" : L"Cancel", BS_DEFPUSHBUTTON | WS_TABSTOP, cr.right - pad - bw, by,
                    bw, bh, IDCANCEL);
     ShowWindow(d, test ? SW_SHOWNOACTIVATE : SW_SHOW);
     if (test) SetWindowPos(d, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-    else SetFocus(no);  // Enter and Esc change nothing
+    else SetFocus(reader ? edit : no);  // Enter and Esc change nothing
+    if (reader) SendMessageW(edit, EM_SETSEL, 0, 0);
     EnableWindow(g_wnd, FALSE);
     g_readDlg = d;
     MSG m;
@@ -2164,6 +2378,23 @@ void ModFailed(int index, const std::string& why) {
     g_status = util::N(g_games[index].name + L": " + title);
     InvalidateRect(g_wnd, nullptr, FALSE);
     if (!ListInUse()) ReadDialog(title, g_games[index].name + L"\r\n" + g_games[index].root + L"\r\n\r\n" + t + L"\r\n", L"", L"", nullptr);
+}
+
+// What's new: the notes of every release that is newer than the installed one. They come from the internet: shown as
+// plain text only (releases::PlainText).
+void ShowNotes(int index) {
+    if (index < 0 || index >= (int)g_games.size() || !HasNotes(g_games[index])) return;
+    const games::Game g = g_games[index];
+    const bool can = UpdateReady(g) && !g_gameUpdating.count(index) && !IsOpen(index) && !g.running;
+    std::wstring text = g.localVersion.empty() || g.cloudOnly
+                            ? (g.cloudOnly ? L"The game is only online in OneDrive, so TwoFly cannot see" : L"TwoFly cannot see") +
+                                  std::wstring(L" which version you have. The newest release is ") + W(g.latestVersion) + L"."
+                            : L"You have version " + W(g.localVersion) + L". The newest release is " + W(g.latestVersion) + L".";
+    if (g_gameUpdating.count(index)) text += L"\r\nTwoFly is working on this game now.";
+    else if (games::Outdated(g) && !g.updateBlock.empty()) text += L"\r\nTwoFly cannot update it: " + W(g.updateBlock);
+    else if (UpdateReady(g) && !can) text += L"\r\nClose the game to update it.";
+    text += L"\r\n\r\n\r\n" + releases::Notes(releases::Known(g.profile->repo), games::PreReleases(g), g.cloudOnly ? "" : g.localVersion) + L"\r\n";
+    if (ReadDialog(L"What's new in " + g.name, text, can ? L"UPDATE" : L"", L"", nullptr, true)) UpdateGame(IndexOfExe(g.exe));
 }
 
 // First a worker thread looks what would happen (GitHub, the files in the folder); WM_MODPLAN then asks.
@@ -2243,6 +2474,8 @@ void ApplyScan() {
     std::unique_ptr<Scanned> s = std::move(g_scanned);
     if (!s->ok) {
         util::Log("games folder " + util::N(g_folder) + ": cannot be read now, the list stays as it is");
+        if (s->check && !ReadVersionsAsync(AllGames(), true, true)) CheckDone();
+        InvalidateRect(g_wnd, nullptr, FALSE);
         return;
     }
     std::set<int> pinned;
@@ -2286,7 +2519,7 @@ void ApplyScan() {
             g_status = "New in your games folder: " + util::N(names);
         }
     }
-    ReadVersionsAsync(s->full ? AllGames() : r.fresh);
+    if (!ReadVersionsAsync(s->full ? AllGames() : r.fresh, s->full, s->check) && s->check) CheckDone();
     // Nothing tells TwoFly that a game it did not start has closed: look again while one runs.
     const bool running = std::any_of(g_games.begin(), g_games.end(), [](const games::Game& g) { return g.running; });
     if (r.again || running) SetTimer(g_wnd, kTimerFolder, r.again ? 3000 : 6000, nullptr);
@@ -2362,6 +2595,8 @@ void DoAction(const Hit& h, bool dbl) {
             break;
         }
         case kUpdateGame: UpdateGame(h.arg); break;
+        case kCheckGames: CheckGames(); break;
+        case kNotes: ShowNotes(h.arg); break;
         case kOpenGames: {
             const std::wstring dir = g_folder + L"\\Games";
             const int e = SHCreateDirectoryExW(nullptr, dir.c_str(), nullptr);
@@ -2675,6 +2910,7 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_KEYDOWN:
             if (g_screen == kSplash && (wp == VK_RETURN || wp == VK_SPACE)) Go(kGames);
             if (g_screen == kJoin && wp == VK_F5) DoAction(Hit{{}, kRefresh, 0}, false);
+            if (g_screen == kGames && wp == VK_F5) DoAction(Hit{{}, kCheckGames, 0}, false);
             if (g_screen == kJoin && wp == VK_RETURN) JoinSelected();
             if (g_screen == kJoin && (wp == VK_DOWN || wp == VK_UP) && !g_view.empty()) {
                 int cur = -1;
@@ -2714,10 +2950,20 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             std::unique_ptr<Versions> v((Versions*)lp);
             const games::Game& n = v->g;
             int i = IndexOfExe(n.exe);
-            if (i >= 0 && n.epoch == g_games[i].epoch) {  // else TwoFly changed the files in the meantime
+            if (v->last && v->answer != releases::Answer::Cached) g_check.problem = v->answer;
+            if (v->round == g_check.round) {
+                ++g_check.done;
+                if (v->last) {
+                    g_check.round = 0;
+                    CheckDone();
+                }
+            }
+            if (i >= 0 && !v->skipped && n.epoch == g_games[i].epoch) {  // else TwoFly changed the files in the meantime
                 auto& g = g_games[i];
                 bool news = !g.checked || g.localVersion != n.localVersion || g.latestVersion != n.latestVersion ||
                             g.updateBlock != n.updateBlock || g.plain != n.plain || g.note != n.note;
+                g.noRelease = n.noRelease;
+                g.asked = n.asked;
                 g.localVersion = n.localVersion;
                 g.latestVersion = n.latestVersion;
                 g.updateBlock = n.updateBlock;
@@ -2778,7 +3024,10 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         case WM_SCANNED:
             g_rescanning = false;
-            if (g_scanned) ((Scanned*)lp)->full |= g_scanned->full;  // the one that still waits
+            if (g_scanned) {  // the one that still waits
+                ((Scanned*)lp)->full |= g_scanned->full;
+                ((Scanned*)lp)->check |= g_scanned->check;
+            }
             g_scanned.reset((Scanned*)lp);
             ApplyScan();
             if (g_rescanAgain) {
@@ -2802,12 +3051,12 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             if (i >= 0) {
                 auto& g = g_games[i];
                 g_gameUpdating.erase(i);
+                ++g.epoch;  // what was read before or during the change is old
                 if (g_closeLater && !ModBusy()) {
                     DestroyWindow(h);
                     return 0;
                 }
                 if (g.plain != games::Plain::No) {
-                    ++g.epoch;
                     ReadVersionsAsync({i});
                     if (!u->ok) {
                         ModFailed(i, u->msg);
@@ -2907,6 +3156,13 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             }
             if (wp == 2) InvalidateRect(h, nullptr, FALSE);  // the running time in the bar
             if (wp == kTimerHourly) Rescan(true);
+            if (wp == kTimerCheck) {  // the seconds on the button, and then the end of GitHub's limit
+                if (!CheckWait()) {
+                    if (releases::LimitedUntil()) SetTimer(h, kTimerCheck, 30000, nullptr);
+                    else KillTimer(h, kTimerCheck);
+                }
+                if (g_screen == kGames) InvalidateRect(h, nullptr, FALSE);
+            }
             if (wp == kTimerFolder) {
                 KillTimer(h, kTimerFolder);
                 g_folderTimer = false;
