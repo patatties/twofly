@@ -71,7 +71,9 @@ Alleen de release-agent doet dit (nooit iets starten of testen vanaf `W:`).
    `file`-asset met precies de assetnaam uit het manifest. De release moet "latest" zijn, geen pre-release en geen
    draft: TwoFly haalt `releases/latest/download/twofly-manifest.txt`.
 6. De exe uit de release kopiëren naar `OneDrive\games\TwoFly.exe` en `W:\games\TwoFly.exe`, en controleren dat
-   OneDrive hem heeft gesynchroniseerd.
+   OneDrive hem heeft gesynchroniseerd: `powershell -ExecutionPolicy Bypass -File tools\check-onedrive-sync.ps1 <pad>`
+   (pollt tot 10 minuten; attribuut 0x420 bewijst na het overschrijven van een bestand niets, het script kijkt naar
+   de IN_SYNC-bit van de placeholder-status).
 
 Hoe de update werkt: bij elke start (op een thread, splash meteen zichtbaar, 3 s time-outs, offline = gewoon
 doorgaan) vergelijkt TwoFly elk bestand uit het manifest op grootte en SHA-256 en downloadt alleen wat verschilt
