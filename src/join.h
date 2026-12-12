@@ -20,7 +20,7 @@ struct Row : servers::Server {
 
 enum Col {
     kGame, kName, kMap, kMode, kMod, kPlayers, kBots, kPing, kPass, kRaces, kMoney, kWeapons, kSuper, kStatus,
-    kVersion, kFriend, kSource, kEdition, kColCount, kNoCol = -1
+    kVersion, kFriend, kSource, kEdition, kCars, kLaps, kColCount, kNoCol = -1
 };
 
 enum FilterKind {
@@ -47,6 +47,7 @@ struct Column {
     int keep;             // when even minWidth does not fit, the lowest keep goes first
     FilterKind filter = kNoFilter;
     const wchar_t* label = nullptr;  // filter button
+    bool optional = false;           // the game does not send it yet: the column shows once a row has a value
 };
 
 struct View {
@@ -106,8 +107,10 @@ struct Placed {
     const Column* column;
     int x, w;
 };
+// The optional columns that no row has a value for: neither the column nor its filter shows.
+std::set<Col> Unsent(const View& v, const std::vector<Row>& rows);
 // The columns that fit in this many pixels (96 dpi), from x = 0.
-std::vector<Placed> Place(const View& v, int room);
+std::vector<Placed> Place(const View& v, int room, const std::set<Col>& unsent = {});
 
 // The game's short name as in the GAME column.
 const char* ShortName(const std::string& game);

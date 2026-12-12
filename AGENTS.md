@@ -41,7 +41,9 @@
 - Steam: alles als Spacewar (AppID 480). De lobby-tags van de games staan in `src/games.cpp`.
 - JOIN: kolommen en filters per game staan in één tabel bovenin `src/join.cpp`. Alleen wat de game echt meestuurt
   (lobby-keys, LAN-antwoord, getinfo): stuurt een nieuwe game-versie een veld mee, voeg het dan daar toe; nooit een
-  waarde verzinnen (leeg = de game zegt het niet).
+  waarde verzinnen (leeg = de game zegt het niet). Een kolom met `optional` verschijnt pas als een lobby er een waarde
+  voor stuurt: zo staan de sleutels klaar die TwoFly in gamesdev-tracker aan SWAT 4 en FlatOut 2 vraagt. Schakelaars
+  van een game pas inbouwen als ze in zijn broncode staan, met de versie waarin ze uitkomen (`SwitchVersion`).
 - Testen op de achtergrond: `TWOFLY_TESTMODE=1` (geen focus), `TWOFLY_TAB=games|join|host|settings`,
   `TWOFLY_SOURCE=all|steam|lan|internet|favorites`, `TWOFLY_HOSTGAME=<game id>`, `TWOFLY_NOUPDATE=1`,
   `TWOFLY_SCREENSHOT=<bestand.bmp>` met `TWOFLY_SCREENSHOT_SECONDS=<n>` (slaat het venster op en sluit).

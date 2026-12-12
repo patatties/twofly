@@ -8,7 +8,9 @@ TwoFly does not contain or ship any games: you bring your own. It knows these ex
 [death-rally-online](https://github.com/patatties/death-rally-online),
 [generals-zero-hour-online](https://github.com/patatties/generals-zero-hour-online),
 [gta2-online](https://github.com/patatties/gta2-online), [fifa98-online](https://github.com/patatties/fifa98-online)
-and [swat4-online](https://github.com/patatties/swat4-online). Any other exe shows up too, with only a START button.
+and [swat4-online](https://github.com/patatties/swat4-online). It is ready for
+[flatout2-online](https://github.com/patatties/flatout2-online), which has no release yet. Any other exe shows up too,
+with only a START button.
 
 The opening screen is a tribute to the TwoFly CD-ROM from the nineties. After "I accept" there are four tabs:
 
@@ -88,12 +90,13 @@ JOIN columns and filters per game (`src/join.cpp`, only what the game really sen
 | Generals | name, map, cash, superweapons, players, bots, status, pw, friend, source | Map, Starting cash, Superweapons, Status, Not full, No password | LAN announce and its options string (name and password from 0.9.8); over Steam only the online lobby and hosting friends, without details |
 | GTA2 | name, map, game type, players, started, pw, version, friend, source | Map, Game type, Started, Version, Not full, No password | LAN answer (no game type), Steam lobby |
 | FIFA 98 | host, match type, players, version, friend, source | Match type, Version, Not full | Steam lobby |
-| SWAT 4 | host, game (SWAT 4 or Stetchkov Syndicate), version, friend, source | Game, Version | Steam lobby, which says no name, map or players; LAN games are not listed |
+| SWAT 4 | host, game (SWAT 4 or Stetchkov Syndicate), version, friend, source; map, game type, players, pw once a game sends them | Game, Version; Map, Game type, Not full, No password once sent | Steam lobby, which says no name, map or players yet (0.1.2); LAN games are not listed |
+| FlatOut 2 | host, friend, source; track, race type, cars, laps, players, status, pw, version once a game sends them | Track, Race type, Cars, Laps, Status, Version, Not full, No password once sent | Steam lobby; LAN games are not listed |
 
 An empty cell means the game did not say. Ping and the on/off filters never hide a row that does not know the value.
 
 Steam lobby tags: `game=cod4online`, `game=cod2online`, `game=death-rally-online`, `game=gta2-online`,
-`game=fifa98-online`, `game=swat4online`, and `gzh_room=1` for Generals (friends' rich presence `-steamJoin <account>`).
+`game=fifa98-online`, `game=swat4online`, `game=flatout2-online`, and `gzh_room=1` for Generals (friends' rich presence `-steamJoin <account>`).
 
 What each game can do from TwoFly today:
 
@@ -106,6 +109,7 @@ What each game can do from TwoFly today:
 | Generals | yes (listens to announces, 11 s) | no | `-join ip [-password]` (0.9.8+; older: opens the game) | `-steamJoin` | `-host lan\|online -who all\|friends -gameName -hostMap -players -startingCash -superweapons -password` (0.9.8+, not released yet; older: no) |
 | FIFA 98 | no | no | `-join lan:ip` (0.3.0+) | `-join steam:<lobby>` (0.3.0+) | `-host lan\|steam -who all\|friends -name` (0.3.0+), `-who private` (0.4.0+) |
 | SWAT 4 | no | no | no | opens the right game (`--swat4`, `--tss`); pick the lobby under Join Game there | no: opens the chosen game, host in its own menu |
+| FlatOut 2 | no | no | no | opens the game; pick the lobby in its LAN list | no: opens the game, host in its own menu |
 
 Test switches: `TWOFLY_GAMES_DIR=<folder>`, `TWOFLY_TAB=games|join|host|settings`,
 `TWOFLY_SOURCE=all|steam|lan|internet|favorites`, `TWOFLY_HOSTGAME=<game id>`, `TWOFLY_TESTMODE=1` (no focus),
@@ -138,7 +142,8 @@ redistributable, as in the game repos.
 
 - LAN/IP joins and hosting from the form for Generals before 0.9.8 (that version is not released yet), and Steam/IP
   joins for game versions older than the ones named in the table.
-- SWAT 4: its LAN list, joining straight into a game and hosting from the form; the game has no switches for them yet.
+- SWAT 4 and FlatOut 2: their LAN list, joining straight into a game and hosting from the form; the games have no
+  switches for them yet. FlatOut 2 also has no UPDATE yet, as it has no release.
 - Invite-only for CoD2, GTA2 and Generals (CoD4, Death Rally and FIFA 98 0.4.0 have it).
 - Internet server lists for the games without a master server (they use Steam lobbies), and FIFA 98's LAN list.
 - UPDATE for a full FIFA98.exe older than 0.4.0: replace it once by a new full build, which then updates itself.

@@ -147,6 +147,7 @@ std::vector<Row> g_view;  // JOIN rows in drawing order
 
 // JOIN sorting and filters per game (join.cpp), remembered in twofly.ini [join.<game>].
 std::map<std::string, join::State> g_join;
+std::set<join::Col> g_unsent;  // columns that no game in the list sends (yet)
 int g_total = 0;               // rows before the filters (for "N of M")
 HWND g_jSearch;
 std::map<join::Col, std::vector<std::string>> g_choices;  // what the filter menus offer (values in the list)
@@ -330,6 +331,8 @@ void OnSteamLine(const std::string& line) {
             if (k == "money") l.money = std::atoi(v.c_str());
             if (k == "status") l.status = v;
             if (k == "edition") l.edition = v;
+            if (k == "cars") l.cars = v;
+            if (k == "laps") l.laps = std::atoi(v.c_str());
         }
         g_lobbies.push_back(l);
     } else if (f[0] == "E") {
@@ -1005,6 +1008,7 @@ void BuildView() {
     const join::State& st = JoinState();
     g_total = (int)all.size();
     g_choices.clear();
+    g_unsent = join::Unsent(v, all);
     for (const auto& c : v.columns)  // the menus offer what the game and source choices leave
         if (c.filter == join::kMenu || c.filter == join::kModMenu) g_choices[c.col] = join::Choices(all, c.col);
         else if (c.filter == join::kAtMost) g_choices[c.col] = {"50", "100", "150", "200"};
@@ -1036,7 +1040,7 @@ void PaintJoin(HDC dc, const RECT& cr) {
     const join::State& st = JoinState();
     Text(dc, L"Game", Rc(x, y, x + S(50), y + S(30)), g_fSmall, kMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
     x += S(50);
-    const int chipPad = cr.right < S(1000) ? 16 : 26;  // a narrow window keeps room for "N of M" and Clear filters
+    const int chipPad = cr.right < S(960) ? 10 : cr.right < S(1060) ? 16 : 26;  // a narrow window keeps room for "N of M" and Clear filters
     Chip(dc, x, y, L"All", g_filter < 0, kFilter, -1, nullptr, chipPad);
     const auto& ps = games::Profiles();
     for (size_t i = 0; i < ps.size(); ++i)
@@ -1077,11 +1081,14 @@ void PaintJoin(HDC dc, const RECT& cr) {
         if (c.filter == join::kNoFilter) continue;
         auto p = st.pick.find(c.col);
         std::string value = p == st.pick.end() ? "" : p->second;
+        if (value.empty() && g_unsent.count(c.col)) continue;
         filterChip(std::wstring(c.label) + L": " + FilterText(c, value) + L" \x25BE", !value.empty(), kFilterMenu, c.col,
                    !value.empty() || c.filter == join::kModMenu || !g_choices[c.col].empty());
     }
     for (const auto& t : join::Toggles())
-        if (view.toggles & t.bit) filterChip(t.label, (st.toggles & t.bit) != 0, kToggle, t.bit, true);
+        if ((view.toggles & t.bit) &&
+            ((st.toggles & t.bit) || !g_unsent.count(t.bit == join::kNoPassword ? join::kPass : join::kPlayers)))
+            filterChip(t.label, (st.toggles & t.bit) != 0, kToggle, t.bit, true);
     y += S(42);
 
     int listBottom = cr.bottom - S(70);
@@ -1089,7 +1096,7 @@ void PaintJoin(HDC dc, const RECT& cr) {
     Round(dc, box, kPanel, kPanel, 10);
     int L = box.left + S(12), Rr = box.right - S(12);
     int hy = y + S(8);
-    auto cols = join::Place(view, (int)((Rr - L) / g_scale));
+    auto cols = join::Place(view, (int)((Rr - L) / g_scale), g_unsent);
     for (const auto& p : cols) {
         join::Col c = p.column->col;
         std::wstring label = p.column->title;
@@ -1425,6 +1432,7 @@ void PaintHost(HDC dc, const RECT& cr) {
     note(form ? form->note : L"", kMuted);
     note(id == "swat4" ? L"You play too. While Steam runs, others see your game in TwoFly under JOIN; everyone else on "
                          L"your network finds it in SWAT 4's own Join Game list. TwoFly stays open while you play."
+         : id == "flatout2" ? L"You play too. TwoFly stays open while you play."
          : !form || !form->netEnabled ? L"You play too. As soon as your game is open, others see it in TwoFly under JOIN. "
                                        L"TwoFly stays open while you play."
          : net == L"lan" && (id != "cod4" || games::HostSwitches(g)) ? L"You play too. Players on your network see your game in TwoFly under JOIN (LAN). "
@@ -2109,10 +2117,12 @@ void SaveScreenshot(const std::wstring& path) {
     util::WriteFile(path, out);
     if (g_screen == kJoin) {  // the list as text, for checks: columns, "N of M", every row
         std::string list;
-        for (const auto& c : JoinView().columns) list += std::string(join::ColKey(c.col)) + "\t";
+        for (const auto& c : JoinView().columns)
+            if (!g_unsent.count(c.col)) list += std::string(join::ColKey(c.col)) + "\t";
         list += "\n" + std::to_string(g_view.size()) + " of " + std::to_string(g_total) + "\n";
         for (const auto& r : g_view) {
-            for (const auto& c : JoinView().columns) list += join::Value(r, c.col) + "\t";
+            for (const auto& c : JoinView().columns)
+                if (!g_unsent.count(c.col)) list += join::Value(r, c.col) + "\t";
             list += "\n";
         }
         util::WriteFile(path + L".txt", list);

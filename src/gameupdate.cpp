@@ -2766,6 +2766,8 @@ std::string Blocker(const games::Game& g) {
     } else if (id == "cod2") {
         C2Payload p;
         if (!C2Open(g.exe, p)) return "not a one-file exe";
+    } else if (id == "flatout2") {
+        return "TwoFly does not know how FlatOut 2 updates yet";
     } else if (id == "swat4") {
         std::wstring bin = Swat4Container(g.exe);
         if (!Exists(bin)) return "the .bin next to the exe is missing";

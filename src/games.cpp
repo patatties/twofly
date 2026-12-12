@@ -43,6 +43,10 @@ const std::vector<Profile>& Profiles() {
         {"swat4", L"SWAT 4 Online", L"SWAT 4*.exe", "swat4-online", "game", "swat4online", L"--swat4",
          L"", L"--swat4", L"Starts SWAT 4: host a game in its own menu.", L"SWAT 4\\logs", nullptr, nullptr,
          L"Expansion", L"--tss"},
+        // No release yet (December 2026): its plan names the folder in My Games and the lobby tag, not its switches.
+        {"flatout2", L"FlatOut 2 Online", L"FlatOut2*.exe;FlatOut 2*.exe", "flatout2-online", "game", "flatout2-online",
+         L"", L"", L"", L"Starts FlatOut 2: create a LAN game in its own multiplayer menu.",
+         L"FlatOut 2\\logs;FlatOut 2"},
     };
     return p;
 }
@@ -98,7 +102,7 @@ void AddExe(std::vector<Game>& out, const std::wstring& dir, const WIN32_FIND_DA
         return;
     }
     for (const auto& p : Profiles())
-        if (PathMatchSpecW(file.c_str(), p.pattern)) {
+        if (PathMatchSpecW(file.c_str(), p.pattern)) {  // may be more patterns, with ';'
             g.profile = &p;
             break;
         }
@@ -252,7 +256,8 @@ bool LooksLikeVersion(const std::string& v) {
 void ReadVersions(Game& g) {
     DWORD attr = GetFileAttributesW(g.exe.c_str());  // OneDrive may have freed the space since the scan
     if (attr != INVALID_FILE_ATTRIBUTES && (attr & kNotHere)) g.cloudOnly = true;
-    if (!g.cloudOnly) g.localVersion = ScanVersion(g);
+    // Not FlatOut 2: an exe from before its first release says nothing about a version of the mod.
+    if (!g.cloudOnly && !(g.profile && g.profile->id == std::string("flatout2"))) g.localVersion = ScanVersion(g);
     if (g.profile && g.profile->versionFile) {
         std::string v = util::ReadFile(MyGames() + L"\\" + g.profile->versionFile);
         while (!v.empty() && (v.back() == '\n' || v.back() == '\r' || v.back() == ' ')) v.pop_back();
@@ -467,6 +472,11 @@ const std::map<std::string, HostForm>& BaseForms() {
                     L"old GameSpy servers). A password there keeps others out.";
         f["swat4"] = swat;
 
+        // FlatOut 2 Online: no release and no switches yet
+        HostForm fo2;
+        fo2.note = L"HOST opens the game: choose Multiplayer and create a LAN game there.";
+        f["flatout2"] = fo2;
+
         // FIFA 98 Online 0.3.0: -host lan|steam -who all|friends -name; 0.4.0: also -who private
         HostForm fifa;
         fifa.name = true;
@@ -506,6 +516,7 @@ std::wstring ShortName(const std::string& id) {
     if (id == "generals") return L"Generals";
     if (id == "fifa98") return L"FIFA 98";
     if (id == "swat4") return L"SWAT 4";
+    if (id == "flatout2") return L"FlatOut 2";
     return L"GTA2";
 }
 
@@ -610,6 +621,8 @@ std::wstring HostNetNote(const Game& g, const std::wstring& net, const std::wstr
     if (id == "generals" && !fresh && !g.latestVersion.empty() && CompareVersions(g.latestVersion, need) < 0)
         return L"Hosting from TwoFly comes with Generals " + util::W(need) + L", which is not released yet.";
     if ((id == "deathrally" || id == "fifa98" || id == "generals") && !fresh) return update + L" to host from TwoFly.";
+    if (id == "flatout2")
+        return L"FlatOut 2 cannot take these choices from TwoFly yet: FlatOut 2 Online has no release that supports them.";
     if (id == "swat4")
         return L"SWAT 4 cannot take these choices from TwoFly yet. While Steam runs, a LAN game you host is always a "
                L"public Steam game too.";

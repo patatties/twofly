@@ -28,6 +28,9 @@ namespace join {
 // - FIFA 98: Steam: name mode players ver. No password, no map; LAN games send no details and are not listed.
 // - SWAT 4 (0.1.2): Steam: title (swat4 or tss, the expansion) and ver only, so the name is the host's Steam name.
 //          Not the players either: joiners do not stay in the lobby. LAN games are not listed.
+// - FlatOut 2 (no release yet): Steam: only its tag and the host. LAN games are not listed.
+// The optional columns of these two are the lobby keys that TwoFly asks them for in gamesdev-tracker (name map mode
+// players max pw; FlatOut 2 also cars laps state): they show as soon as a game sends them.
 const View& ViewOf(const std::string& game) {
     static const std::vector<View> views = {
         {"all",
@@ -110,11 +113,28 @@ const View& ViewOf(const std::string& game) {
          kNotFull, L"name"},
         {"swat4",
          {{kName, L"HOST", 260, 140, 2, 9},
-          {kEdition, L"GAME", 190, 150, 1, 8, kMenu, L"Game"},
-          {kVersion, L"VERSION", 90, 64, 0, 5, kMenu, L"Version"},
-          {kFriend, L"FRIEND", 160, 66, 1, 3},
-          {kSource, L"SOURCE", 70, 56, 0, 5}},
-         0, L"name"},
+          {kEdition, L"GAME", 160, 150, 1, 8, kMenu, L"Game"},
+          {kMap, L"MAP", 150, 90, 1, 7, kMenu, L"Map", true},
+          {kMode, L"GAME TYPE", 120, 84, 0, 6, kMenu, L"Game type", true},
+          {kPlayers, L"PLAYERS", 76, 74, 0, 9, kNoFilter, nullptr, true},
+          {kPass, L"PW", 44, 40, 0, 4, kNoFilter, nullptr, true},
+          {kVersion, L"VERSION", 80, 64, 0, 5, kMenu, L"Version"},
+          {kFriend, L"FRIEND", 120, 66, 1, 3},
+          {kSource, L"SOURCE", 66, 56, 0, 5}},
+         kNotFull | kNoPassword, L"name or map"},
+        {"flatout2",
+         {{kName, L"HOST", 200, 120, 2, 9},
+          {kMap, L"TRACK", 150, 90, 1, 8, kMenu, L"Track", true},
+          {kMode, L"RACE TYPE", 100, 84, 0, 7, kMenu, L"Race type", true},
+          {kCars, L"CARS", 80, 60, 0, 6, kMenu, L"Cars", true},
+          {kLaps, L"LAPS", 54, 48, 0, 6, kMenu, L"Laps", true},
+          {kPlayers, L"PLAYERS", 76, 74, 0, 9, kNoFilter, nullptr, true},
+          {kStatus, L"STATUS", 76, 66, 0, 5, kMenu, L"Status", true},
+          {kPass, L"PW", 44, 40, 0, 4, kNoFilter, nullptr, true},
+          {kVersion, L"VERSION", 76, 64, 0, 3, kMenu, L"Version", true},
+          {kFriend, L"FRIEND", 110, 66, 1, 2},
+          {kSource, L"SOURCE", 66, 56, 0, 5}},
+         kNotFull | kNoPassword, L"name or track"},
     };
     for (const auto& v : views)
         if (game == v.id) return v;
@@ -140,7 +160,8 @@ const Column* View::Find(Col c) const {
 const char* ColKey(Col c) {
     static const char* const keys[kColCount] = {"game",         "name",   "map",     "mode",   "mod",   "players",
                                                 "bots",         "ping",   "password", "races", "money", "weapons",
-                                                "superweapons", "status", "version", "friend", "source", "edition"};
+                                                "superweapons", "status", "version", "friend", "source", "edition",
+                                                "cars", "laps"};
     return c >= 0 && c < kColCount ? keys[c] : "";
 }
 
@@ -148,7 +169,8 @@ const char* ColKey(Col c) {
 static const char* OldColKey(Col c) {
     static const char* const keys[kColCount] = {"game",        "naam",   "map",    "mode",   "mod",       "spelers",
                                                 "bots",        "ping",   "ww",     "races",  "startgeld", "wapens",
-                                                "superwapens", "status", "versie", "vriend", "bron", "edition"};
+                                                "superwapens", "status", "versie", "vriend", "bron", "edition",
+                                                "cars", "laps"};
     return c >= 0 && c < kColCount ? keys[c] : "";
 }
 
@@ -161,7 +183,8 @@ Col ColFromKey(const std::string& key) {
 const char* ShortName(const std::string& id) {
     static const std::pair<const char*, const char*> names[] = {
         {"cod4", "CoD4"}, {"cod2", "CoD2"}, {"deathrally", "Death Rally"},
-        {"generals", "Generals"}, {"gta2", "GTA2"}, {"fifa98", "FIFA 98"}, {"swat4", "SWAT 4"}};
+        {"generals", "Generals"}, {"gta2", "GTA2"}, {"fifa98", "FIFA 98"}, {"swat4", "SWAT 4"},
+        {"flatout2", "FlatOut 2"}};
     for (const auto& n : names)
         if (id == n.first) return n.second;
     return "?";
@@ -196,11 +219,12 @@ int Num(const Row& r, Col c) {
         case kPass: return r.pw ? 1 : 0;
         case kRaces: return r.races;
         case kMoney: return r.money;
+        case kLaps: return r.laps;
         default: return -1;
     }
 }
 bool IsNumber(Col c) {
-    return c == kPlayers || c == kBots || c == kPing || c == kPass || c == kRaces || c == kMoney;
+    return c == kPlayers || c == kBots || c == kPing || c == kPass || c == kRaces || c == kMoney || c == kLaps;
 }
 
 int SourceOrder(int s) { return s == servers::kSteam ? 0 : s == servers::kLan ? 1 : s == servers::kInternet ? 2 : 3; }
@@ -238,7 +262,7 @@ std::string Label(Col c, const std::string& id) {
     if (id.empty()) return {};
     if (c == kMoney) return "$" + util::Thousands(std::strtoull(id.c_str(), nullptr, 10));  // as in the HOST form
     if (c == kEdition) return id == "swat4" ? "SWAT 4" : id == "tss" ? "Stetchkov Syndicate" : id;
-    if (c == kWeapons || c == kSuper || c == kStatus || c == kPass || (c == kMod && (id == "yes" || id == "no"))) {
+    if (c == kCars || c == kWeapons || c == kSuper || c == kStatus || c == kPass || (c == kMod && (id == "yes" || id == "no"))) {
         std::string s = id;
         s[0] = (char)std::toupper((unsigned char)s[0]);
         return s;
@@ -266,6 +290,8 @@ std::string Id(const Row& r, Col c) {
         case kSuper: return r.superLimit < 0 ? "" : r.superLimit ? "limited" : "unlimited";
         case kStatus: return r.status;
         case kEdition: return r.edition;
+        case kCars: return r.cars;
+        case kLaps: return num(r.laps);
         case kVersion: return r.ver;
         case kFriend: return r.friendName;
         case kSource:
@@ -424,9 +450,18 @@ void Save(const View& v, const State& s) {
 
 // ---------------------------------------------------------------- column widths
 
-std::vector<Placed> Place(const View& v, int room) {
+std::set<Col> Unsent(const View& v, const std::vector<Row>& rows) {
+    std::set<Col> out;
+    for (const auto& c : v.columns)
+        if (c.optional && std::all_of(rows.begin(), rows.end(), [&c](const Row& r) { return Id(r, c.col).empty(); }))
+            out.insert(c.col);
+    return out;
+}
+
+std::vector<Placed> Place(const View& v, int room, const std::set<Col>& unsent) {
     std::vector<Placed> out;
-    for (const auto& c : v.columns) out.push_back({&c, 0, c.width});
+    for (const auto& c : v.columns)
+        if (!unsent.count(c.col)) out.push_back({&c, 0, c.width});
     auto sum = [&out](bool min) {
         int n = 0;
         for (const auto& p : out) n += min ? p.column->minWidth : p.column->width;

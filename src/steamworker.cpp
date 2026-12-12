@@ -2,7 +2,7 @@
 // A separate process that reads Steam (as Spacewar, AppID 480, like all the games) and prints the
 // lobbies of every known game to stdout, one per line, tab separated:
 //   L <game id> <lobby> <owner> <name> <map> <players> <max> <version> <friend> <connect> <pw> [<key>=<value>...]
-//                          (keys: mode modded races weapons money status edition; only what the lobby says)
+//                          (keys: mode modded races weapons money status edition cars laps; only what the lobby says)
 //   S <status text>
 //   E                      (end of one refresh)
 // A line "R" on stdin asks for a new refresh; end of stdin stops the worker (SteamAPI_Shutdown).
@@ -245,9 +245,18 @@ std::string LobbyLine(const std::string& id, const Getter& get, const std::strin
         if (hosting) players.clear();
         add("status", hosting ? "open" : "lobby");
     } else if (id == "swat4") {
-        // The lobby says which game and version, nothing else. Its members are not the players: who joins leaves it.
+        // 0.1.2 says which game and version, nothing else. The lobby's members are not the players: who joins
+        // leaves it. So players only when the game says it itself, as with the other keys TwoFly asks for.
         add("edition", get("title"));
-        players.clear();
+        add("mode", get("mode"));
+        players = get("players");
+    } else if (id == "flatout2") {
+        // Its first version says only who hosts; players join without the lobby. The rest: the keys TwoFly asks for.
+        add("mode", get("mode"));
+        add("cars", get("cars"));
+        add("laps", get("laps"));
+        if (!get("state").empty()) add("status", get("state") == "racing" ? "busy" : "open");
+        players = get("players");
     } else {
         std::string mode = get("gt");
         if (mode.empty()) mode = get("mode");
