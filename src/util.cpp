@@ -37,6 +37,10 @@ std::wstring DataDir() {
         base = std::wstring(buf, n) + L"\\Documents";
     }
     dir = base + L"\\My Games\\TwoFly";
+    // Background tests: another folder for TwoFly's own files, so a test never touches the real ones.
+    wchar_t test[MAX_PATH];
+    DWORD len = GetEnvironmentVariableW(L"TWOFLY_TEST_DATA", test, MAX_PATH);
+    if (len && len < MAX_PATH) dir.assign(test, len);
     SHCreateDirectoryExW(nullptr, (dir + L"\\logs").c_str(), nullptr);
     SHCreateDirectoryExW(nullptr, (dir + L"\\cache").c_str(), nullptr);
     return dir;
@@ -69,6 +73,12 @@ void IniSet(const wchar_t* file, const std::wstring& section, const wchar_t* key
     std::wstring path = DataDir() + L"\\" + file;
     if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) WriteFile(path, "\xFF\xFE");  // UTF-16 LE BOM
     WritePrivateProfileStringW(section.c_str(), key, value.c_str(), path.c_str());
+}
+
+void IniDeleteKey(const wchar_t* file, const std::wstring& section, const wchar_t* key) {
+    std::wstring path = DataDir() + L"\\" + file;
+    if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES)
+        WritePrivateProfileStringW(section.c_str(), key, nullptr, path.c_str());
 }
 
 std::wstring LogDir() {

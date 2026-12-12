@@ -13,11 +13,11 @@ The opening screen is a tribute to the TwoFly CD-ROM from the nineties. After "I
   TwoFly then updates the game itself (progress on the card, the game is never started), exactly like the game's
   own updater would (`src/gameupdate.cpp`).
 - **JOIN**: one list of Steam lobbies, LAN games and internet servers of all games, with a game filter and a
-  source filter (ALLES, STEAM, LAN, INTERNET, FAVORIETEN). Columns MODE (game mode: TDM, S&D, "3 races, wapens", ...)
-  and MODDED (the server's mod, e.g. RotU or Promod, "Nee" for none); a filter row with Mode and Modded menus
-  (built from the list), Niet vol, Niet leeg, Zonder wachtwoord and a search box (name or map). Click a column header
-  to sort (again = reverse); friends stay on top unless sorting by VRIEND. Filters and sort are kept in
-  `twofly.ini` [join]. Favourites (button, right-click menu or
+  source filter (ALLES, STEAM, LAN, INTERNET, FAVORIETEN). Every game has its own columns and filters (table below);
+  "Alle" shows the common ones. Menu filters offer the values in the list, a search box looks in names and maps.
+  Click a column header to sort (again = reverse); friends stay on top unless sorting by VRIEND. Sort and filters are
+  kept per game in `twofly.ini` [join.<game>]. While a filter is on, "Filters wissen" and "N van M" show at the top
+  right; a saved filter the game does not have is ignored. Favourites (button, right-click menu or
   Adres... for an ip:port) stay listed with their saved name when they are offline. JOIN starts the right game
   straight into that lobby or server where the game allows it.
 - **HOST**: hosting from TwoFly is for LAN and Steam, not for public internet servers. Every form starts with
@@ -59,10 +59,25 @@ TwoFly updates itself at start from the latest GitHub release of this repo (see 
 | Window | `src/main.cpp` | Win32, self-drawn, DPI aware. Opening screen, tabs, game cards, server list, host form, settings |
 | Games | `src/games.cpp` | Built-in profile per game (exe pattern, repo, Steam lobby tag, play/join/host command lines, log folders, version file), folder scan, version from the exe or My Games, newest release from the GitHub API (cached 15 min), host form fields and command lines, address joins |
 | Steam | `src/steamworker.cpp` | `TwoFly.exe --steam-worker` runs as a child process as Spacewar (AppID 480, like the games), lists the lobbies of every game tag plus friends' lobbies and their "connect" string, and prints them as lines. Read-only (no lobby, no rich presence, no networking), so it keeps running next to a game |
+| JOIN list | `src/join.cpp` | The columns and filters per game (one table), cell texts, sorting, filtering, column widths, twofly.ini [join.<game>] |
 | LAN / internet | `src/servers.cpp` | CoD4 and CoD2 master servers and LAN (Quake 3 `getservers`/`getinfo`), GTA2 Online LAN query, Death Rally and Generals LAN announcements (listen only), favourites file |
 | Self-update | `src/update.cpp` | Incremental: `twofly-manifest.txt` of the latest release lists every file with SHA-256 and size; only what differs is downloaded, the exe is swapped via `.new`/`.old` and TwoFly restarts |
 | Game updates | `src/gameupdate.cpp` | UPDATEN per game, the same downloads, checks and result as its own updater: GTA2 / Death Rally (release zip, mod DLLs kept in `My Games\<game>\update\<v>`, archive in the exe rewritten), Generals (`zh-online-<v>.pak` kept in `update\`, exe pak rewritten), CoD4 (`mod-manifest.txt`: launcher, mod files appended to the `.dat`, CoD4x in My Games), CoD2 (`manifest.json`: launcher stub rebuilt into the exe, mod in `%LOCALAPPDATA%\CoD2-Online\mod\<v>`), FIFA 98 (patch build only: `FIFA98.exe --update-only` hidden from 0.3.0, else exe from the release; the full build says it cannot update yet). All or nothing; a running game is never touched |
 | Feedback | `src/feedback.cpp` | Message plus zipped logs (last 1 MB per file, Windows `tar.exe`) to a Discord webhook |
+
+JOIN columns and filters per game (`src/join.cpp`, only what the game really sends):
+
+| Game | Columns | Filters (besides source and search) | From |
+|---|---|---|---|
+| Alle | game, naam, map, speltype, spelers, ping, bron, vriend | Niet vol, Niet leeg, Zonder wachtwoord | all |
+| CoD4 | naam, map, speltype, mod, spelers, bots, ping, ww, versie, vriend, bron | Map, Speltype, Mod, Ping, Versie, Niet vol, Niet leeg, Zonder bots, Zonder wachtwoord | `getinfo`; Steam lobbies do not send mod, bots or ping |
+| CoD2 | as CoD4 without bots | as CoD4 without Zonder bots | `getinfo` (version from the protocol number); Steam lobbies do not send mod or ping |
+| Death Rally | host, races, startgeld, wapens, spelers, status, ww, versie, vriend, bron | Races, Startgeld, Wapens, Status, Versie, Niet vol, Zonder wachtwoord | LAN advert (protocol 2 and 3), Steam lobby |
+| Generals | naam, map, startgeld, superwapens, spelers, bots, status, ww, vriend, bron | Map, Startgeld, Superwapens, Status, Niet vol, Zonder wachtwoord | LAN announce and its options string (name and password from 0.9.8); over Steam only the online lobby and hosting friends, without details |
+| GTA2 | naam, map, speltype, spelers, gestart, ww, versie, vriend, bron | Map, Speltype, Gestart, Versie, Niet vol, Zonder wachtwoord | LAN answer (no game type), Steam lobby |
+| FIFA 98 | host, wedstrijdtype, spelers, versie, vriend, bron | Wedstrijdtype, Versie, Niet vol | Steam lobby |
+
+An empty cell means the game did not say. Ping and the on/off filters never hide a row that does not know the value.
 
 Steam lobby tags: `game=cod4online`, `game=cod2online`, `game=death-rally-online`, `game=gta2-online`,
 `game=fifa98-online`, and `gzh_room=1` for Generals (friends' rich presence `-steamJoin <account>`).
@@ -80,12 +95,14 @@ What each game can do from TwoFly today:
 
 Test switches: `TWOFLY_GAMES_DIR=<folder>`, `TWOFLY_TAB=games|join|host|instellingen`,
 `TWOFLY_SOURCE=alles|steam|lan|internet|favorieten`, `TWOFLY_HOSTGAME=<game id>`, `TWOFLY_TESTMODE=1` (no focus),
-`TWOFLY_SCREENSHOT=<file.bmp>` with `TWOFLY_SCREENSHOT_SECONDS=<n>` (saves the window and exits),
+`TWOFLY_SCREENSHOT=<file.bmp>` with `TWOFLY_SCREENSHOT_SECONDS=<n>` (saves the window and exits; on JOIN also the list as `<file.bmp>.txt`),
 `TWOFLY_NOUPDATE=1`, `TWOFLY_UPDATE_URL=<folder or URL>` (release folder for update tests),
 `TWOFLY_FEEDBACK_DRYRUN=1` (writes the request to `My Games\TwoFly\feedback-dryrun.txt` instead of sending;
 `TwoFly.exe --feedback-dryrun` builds one without UI).
-`TWOFLY_SORT=<column 0-8>[d]`, `TWOFLY_JOIN_MODE=<mode>`, `TWOFLY_JOIN_MODDED=<Nee|Ja|mod>` and
-`TWOFLY_JOIN_SEARCH=<text>` (JOIN sort and filters for a test, not saved), `TWOFLY_TEST_UPDATEGAME=<game id>` (presses UPDATEN on that card once the versions are known),
+`TWOFLY_JOIN_GAME=<game id|alle>`, `TWOFLY_SORT=<column>[:d]` and `TWOFLY_JOIN_FILTER=<key>=<value>;...` (JOIN game,
+sort and filters for a test; keys as in `ColKey` and `Toggles` in `src/join.cpp`, plus `zoek`), `TWOFLY_TEST_DATA=<folder>` (replaces
+`Documents\My Games\TwoFly`, so a test never touches the real favourites and settings), `TWOFLY_TEST_LOBBIES=<file>`
+(made-up Steam lobbies instead of Steam, format in `src/steamworker.cpp`), `TWOFLY_TEST_UPDATEGAME=<game id>` (presses UPDATEN on that card once the versions are known),
 `TWOFLY_TEST_PROFILE_ROOT=<folder>` (replaces `Documents\My Games` for the games' profiles) and
 `TWOFLY_TEST_LOCALAPPDATA=<folder>` (replaces `%LOCALAPPDATA%` for CoD2) keep update tests away from real profiles.
 

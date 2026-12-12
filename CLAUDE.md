@@ -28,11 +28,17 @@
 - Status alleen in `Documenten\My Games\TwoFly` (logs, cache, uitgepakte steam_api.dll, favorites.txt, host.ini,
   twofly.ini). Niets in het register, niets naast de exe.
 - Steam: alles als Spacewar (AppID 480). De lobby-tags van de games staan in `src/games.cpp`.
+- JOIN: kolommen en filters per game staan in één tabel bovenin `src/join.cpp`. Alleen wat de game echt meestuurt
+  (lobby-keys, LAN-antwoord, getinfo): stuurt een nieuwe game-versie een veld mee, voeg het dan daar toe; nooit een
+  waarde verzinnen (leeg = de game zegt het niet).
 - Testen op de achtergrond: `TWOFLY_TESTMODE=1` (geen focus), `TWOFLY_TAB=games|join|host|instellingen`,
   `TWOFLY_SOURCE=alles|steam|lan|internet|favorieten`, `TWOFLY_HOSTGAME=<game id>`, `TWOFLY_NOUPDATE=1`,
   `TWOFLY_SCREENSHOT=<bestand.bmp>` met `TWOFLY_SCREENSHOT_SECONDS=<n>` (slaat het venster op en sluit).
-  JOIN-sortering en filters voor een test (niet bewaard): `TWOFLY_SORT=<kolom 0-8>[d]`, `TWOFLY_JOIN_MODE=<mode>`,
-  `TWOFLY_JOIN_MODDED=<Nee|Ja|mod>`, `TWOFLY_JOIN_SEARCH=<tekst>`.
+  JOIN-game, sortering en filters voor een test: `TWOFLY_JOIN_GAME=<game id|alle>`, `TWOFLY_SORT=<kolom>[:d]`,
+  `TWOFLY_JOIN_FILTER=<sleutel>=<waarde>;...` (sleutels: `ColKey`/`Toggles` in `src/join.cpp`, plus `zoek`).
+  Altijd met `TWOFLY_TEST_DATA=<tijdelijke map>` (in plaats van `My Games\TwoFly`), zodat een test Peters
+  favorites.txt en twofly.ini niet raakt. Nep-Steam-lobby's: `TWOFLY_TEST_LOBBIES=<bestand>` (formaat in
+  `src/steamworker.cpp`). Een JOIN-screenshot schrijft de lijst ook als `<bestand.bmp>.txt`.
   Start bij een test nooit een game zonder dat de gebruiker erom vraagt.
   UPDATEN testen: `TWOFLY_TEST_UPDATEGAME=<game id>` met `TWOFLY_TEST_PROFILE_ROOT=<tijdelijke map>` en
   `TWOFLY_TEST_LOCALAPPDATA=<tijdelijke map>`, altijd op een kopie van de game-exe in een tijdelijke map.

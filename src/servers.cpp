@@ -193,6 +193,16 @@ std::string Get(const std::map<std::string, std::string>& m, const char* k) {
 // CoD4 1.7 (and CoD4x) report protocol 6..20; CoD2 1.x reports 115..118.
 std::string GameOfProtocol(const std::string& proto) { return std::atoi(proto.c_str()) >= 100 ? "cod2" : "cod4"; }
 
+// CoD2 does not send its version, only the network protocol that belongs to it.
+std::string Cod2Version(const std::string& proto) {
+    switch (std::atoi(proto.c_str())) {
+        case 115: return "1.0";
+        case 117: return "1.2";
+        case 118: return "1.3";
+        default: return proto.empty() ? std::string() : "protocol " + proto;
+    }
+}
+
 struct Q3Target {
     uint32_t ip;
     uint16_t port;
@@ -311,6 +321,9 @@ void RunQ3(std::shared_ptr<Job> job, std::vector<std::pair<std::string, std::str
             row->game = GameOfProtocol(Get(info, "protocol"));
             row->source = kLan;
         }
+        // Some servers sign up with the other game's master: a known protocol decides.
+        int proto = std::atoi(Get(info, "protocol").c_str());
+        if (proto == 6 || proto == 7 || (proto >= 115 && proto <= 118)) row->game = proto >= 100 ? "cod2" : "cod4";
         row->address = row->key = FormatAddress(ip, port);
         row->name = ToUtf8(StripColors(Get(info, "hostname")));
         row->map = Get(info, "mapname");
@@ -318,7 +331,9 @@ void RunQ3(std::shared_ptr<Job> job, std::vector<std::pair<std::string, std::str
         row->players = cl.empty() ? 0 : std::atoi(cl.c_str());
         row->max = std::atoi(Get(info, "sv_maxclients").c_str());
         row->pw = Get(info, "pswrd") == "1";
-        row->ver = Get(info, "shortversion");
+        row->ver = row->game == "cod2" ? Cod2Version(Get(info, "protocol")) : Get(info, "shortversion");
+        std::string humans = Get(info, "g_humanplayers");  // CoD4 1.7a and CoD4x; "clients" counts the bots too
+        if (!humans.empty()) row->bots = std::max(0, row->players - std::atoi(humans.c_str()));
         std::string fsGame = Get(info, "game");
         if (fsGame.empty()) fsGame = Get(info, "fs_game");
         row->mode = ModeName(row->game, Get(info, "gametype"));
@@ -405,12 +420,14 @@ void RunGta2(std::shared_ptr<Job> job) {
         row->pw = r.U8() != 0;
         if (r.ok) {
             uint32_t people = r.U32();
-            r.U32();  // open slots
-            r.U8();   // started
+            uint32_t open = r.U32();  // bot places in a running game that a joiner can take
+            bool started = r.U8() != 0;
             std::string map = r.WStr();
             if (r.ok) {
                 row->map = map;
                 row->players = (int)people;
+                if (started) row->max = (int)(people + open);
+                row->status = started ? "Ja" : "Nee";
                 if (r.U32() == 0x31524556) {
                     std::string v = r.WStr();
                     if (r.ok) row->ver = v;
@@ -442,8 +459,9 @@ void RunDeathRally(std::shared_ptr<Job> job) {
         uint32_t ip;
         uint16_t port;
         if (!Receive(s, 100, &d, &ip, &port)) continue;
-        if (d.size() < 52 || d.compare(0, 3, "DRL") != 0 || (unsigned char)d[3] != 2 || (unsigned char)d[4] != 2)
-            continue;
+        if (d.size() < 52 || d.compare(0, 3, "DRL") != 0 || ((unsigned char)d[3] != 2 && (unsigned char)d[3] != 3) ||
+            (unsigned char)d[4] != 2)
+            continue;  // protocol 2 (up to 0.5.x) and 3 (0.6.0: the same fields, then "locked")
         uint32_t from;
         std::memcpy(&from, d.data() + 8, 4);
         if (seen.count(from)) continue;
@@ -454,7 +472,14 @@ void RunDeathRally(std::shared_ptr<Job> job) {
         row->name = ToUtf8(std::string(d.data() + 16, strnlen(d.data() + 16, 12)));
         row->players = (unsigned char)d[28];
         row->max = 4;
-        row->mode = DeathRallyMode((unsigned char)d[30], (unsigned char)d[31]);
+        row->status = DeathRallyStatus(false, d[29] != 0);  // a host in a race does not advertise
+        row->races = (unsigned char)d[30];
+        row->weapons = d[31] != 0;
+        int32_t money;
+        std::memcpy(&money, d.data() + 32, 4);
+        row->money = money;
+        if (d[3] == 3 && d.size() > 52) row->pw = d[52] != 0;
+        row->mode = DeathRallyMode(row->races, row->weapons);
         row->modded = "Nee";
         row->ver = std::string(d.data() + 36, strnlen(d.data() + 36, 16));
         row->address = row->key = FormatAddress(ip, port);
@@ -473,9 +498,37 @@ void RunGenerals(std::shared_ptr<Job> job) {
         job->Done();
         return;
     }
+    // A host with a name or password (0.9.8) sends those in a second message right after the announce: every
+    // row waits a moment for it.
+    struct Waiting {
+        Server* row;
+        DWORD at;
+    };
+    struct Title {
+        std::string name;
+        bool locked;
+    };
+    std::map<std::string, Waiting> waiting;
+    std::map<std::string, Title> titles;
     std::set<std::string> seen;
+    auto post = [&](bool all) {
+        for (auto it = waiting.begin(); it != waiting.end();) {
+            auto t = titles.find(it->first);
+            if (t == titles.end() && !all && GetTickCount() - it->second.at < 1000) {
+                ++it;
+                continue;
+            }
+            if (t != titles.end()) {
+                if (!t->second.name.empty()) it->second.row->name = t->second.name;
+                it->second.row->pw = t->second.locked;
+            }
+            job->Post(it->second.row);
+            it = waiting.erase(it);
+        }
+    };
     DWORD start = GetTickCount();
     while (GetTickCount() - start < 11000) {
+        post(false);
         std::string d;
         uint32_t ip;
         uint16_t port;
@@ -491,16 +544,27 @@ void RunGenerals(std::shared_ptr<Job> job) {
         if (b[4] != 0x0D || b[5] != 0xF0) continue;
         uint32_t type;
         std::memcpy(&type, b + 6, 4);
-        if (type != 1) continue;  // MSG_GAME_ANNOUNCE
-        std::wstring gameName;
-        for (int k = 0; k < 17; ++k) {
-            wchar_t c = (wchar_t)(b[40 + 2 * k] | (b[41 + 2 * k] << 8));
-            if (!c) break;
-            gameName.push_back(c);
+        if (type != 1 && type != 16) continue;  // MSG_GAME_ANNOUNCE, MSG_ZHO_GAME_TITLE
+        auto wide = [b, &d](size_t at, int count) {
+            std::wstring w;
+            for (int k = 0; k < count && at + 2 * k + 1 < d.size(); ++k) {
+                wchar_t c = (wchar_t)(b[at + 2 * k] | (b[at + 1 + 2 * k] << 8));
+                if (!c) break;
+                w.push_back(c);
+            }
+            return w;
+        };
+        std::wstring gameName = wide(40, 17);
+        std::string key = FormatIp(ip) + "/" + util::N(gameName);
+        if (type == 16) {
+            titles[key] = Title{util::N(wide(75, 33)), b[74] != 0};
+            continue;
         }
+        if (seen.count(key)) continue;
+        seen.insert(key);
         bool inProgress = b[74] != 0;
         std::string opts((const char*)b + 75, strnlen((const char*)b + 75, d.size() - 75));
-        std::string map, slots;
+        std::string map, slots, cash, limit;
         size_t pos = 0;
         while (pos < opts.size()) {
             size_t e = opts.find(';', pos);
@@ -509,11 +573,13 @@ void RunGenerals(std::shared_ptr<Job> job) {
             pos = e + 1;
             if (kv.compare(0, 2, "M=") == 0 && kv.size() > 4) map = kv.substr(4);
             if (kv.compare(0, 2, "S=") == 0) slots = kv.substr(2);
+            if (kv.compare(0, 3, "SC=") == 0) cash = kv.substr(3);
+            if (kv.compare(0, 3, "SR=") == 0) limit = kv.substr(3);
         }
         size_t slash = map.find_last_of("\\/");
         if (slash != std::string::npos) map = map.substr(slash + 1);
         if (map.size() > 4 && _stricmp(map.c_str() + map.size() - 4, ".map") == 0) map.resize(map.size() - 4);
-        int humans = 0, closed = 0, total = 0;
+        int humans = 0, computers = 0, closed = 0, total = 0;
         size_t sp = 0;
         while (sp < slots.size()) {
             size_t e = slots.find(':', sp);
@@ -521,25 +587,28 @@ void RunGenerals(std::shared_ptr<Job> job) {
             if (e > sp) {
                 ++total;
                 if (slots[sp] == 'H') ++humans;
+                if (slots[sp] == 'C') ++computers;
                 if (slots[sp] == 'X') ++closed;
             }
             sp = e + 1;
         }
-        std::string key = FormatIp(ip) + "/" + util::N(gameName);
-        if (seen.count(key)) continue;
-        seen.insert(key);
         auto* row = new Server;
         row->game = "generals";
         row->source = kLan;
         row->modded = "Nee";
-        row->name = util::N(gameName) + (inProgress ? " (bezig)" : "");
+        row->name = util::N(gameName);
         row->map = map;
-        row->players = humans;
+        row->players = humans + computers;
+        row->bots = computers;
         row->max = (total ? total : 8) - closed;
+        row->status = inProgress ? "Bezig" : row->players >= row->max ? "Vol" : "Open";
+        if (!cash.empty()) row->money = std::atoi(cash.c_str());
+        if (!limit.empty()) row->superLimit = std::atoi(limit.c_str()) != 0;
         row->address = FormatIp(ip);
         row->key = FormatAddress(ip, 8086);
-        job->Post(row);
+        waiting[key] = Waiting{row, GetTickCount()};
     }
+    post(true);
     closesocket(s);
     job->Done();
 }
@@ -575,6 +644,8 @@ std::string DeathRallyMode(int races, int weapons) {
     if (races <= 0) return {};
     return std::to_string(races) + (races == 1 ? " race, " : " races, ") + (weapons ? "wapens" : "geen wapens");
 }
+
+std::string DeathRallyStatus(bool racing, bool open) { return racing ? "Bezig" : open ? "Open" : "Vol"; }
 
 std::string ModName(const std::string& fsGame, bool modFlag) {
     std::string g = fsGame;

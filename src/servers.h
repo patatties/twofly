@@ -27,7 +27,13 @@ struct Server {
     std::string modded;          // "Nee", a short mod name ("RotU", "Promod") or "Ja"; "" = unknown
     int players = -1, max = 0, ping = -1;
     bool pw = false;
-    int source = kLan;
+    int source = 0;              // Source; 0 = not online (a favourite)
+    // Only what the game itself says; -1 / "" = it does not.
+    int bots = -1;               // CoD4 (counted in players) and Generals (computer players)
+    int races = -1, weapons = -1;  // Death Rally: number of races, weapons on (1) or off (0)
+    int money = -1;              // Death Rally and Generals: starting money
+    int superLimit = -1;         // Generals: superweapons limited (1) or not (0)
+    std::string status;          // "Open", "Vol", "Bezig", "Lobby"; GTA2: started "Ja" / "Nee"
 };
 
 // Runs every LAN and internet query on worker threads. Each answer is posted as WM rowMsg (LPARAM Server*,
@@ -55,6 +61,8 @@ void SaveFavorites(const std::vector<Favorite>& list);
 std::string ModeName(const std::string& game, const std::string& raw);
 // Death Rally: "3 races, wapens" / "5 races, geen wapens".
 std::string DeathRallyMode(int races, int weapons);
+// Death Rally: "Bezig" while racing, "Vol" when nobody can join, else "Open".
+std::string DeathRallyStatus(bool racing, bool open);
 // Short mod name from a CoD "game" (fs_game) value: "" or "main" -> "Nee" (or "Ja" when modFlag says a mod
 // runs), "mods/rotu_r" -> "RotU", "mods/pml220" -> "Promod", else the folder name.
 std::string ModName(const std::string& fsGame, bool modFlag);

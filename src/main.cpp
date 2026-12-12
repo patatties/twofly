@@ -23,6 +23,7 @@
 #include "feedback.h"
 #include "gameupdate.h"
 #include "games.h"
+#include "join.h"
 #include "resource.h"
 #include "servers.h"
 #include "update.h"
@@ -53,7 +54,7 @@ enum Screen { kSplash, kGames, kJoin, kHost, kSettings };
 enum Action {
     kNone, kAccept, kTabGames, kTabJoin, kTabHost, kTabSettings, kPlay, kSettingsGame, kUpdateGame, kFilter, kSource,
     kRow, kJoinBtn, kRefresh, kFavBtn, kAddrBtn, kHostPick, kHostGo, kCheckUpdate, kDoUpdate, kLogPick, kLogDefault,
-    kLogOpen, kSend, kSortCol, kModeMenu, kModMenu, kToggle
+    kLogOpen, kSend, kSortCol, kFilterMenu, kToggle, kClearFilters
 };
 
 constexpr UINT WM_STEAMLINE = WM_APP + 1;    // LPARAM std::string*
@@ -83,14 +84,7 @@ const COLORREF kBg = RGB(14, 31, 29), kPanel = RGB(22, 48, 44), kAccent = RGB(72
                kDarkText = RGB(6, 38, 18), kLine = RGB(46, 90, 83), kEdit = RGB(10, 24, 22),
                kRed = RGB(255, 120, 110);
 
-// One line in the JOIN list: a Steam lobby, a LAN/internet server or an offline favourite.
-struct Row {
-    std::string game, key, address, name, map, ver, friendName, connect, lobby, owner;
-    std::string mode, modded;  // readable game mode and mod (JOIN columns MODE and MODDED), "" = unknown
-    int players = -1, max = 0, ping = -1;
-    bool pw = false, online = true, fav = false;
-    int source = 0;  // servers::Source, 0 for an offline favourite
-};
+using join::Row;  // one line in the JOIN list
 
 struct Versions {
     std::string local, latest, block;
@@ -132,15 +126,11 @@ int g_hostPick = -1;   // index into g_games
 std::vector<Hit> g_hits;
 std::vector<Row> g_view;  // JOIN rows in drawing order
 
-// JOIN sorting and filters, remembered in twofly.ini [join].
-enum Col { kColGame, kColName, kColMap, kColMode, kColMod, kColPlayers, kColPing, kColSrc, kColInfo, kCols };
-int g_sortCol = -1;            // -1: friends, then most players, then lowest ping
-bool g_sortDesc = false;
-std::string g_fMode, g_fMod;   // "" = all; g_fMod also "Nee", "Ja" (any mod) or one mod name
-bool g_fNotFull = false, g_fNotEmpty = false, g_fNoPw = false;
-std::wstring g_search;         // part of a name or map
+// JOIN sorting and filters per game (join.cpp), remembered in twofly.ini [join.<game>].
+std::map<std::string, join::State> g_join;
+int g_total = 0;               // rows before the filters (for "N van M")
 HWND g_jSearch;
-std::vector<std::string> g_modeChoices, g_modChoices;  // what the menus offer (values in the current list)
+std::map<join::Col, std::vector<std::string>> g_choices;  // what the filter menus offer (values in the list)
 
 HANDLE g_steamProc, g_steamIn;
 
@@ -289,17 +279,21 @@ void OnSteamLine(const std::string& line) {
         l.key = "steam:" + f[3];
         l.name = f[4];
         l.map = f[5];
-        l.players = std::atoi(f[6].c_str());
+        l.players = f[6].empty() ? -1 : std::atoi(f[6].c_str());
         l.max = std::atoi(f[7].c_str());
         l.ver = f[8];
         l.friendName = f[9];
         l.connect = f[10];
         l.pw = f[11] == "1";
-        if (f.size() >= 14) {
-            l.mode = f[12];
-            l.modded = f[13];
-        } else {
-            l.modded = "Nee";
+        for (size_t i = 12; i < f.size(); ++i) {
+            size_t eq = f[i].find('=');
+            if (eq == std::string::npos) continue;
+            std::string k = f[i].substr(0, eq), v = f[i].substr(eq + 1);
+            if (k == "mode") l.mode = v;
+            if (k == "races") l.races = std::atoi(v.c_str());
+            if (k == "weapons") l.weapons = std::atoi(v.c_str()) != 0;
+            if (k == "money") l.money = std::atoi(v.c_str());
+            if (k == "status") l.status = v;
         }
         g_lobbies.push_back(l);
     } else if (f[0] == "E") {
@@ -327,19 +321,7 @@ void OnServerRow(const servers::Server& s) {
     for (auto& r : g_servers)
         if (r.game == s.game && r.key == s.key) return;
     Row r;
-    r.game = s.game;
-    r.key = s.key;
-    r.address = s.address;
-    r.name = s.name;
-    r.map = s.map;
-    r.ver = s.ver;
-    r.mode = s.mode;
-    r.modded = s.modded;
-    r.players = s.players;
-    r.max = s.max;
-    r.ping = s.ping;
-    r.pw = s.pw;
-    r.source = s.source;
+    static_cast<servers::Server&>(r) = s;
     g_servers.push_back(r);
 }
 
@@ -370,17 +352,7 @@ void ToggleFav(const Row& r) {
 
 // ---------------------------------------------------------------- games
 
-const char* ShortName(const games::Profile* p) {
-    if (!p) return "?";
-    std::string id = p->id;
-    if (id == "cod4") return "CoD4";
-    if (id == "cod2") return "CoD2";
-    if (id == "deathrally") return "Death Rally";
-    if (id == "generals") return "Generals";
-    if (id == "gta2") return "GTA2";
-    if (id == "fifa98") return "FIFA 98";
-    return p->id;
-}
+const char* ShortName(const games::Profile* p) { return p ? join::ShortName(p->id) : "?"; }
 
 void ReadVersionsAsync(int index, bool initial) {
     if (index < 0 || index >= (int)g_games.size()) return;
@@ -875,18 +847,23 @@ void Chip(HDC dc, int& x, int y, const std::wstring& label, bool on, Action a, i
     x += w + S(6);
 }
 
-const wchar_t* SourceName(int source) {
-    switch (source) {
-        case servers::kSteam: return L"Steam";
-        case servers::kLan: return L"LAN";
-        case servers::kInternet: return L"Internet";
-        default: return L"offline";
-    }
+// The game chip's view (columns and filters) and its sort and filters.
+const join::View& JoinView() {
+    const auto& ps = games::Profiles();
+    return join::ViewOf(g_filter >= 0 && g_filter < (int)ps.size() ? ps[g_filter].id : "alle");
+}
+join::State& JoinState() {
+    const join::View& v = JoinView();
+    auto it = g_join.find(v.id);
+    if (it == g_join.end()) it = g_join.emplace(v.id, join::Load(v)).first;
+    return it->second;
 }
 
-std::wstring LowerW(std::wstring s) {
-    CharLowerBuffW(&s[0], (DWORD)s.size());
-    return s;
+// The search box follows the state (another game, filters cleared).
+void ShowSearch() {
+    SendMessageW(g_jSearch, EM_SETCUEBANNER, TRUE, (LPARAM)JoinView().searchCue);
+    std::wstring s = JoinState().search;  // a copy: EN_CHANGE comes back here
+    SetWindowTextW(g_jSearch, s.c_str());
 }
 
 void SaveJoinPrefs() {
@@ -894,14 +871,7 @@ void SaveJoinPrefs() {
     auto set = [](const wchar_t* k, const std::wstring& v) { util::IniSet(L"twofly.ini", L"join", k, v); };
     set(L"game", g_filter >= 0 && g_filter < (int)ps.size() ? W(ps[g_filter].id) : L"");
     set(L"source", std::to_wstring(g_source));
-    set(L"sort", std::to_wstring(g_sortCol));
-    set(L"desc", g_sortDesc ? L"1" : L"0");
-    set(L"mode", W(g_fMode));
-    set(L"modded", W(g_fMod));
-    set(L"notfull", g_fNotFull ? L"1" : L"0");
-    set(L"notempty", g_fNotEmpty ? L"1" : L"0");
-    set(L"nopw", g_fNoPw ? L"1" : L"0");
-    set(L"search", g_search);
+    join::Save(JoinView(), JoinState());
 }
 
 void LoadJoinPrefs() {
@@ -912,52 +882,9 @@ void LoadJoinPrefs() {
         if (game == ps[i].id) g_filter = (int)i;
     std::wstring v = get(L"source");
     if (!v.empty()) g_source = std::max(0, std::min(4, _wtoi(v.c_str())));
-    v = get(L"sort");
-    if (!v.empty()) g_sortCol = std::max(-1, std::min((int)kCols - 1, _wtoi(v.c_str())));
-    g_sortDesc = get(L"desc") == L"1";
-    g_fMode = util::N(get(L"mode"));
-    g_fMod = util::N(get(L"modded"));
-    g_fNotFull = get(L"notfull") == L"1";
-    g_fNotEmpty = get(L"notempty") == L"1";
-    g_fNoPw = get(L"nopw") == L"1";
-    g_search = get(L"search");
-}
-
-int SourceOrder(int s) { return s == servers::kSteam ? 0 : s == servers::kLan ? 1 : s == servers::kInternet ? 2 : 3; }
-
-// <0, 0, >0 for one column; empty and unknown values sort last in both directions (handled by the caller).
-int CompareCol(const Row& a, const Row& b, int col) {
-    auto str = [](const std::string& x, const std::string& y) { return _stricmp(x.c_str(), y.c_str()); };
-    switch (col) {
-        case kColGame: return str(ShortName(games::ById(a.game)), ShortName(games::ById(b.game)));
-        case kColName: return str(a.name.empty() ? a.key : a.name, b.name.empty() ? b.key : b.name);
-        case kColMap: return str(a.map, b.map);
-        case kColMode: return str(a.mode, b.mode);
-        case kColMod: return str(a.modded, b.modded);
-        case kColPlayers: return a.players != b.players ? (a.players < b.players ? -1 : 1) : (a.max < b.max ? -1 : a.max > b.max);
-        case kColPing: return a.ping < b.ping ? -1 : a.ping > b.ping;
-        case kColSrc: return SourceOrder(a.source) - SourceOrder(b.source);
-        case kColInfo: return str(a.friendName.empty() ? a.ver : a.friendName, b.friendName.empty() ? b.ver : b.friendName);
-    }
-    return 0;
-}
-
-bool MissingCol(const Row& r, int col) {
-    switch (col) {
-        case kColMap: return r.map.empty();
-        case kColMode: return r.mode.empty();
-        case kColMod: return r.modded.empty();
-        case kColPlayers: return r.players < 0;
-        case kColPing: return r.ping < 0;
-        case kColInfo: return r.friendName.empty() && r.ver.empty();
-    }
-    return false;
-}
-
-bool ModMatches(const Row& r) {
-    if (g_fMod.empty()) return true;
-    if (g_fMod == "Ja") return !r.modded.empty() && r.modded != "Nee";
-    return r.modded == g_fMod;
+    // Up to 0.2.2 there was one sort and one set of filters for all games: dropped, they do not fit the games.
+    for (const wchar_t* k : {L"sort", L"desc", L"mode", L"modded", L"notfull", L"notempty", L"nopw", L"search"})
+        util::IniDeleteKey(L"twofly.ini", L"join", k);
 }
 
 // All rows for the current filters, in drawing order.
@@ -980,113 +907,108 @@ void BuildView() {
             r.fav = true;
             all.push_back(r);
         }
+    all.erase(std::remove_if(all.begin(), all.end(), [&ps](const Row& r) {
+        if (g_filter >= 0 && r.game != ps[g_filter].id) return true;
+        if (g_source == 1) return r.source != servers::kSteam;
+        if (g_source == 2) return r.source != servers::kLan;
+        if (g_source == 3) return r.source != servers::kInternet;
+        return g_source == 4 && !r.fav;
+    }), all.end());
+    const join::View& v = JoinView();
+    const join::State& st = JoinState();
+    g_total = (int)all.size();
+    g_choices.clear();
+    for (const auto& c : v.columns)  // the menus offer what the game and source choices leave
+        if (c.filter == join::kMenu || c.filter == join::kModMenu) g_choices[c.col] = join::Choices(all, c.col);
+        else if (c.filter == join::kAtMost) g_choices[c.col] = {"50", "100", "150", "200"};
     g_view.clear();
-    std::set<std::string> modes, mods;
-    std::wstring needle = LowerW(g_search);
-    for (const auto& r : all) {
-        if (g_filter >= 0 && r.game != ps[g_filter].id) continue;
-        if (g_source == 1 && r.source != servers::kSteam) continue;
-        if (g_source == 2 && r.source != servers::kLan) continue;
-        if (g_source == 3 && r.source != servers::kInternet) continue;
-        if (g_source == 4 && !r.fav) continue;
-        if (!r.mode.empty()) modes.insert(r.mode);  // the menus offer what the game and source filters leave
-        if (!r.modded.empty() && r.modded != "Nee" && r.modded != "Ja") mods.insert(r.modded);
-        if (!g_fMode.empty() && r.mode != g_fMode) continue;
-        if (!ModMatches(r)) continue;
-        if (g_fNotFull && r.max > 0 && r.players >= r.max) continue;
-        if (g_fNotEmpty && r.players <= 0) continue;
-        if (g_fNoPw && r.pw) continue;
-        if (!needle.empty() && LowerW(W(r.name)).find(needle) == std::wstring::npos &&
-            LowerW(W(r.map)).find(needle) == std::wstring::npos)
-            continue;
-        g_view.push_back(r);
-    }
-    g_modeChoices.assign(modes.begin(), modes.end());
-    g_modChoices.assign(mods.begin(), mods.end());
-    std::stable_sort(g_view.begin(), g_view.end(), [](const Row& a, const Row& b) {
-        bool fa = !a.friendName.empty(), fb = !b.friendName.empty();
-        if (g_sortCol != kColInfo && fa != fb) return fa;  // friends stay on top
-        if (g_sortCol < 0) {
-            if (a.players != b.players) return a.players > b.players;
-            if (a.ping != b.ping) return (unsigned)a.ping < (unsigned)b.ping;  // unknown (-1) last
-            if (a.fav != b.fav) return a.fav;
-            return SourceOrder(a.source) < SourceOrder(b.source);
-        }
-        bool ma = MissingCol(a, g_sortCol), mb = MissingCol(b, g_sortCol);
-        if (ma != mb) return mb;
-        int c = CompareCol(a, b, g_sortCol);
-        if (c) return g_sortDesc ? c > 0 : c < 0;
-        if (a.players != b.players) return a.players > b.players;
-        return (unsigned)a.ping < (unsigned)b.ping;
-    });
+    for (const auto& r : all)
+        if (join::Matches(v, st, r)) g_view.push_back(r);
+    join::Sort(st, &g_view);
+}
+
+// What a filter button says: "Map: Alle", "Ping: tot 100", "Mod: Ja".
+std::wstring FilterText(const join::Column& c, const std::string& value) {
+    if (value.empty()) return L"Alle";
+    return (c.filter == join::kAtMost ? L"tot " : L"") + W(value);
 }
 
 int g_perPage = 10;
 
-// The third filter row starts here; the search box (a native EDIT) sits at its right end.
-int JoinFilterTop() { return Top() + S(80); }
+// The search box (a native EDIT) sits at the right end of the source row.
 RECT JoinSearchRect(const RECT& cr) {
-    int pad = S(20), y = JoinFilterTop();
+    int pad = S(20), y = Top() + S(38);
     return Rc(cr.right - pad - S(220), y + S(2), cr.right - pad, y + S(28));
 }
 
 void PaintJoin(HDC dc, const RECT& cr) {
     int pad = S(20), y = Top();
     int x = pad;
+    BuildView();
+    const join::View& view = JoinView();
+    const join::State& st = JoinState();
     Text(dc, L"Game", Rc(x, y, x + S(50), y + S(30)), g_fSmall, kMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
     x += S(50);
     Chip(dc, x, y, L"Alle", g_filter < 0, kFilter, -1);
     const auto& ps = games::Profiles();
     for (size_t i = 0; i < ps.size(); ++i) Chip(dc, x, y, W(ShortName(&ps[i])), g_filter == (int)i, kFilter, (int)i);
+    if (join::Active(view, st)) {  // at the right, so the rows below stay where they are
+        const std::wstring clear = L"\x2715 Filters wissen";
+        int w = TextWidth(dc, clear, g_fBody) + S(26), cx = cr.right - pad - w;
+        if ((int)g_view.size() < g_total)
+            Text(dc, std::to_wstring(g_view.size()) + L" van " + std::to_wstring(g_total),
+                 Rc(x, y, cx - S(8), y + S(30)), g_fBody, kAmber, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+        Chip(dc, cx, y, clear, false, kClearFilters, 0, g_fBody);
+    }
     y += S(38);
     x = pad;
     Text(dc, L"Bron", Rc(x, y, x + S(50), y + S(30)), g_fSmall, kMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
     x += S(50);
     const wchar_t* sources[] = {L"ALLES", L"STEAM", L"LAN", L"INTERNET", L"FAVORIETEN"};
     for (int i = 0; i < 5; ++i) Chip(dc, x, y, sources[i], g_source == i, kSource, i);
+    RECT sr = JoinSearchRect(cr);
+    Text(dc, L"Zoek", Rc(std::max(x, (int)sr.left - S(44)), y, sr.left - S(6), y + S(30)), g_fSmall, kMuted,
+         DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
     y += S(42);
 
-    BuildView();  // before the filter row: its menus offer the values in the list
-    y = JoinFilterTop();
-    x = pad;
-    Text(dc, L"Filter", Rc(x, y, x + S(50), y + S(30)), g_fSmall, kMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-    x += S(50);
-    Chip(dc, x, y, L"Mode: " + (g_fMode.empty() ? std::wstring(L"Alle") : W(g_fMode)) + L" \x25BE", !g_fMode.empty(),
-         kModeMenu, 0, g_fBody);
-    Chip(dc, x, y, L"Modded: " + (g_fMod.empty() ? std::wstring(L"Alle") : W(g_fMod)) + L" \x25BE", !g_fMod.empty(),
-         kModMenu, 0, g_fBody);
-    Chip(dc, x, y, L"Niet vol", g_fNotFull, kToggle, 0, g_fBody);
-    Chip(dc, x, y, L"Niet leeg", g_fNotEmpty, kToggle, 1, g_fBody);
-    Chip(dc, x, y, L"Zonder wachtwoord", g_fNoPw, kToggle, 2, g_fBody);
-    RECT sr = JoinSearchRect(cr);
-    Text(dc, L"Zoek", Rc(sr.left - S(44), y, sr.left - S(6), y + S(30)), g_fSmall, kMuted,
-         DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+    // This game's filters; they go on to a next line when the window is narrow.
+    Text(dc, L"Filter", Rc(pad, y, pad + S(50), y + S(30)), g_fSmall, kMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    x = pad + S(50);
+    auto filterChip = [&](const std::wstring& label, bool on, Action a, int arg, bool enabled) {
+        int w = TextWidth(dc, label, g_fBody) + S(26);
+        if (x + w > cr.right - pad && x > pad + S(50)) x = pad + S(50), y += S(34);
+        if (enabled) {
+            Chip(dc, x, y, label, on, a, arg, g_fBody);
+        } else {  // nothing in the list has this value: nothing to choose
+            Text(dc, label, Rc(x, y, x + w, y + S(30)), g_fBody, kLine, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            x += w + S(6);
+        }
+    };
+    for (const auto& c : view.columns) {
+        if (c.filter == join::kNoFilter) continue;
+        auto p = st.pick.find(c.col);
+        std::string value = p == st.pick.end() ? "" : p->second;
+        filterChip(std::wstring(c.label) + L": " + FilterText(c, value) + L" \x25BE", !value.empty(), kFilterMenu, c.col,
+                   !value.empty() || c.filter == join::kModMenu || !g_choices[c.col].empty());
+    }
+    for (const auto& t : join::Toggles())
+        if (view.toggles & t.bit) filterChip(t.label, (st.toggles & t.bit) != 0, kToggle, t.bit, true);
     y += S(42);
 
     int listBottom = cr.bottom - S(70);
     RECT box = Rc(pad, y, cr.right - pad, listBottom);
     Round(dc, box, kPanel, kPanel, 10);
     int L = box.left + S(12), Rr = box.right - S(12);
-    int cx[kCols + 1];
-    cx[kCols] = Rr;
-    cx[kColInfo] = Rr - S(112);
-    cx[kColSrc] = cx[kColInfo] - S(66);
-    cx[kColPing] = cx[kColSrc] - S(50);
-    cx[kColPlayers] = cx[kColPing] - S(68);
-    cx[kColMod] = cx[kColPlayers] - S(100);
-    cx[kColMode] = cx[kColMod] - S(96);
-    cx[kColMap] = cx[kColMode] - S(132);
-    cx[kColGame] = L;
-    cx[kColName] = L + S(84);
-    const wchar_t* heads[kCols] = {L"GAME", L"NAAM", L"MAP", L"MODE", L"MODDED", L"SPELERS", L"PING", L"BRON",
-                                   L"VRIEND / VERSIE"};
     int hy = y + S(8);
-    for (int c = 0; c < kCols; ++c) {
-        std::wstring label = heads[c];
-        if (c == g_sortCol) label += g_sortDesc ? L" \x25BC" : L" \x25B2";
-        Text(dc, label, Rc(cx[c], hy, cx[c + 1] - S(4), hy + S(18)), g_fSmall, c == g_sortCol ? kText : kAccent,
+    auto cols = join::Place(view, (int)((Rr - L) / g_scale));
+    for (const auto& p : cols) {
+        join::Col c = p.column->col;
+        std::wstring label = p.column->title;
+        if (c == st.sort) label += st.desc ? L" \x25BC" : L" \x25B2";
+        int l = L + S(p.x), r = L + S(p.x + p.w);
+        Text(dc, label, Rc(l, hy, r - S(4), hy + S(18)), g_fSmall, c == st.sort ? kText : kAccent,
              DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
-        AddHit(Rc(cx[c] - S(4), y + S(2), cx[c + 1] - S(4), hy + S(22)), kSortCol, c);
+        AddHit(Rc(l - S(4), y + S(2), r - S(4), hy + S(22)), kSortCol, c);
     }
     Fill(dc, Rc(box.left, hy + S(24), box.right, hy + S(25)), kLine);
     int ry = hy + S(28);
@@ -1094,13 +1016,13 @@ void PaintJoin(HDC dc, const RECT& cr) {
     g_scroll = std::max(0, std::min(g_scroll, std::max(0, (int)g_view.size() - g_perPage)));
     if (g_view.empty()) {
         std::wstring msg;
-        bool filtered = !g_fMode.empty() || !g_fMod.empty() || g_fNotFull || g_fNotEmpty || g_fNoPw || !g_search.empty();
-        if (g_source == 4)
+        if (g_total > 0)
+            msg = L"Niets dat bij de filters past (0 van " + std::to_wstring(g_total) +
+                  L"). Klik op Filters wissen om alles te zien.";
+        else if (g_source == 4)
             msg = L"Nog geen favorieten. Selecteer een game en druk op Favoriet, of voeg er een toe met Adres...";
         else if (g_scanning || g_steamStatus.find("zoeken") != std::string::npos)
             msg = L"Zoeken...";
-        else if (filtered)
-            msg = L"Niets dat bij de filters past. Zet een filter uit om meer te zien.";
         else
             msg = L"Niets gevonden. Iemand moet eerst hosten, of druk op Verversen.";
         Text(dc, msg, Rc(L, ry + S(10), Rr, ry + S(40)), g_fBody, kMuted);
@@ -1111,23 +1033,21 @@ void PaintJoin(HDC dc, const RECT& cr) {
         bool sel = RowId(l) == g_selId;
         Fill(dc, row, sel ? kSel : ((k % 2) ? kRowAlt : kPanel));
         COLORREF c = !l.online ? kMuted : l.friendName.empty() ? kText : kGreen;
-        auto cell = [&](int col, const std::wstring& s, COLORREF colr) {
-            Text(dc, s, Rc(cx[col], ry, cx[col + 1] - S(8), ry + S(30)), g_fBody, colr,
+        for (const auto& p : cols) {
+            join::Col col = p.column->col;
+            std::wstring s = W(join::Value(l, col));
+            COLORREF colr = c;
+            if (col == join::kName) {
+                // the WW column of a game says it; "Alle" has no such column
+                if (l.pw && !view.Find(join::kPass)) s = L"[ww] " + s;
+                if (l.fav) s = L"\x2605 " + s;
+            }
+            if (col == join::kGame || col == join::kVersion || (col == join::kMod && l.modded == "Nee")) colr = kMuted;
+            if (col == join::kSource) colr = l.source == servers::kSteam ? kAccent : kMuted;
+            if (col == join::kFriend) colr = kGreen;
+            Text(dc, s, Rc(L + S(p.x), ry, L + S(p.x + p.w) - S(8), ry + S(30)), g_fBody, colr,
                  DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
-        };
-        cell(kColGame, W(ShortName(games::ById(l.game))), kMuted);
-        std::wstring name = (l.fav ? L"\x2605 " : L"") + (l.pw ? std::wstring(L"[ww] ") : L"") +
-                            W(l.name.empty() ? l.key : l.name);
-        cell(kColName, name, c);
-        cell(kColMap, W(l.map), c);
-        cell(kColMode, W(l.mode), c);
-        cell(kColMod, W(l.modded), l.modded == "Nee" ? kMuted : c);
-        std::wstring pl;
-        if (l.players >= 0) pl = std::to_wstring(l.players) + (l.max > 0 ? L"/" + std::to_wstring(l.max) : L"");
-        cell(kColPlayers, pl, c);
-        cell(kColPing, l.ping >= 0 ? std::to_wstring(l.ping) : L"", c);
-        cell(kColSrc, SourceName(l.source), l.source == servers::kSteam ? kAccent : kMuted);
-        cell(kColInfo, W(l.friendName.empty() ? l.ver : l.friendName), l.friendName.empty() ? kMuted : kGreen);
+        }
         AddHit(row, kRow, k);
         ry += S(30);
     }
@@ -1144,22 +1064,26 @@ void PaintJoin(HDC dc, const RECT& cr) {
     Button(dc, Rc(bx, by, bx + S(110), by + S(40)), L"Adres...", false, kAddrBtn, 0, g_fBody);
     bx += S(124);
     Text(dc,
-         g_status.empty() ? L"Groen = vrienden, \x2605 = favoriet, [ww] = wachtwoord. Klik een kolomkop om te sorteren."
+         g_status.empty() ? L"Groen = vrienden, \x2605 = favoriet, ww = wachtwoord. Klik een kolomkop om te sorteren."
                           : W(g_status),
          Rc(bx, by, cr.right - pad, by + S(40)), g_fSmall, kMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 }
 
-// The Mode / Modded menus: "Alle" plus the values in the current list. Returns the choice, or false.
-bool PickFromMenu(const RECT& at, const std::vector<std::string>& extra, const std::vector<std::string>& items,
-                  const std::string& current, std::string* out) {
+// A filter menu: "Alle" plus the values in the current list (and the current choice, also when no row has it
+// now). Returns the choice, or false.
+bool PickFromMenu(const RECT& at, const join::Column& c, const std::string& current, std::string* out) {
+    std::vector<std::string> all = {""}, values = g_choices[c.col];
+    if (c.filter == join::kModMenu) all.insert(all.end(), {"Nee", "Ja"});
+    size_t fixed = all.size();
+    all.insert(all.end(), values.begin(), values.end());
+    auto same = [&current](const std::string& s) { return _stricmp(s.c_str(), current.c_str()) == 0; };
+    if (std::none_of(all.begin(), all.end(), same)) all.push_back(current);
     HMENU m = CreatePopupMenu();
-    std::vector<std::string> all = {""};
-    all.insert(all.end(), extra.begin(), extra.end());
-    all.insert(all.end(), items.begin(), items.end());
     for (size_t i = 0; i < all.size(); ++i) {
-        std::wstring label = all[i].empty() ? L"Alle" : all[i] == "Ja" ? L"Ja (elke mod)" : W(all[i]);
-        AppendMenuW(m, MF_STRING | (all[i] == current ? MF_CHECKED : 0), 1000 + i, label.c_str());
-        if (i == extra.size() && !items.empty()) AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+        std::wstring label = c.filter == join::kModMenu && all[i] == "Ja" ? L"Ja (elke mod)" : FilterText(c, all[i]);
+        UINT column = i && i % 30 == 0 ? MF_MENUBARBREAK : 0;  // CoD4 has a lot of maps
+        if (i == fixed && !column) AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(m, MF_STRING | column | (same(all[i]) ? MF_CHECKED : 0), 1000 + i, label.c_str());
     }
     POINT p{at.left, at.bottom};
     ClientToScreen(g_wnd, &p);
@@ -1906,6 +1830,7 @@ void DoAction(const Hit& h, bool dbl) {
         case kFilter:
             g_filter = h.arg;
             g_scroll = 0;
+            ShowSearch();
             SaveJoinPrefs();
             break;
         case kSource:
@@ -1913,28 +1838,32 @@ void DoAction(const Hit& h, bool dbl) {
             g_scroll = 0;
             SaveJoinPrefs();
             break;
-        case kSortCol:
-            if (g_sortCol == h.arg) g_sortDesc = !g_sortDesc;
-            else g_sortCol = h.arg, g_sortDesc = h.arg == kColPlayers;  // most players first
+        case kSortCol: {
+            join::State& s = JoinState();
+            if (s.sort == h.arg) s.desc = !s.desc;
+            else s.sort = (join::Col)h.arg, s.desc = h.arg == join::kPlayers;  // most players first
             g_scroll = 0;
             SaveJoinPrefs();
             break;
-        case kModeMenu:
-        case kModMenu: {
+        }
+        case kFilterMenu: {
+            const join::Column* c = JoinView().Find((join::Col)h.arg);
             std::string pick;
-            bool mode = h.action == kModeMenu;
-            if (PickFromMenu(h.r, mode ? std::vector<std::string>() : std::vector<std::string>{"Nee", "Ja"},
-                             mode ? g_modeChoices : g_modChoices, mode ? g_fMode : g_fMod, &pick)) {
-                (mode ? g_fMode : g_fMod) = pick;
+            if (c && PickFromMenu(h.r, *c, JoinState().pick[c->col], &pick)) {
+                join::SetFilter(JoinView(), &JoinState(), join::ColKey(c->col), pick);
                 g_scroll = 0;
                 SaveJoinPrefs();
             }
             break;
         }
         case kToggle:
-            if (h.arg == 0) g_fNotFull = !g_fNotFull;
-            if (h.arg == 1) g_fNotEmpty = !g_fNotEmpty;
-            if (h.arg == 2) g_fNoPw = !g_fNoPw;
+            JoinState().toggles ^= h.arg;
+            g_scroll = 0;
+            SaveJoinPrefs();
+            break;
+        case kClearFilters:
+            JoinState().ClearFilters();
+            ShowSearch();
             g_scroll = 0;
             SaveJoinPrefs();
             break;
@@ -2010,6 +1939,16 @@ void SaveScreenshot(const std::wstring& path) {
     out.append((const char*)&bi.bmiHeader, sizeof bi.bmiHeader);
     out.append((const char*)bits, stride * cr.bottom);
     util::WriteFile(path, out);
+    if (g_screen == kJoin) {  // the list as text, for checks: columns, "N van M", every row
+        std::string list;
+        for (const auto& c : JoinView().columns) list += std::string(join::ColKey(c.col)) + "\t";
+        list += "\n" + std::to_string(g_view.size()) + " van " + std::to_string(g_total) + "\n";
+        for (const auto& r : g_view) {
+            for (const auto& c : JoinView().columns) list += join::Value(r, c.col) + "\t";
+            list += "\n";
+        }
+        util::WriteFile(path + L".txt", list);
+    }
     SelectObject(m, old);
     DeleteObject(bmp);
     DeleteDC(m);
@@ -2046,7 +1985,6 @@ void CreateControls() {
     SendMessageW(g_sLogs, BM_SETCHECK, BST_CHECKED, 0);
     g_jSearch = make(L"EDIT", WS_BORDER | ES_AUTOHSCROLL, IDC_J_SEARCH);
     SendMessageW(g_jSearch, EM_LIMITTEXT, 40, 0);
-    SendMessageW(g_jSearch, EM_SETCUEBANNER, TRUE, (LPARAM)L"naam of map");
 }
 
 void FillSettingsGames() {
@@ -2085,8 +2023,8 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             if (LOWORD(wp) == IDC_J_SEARCH && HIWORD(wp) == EN_CHANGE) {
                 wchar_t buf[64];
                 GetWindowTextW(g_jSearch, buf, 64);
-                if (g_search != buf) {
-                    g_search = buf;
+                if (JoinState().search != buf) {
+                    JoinState().search = buf;
                     g_scroll = 0;
                     SaveJoinPrefs();
                     InvalidateRect(h, nullptr, FALSE);
@@ -2402,13 +2340,20 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
 
     std::wstring tab = Env(L"TWOFLY_TAB");
     LoadJoinPrefs();
-    // Background tests: TWOFLY_SORT=<column 0-8>[d] and TWOFLY_JOIN_MODE / _MODDED / _SEARCH (not saved).
-    std::wstring sortEnv = Env(L"TWOFLY_SORT");
-    if (!sortEnv.empty()) g_sortCol = std::max(-1, std::min((int)kCols - 1, _wtoi(sortEnv.c_str()))), g_sortDesc = sortEnv.back() == L'd';
-    if (!Env(L"TWOFLY_JOIN_MODE").empty()) g_fMode = util::N(Env(L"TWOFLY_JOIN_MODE"));
-    if (!Env(L"TWOFLY_JOIN_MODDED").empty()) g_fMod = util::N(Env(L"TWOFLY_JOIN_MODDED"));
-    if (!Env(L"TWOFLY_JOIN_SEARCH").empty()) g_search = Env(L"TWOFLY_JOIN_SEARCH");
-    SetWindowTextW(g_jSearch, g_search.c_str());
+    // Background tests: the JOIN game, and its sort and filters (saved only when the test clicks something):
+    // TWOFLY_JOIN_GAME=<game id|alle>, TWOFLY_SORT=<column key>[:d], TWOFLY_JOIN_FILTER=<key>=<value>;...
+    std::string joinGame = util::N(Env(L"TWOFLY_JOIN_GAME"));
+    if (!joinGame.empty()) g_filter = -1;
+    for (size_t i = 0; i < games::Profiles().size(); ++i)
+        if (joinGame == games::Profiles()[i].id) g_filter = (int)i;
+    auto sortEnv = Split(util::N(Env(L"TWOFLY_SORT")), ':');
+    if (JoinView().Find(join::ColFromKey(sortEnv[0])))
+        JoinState().sort = join::ColFromKey(sortEnv[0]), JoinState().desc = sortEnv.size() > 1;
+    for (const auto& kv : Split(util::N(Env(L"TWOFLY_JOIN_FILTER")), ';')) {
+        size_t eq = kv.find('=');
+        if (eq != std::string::npos) join::SetFilter(JoinView(), &JoinState(), kv.substr(0, eq), kv.substr(eq + 1));
+    }
+    ShowSearch();
     std::wstring src = Env(L"TWOFLY_SOURCE");
     const wchar_t* srcNames[] = {L"alles", L"steam", L"lan", L"internet", L"favorieten"};
     for (int i = 0; i < 5; ++i)

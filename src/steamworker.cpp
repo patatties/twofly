@@ -1,7 +1,8 @@
 // TwoFly.exe --steam-worker <steam_api.dll>
 // A separate process that reads Steam (as Spacewar, AppID 480, like all the games) and prints the
 // lobbies of every known game to stdout, one per line, tab separated:
-//   L <game id> <lobby> <owner> <name> <map> <players> <max> <version> <friend> <connect> <pw>
+//   L <game id> <lobby> <owner> <name> <map> <players> <max> <version> <friend> <connect> <pw> [<key>=<value>...]
+//                          (keys: mode modded races weapons money status; only what the lobby says)
 //   S <status text>
 //   E                      (end of one refresh)
 // A line "R" on stdin asks for a new refresh; end of stdin stops the worker (SteamAPI_Shutdown).
@@ -9,9 +10,11 @@
 // afterwards, without the "Spacewar" session of the launcher getting in the game's way.
 #include <windows.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <set>
 #include <string>
@@ -20,6 +23,7 @@
 
 #include "games.h"
 #include "servers.h"
+#include "util.h"
 
 namespace {
 
@@ -195,50 +199,118 @@ const games::Profile* Classify(u64 lobby) {
     return nullptr;
 }
 
-void PrintLobby(const games::Profile& p, u64 lobby, const std::string& friendName, const std::string& connect) {
-    u64 owner = a.GetLobbyOwner(g_mm, lobby);
-    std::string ownerKey = D(lobby, "owner");
-    if (Numeric(ownerKey)) owner = std::strtoull(ownerKey.c_str(), nullptr, 10);
-    if (owner == g_self) return;
+// Everything TwoFly shows of a lobby, from its data (get), as one "L" line. friendStatus: the friend's rich
+// presence "status" (Generals).
+using Getter = std::function<std::string(const char*)>;
+std::string LobbyLine(const std::string& id, const Getter& get, const std::string& lobby, const std::string& owner,
+                      const std::string& ownerName, int members, const std::string& friendName,
+                      const std::string& connect, const std::string& friendStatus) {
     // A name that people read: the game's own field, else the host's Steam name.
     std::string name;
     for (const char* k : {"name", "hostname", "persona"}) {
-        name = D(lobby, k);
+        name = get(k);
         if (!name.empty()) break;
     }
-    if (name.empty()) {
-        std::string h = D(lobby, "host");
-        if (!Numeric(h)) name = h;
+    std::string host = get("host");
+    if (!host.empty() && !Numeric(host) && (id == "deathrally" || name.empty())) name = host;  // the name in the game
+    std::string players = get("cl");
+    if (players.empty()) players = get("pl");  // CoD2 Online
+    if (players.empty()) players = get("players");
+    if (players.empty()) players = std::to_string(members);
+    std::string max = get("max");
+    size_t slash = players.find('/');  // FIFA 98: "1/8"
+    if (slash != std::string::npos) {
+        max = players.substr(slash + 1);
+        players.resize(slash);
     }
-    std::string ownerName = Clean(a.GetFriendPersonaName(g_friends, owner));
+    std::string ver = get("ver");
+    std::string pw = get("pw");
+    if (pw.empty()) pw = get("pass");
+    std::string extra;
+    auto add = [&extra](const char* key, const std::string& value) {
+        if (!value.empty()) extra += std::string("\t") + key + "=" + value;
+    };
+    if (id == "deathrally") {
+        std::string races = get("races"), weapons = get("weapons");
+        add("races", races);
+        add("weapons", weapons);
+        add("money", get("money"));
+        if (!races.empty()) add("mode", servers::DeathRallyMode(std::atoi(races.c_str()), std::atoi(weapons.c_str())));
+        if (!get("state").empty()) add("status", servers::DeathRallyStatus(get("state") == "racing", get("open") == "1"));
+        max = "4";
+    } else if (id == "generals") {
+        // The lobby is the online lobby of one build, not a game: only a friend's status says that he hosts.
+        bool hosting = friendStatus.rfind("Hosting", 0) == 0;
+        name = hosting ? friendName + "'s game" : "Online-lobby" + (ownerName.empty() ? "" : " (" + ownerName + ")");
+        if (hosting) players.clear();
+        add("status", hosting ? "Open" : "Lobby");
+    } else {
+        std::string mode = get("gt");
+        if (mode.empty()) mode = get("mode");
+        add("mode", servers::ModeName(id, mode));
+    }
+    if (id == "gta2" && !get("state").empty()) {
+        bool running = get("state") == "running";
+        add("status", running ? "Ja" : "Nee");
+        if (running) max = std::to_string(std::atoi(players.c_str()) + std::atoi(get("open").c_str()));
+    }
     if (name.empty()) name = ownerName.empty() ? "Steam-game" : ownerName + "'s game";
+    return "L\t" + id + "\t" + lobby + "\t" + owner + "\t" + name + "\t" + get("map") + "\t" + players + "\t" + max +
+           "\t" + ver + "\t" + friendName + "\t" + connect + "\t" + (pw == "1" ? "1" : "0") + extra;
+}
+
+void PrintLobby(const games::Profile& p, u64 lobby, const std::string& friendName, const std::string& connect,
+                const std::string& friendStatus) {
+    u64 owner = a.GetLobbyOwner(g_mm, lobby);
+    for (const char* k : {"owner", "host", "sid"}) {  // who hosts, as the game itself says it
+        std::string id = D(lobby, k);
+        if (id.size() >= 15 && Numeric(id)) {
+            owner = std::strtoull(id.c_str(), nullptr, 10);
+            break;
+        }
+    }
+    if (owner == g_self) return;
+    std::string ownerName = Clean(a.GetFriendPersonaName(g_friends, owner));
     std::string fname = friendName;
     if (fname.empty() && a.HasFriend(g_friends, owner, kFriendFlagImmediate)) fname = ownerName;
-    std::string players = D(lobby, "cl");
-    if (players.empty()) players = D(lobby, "pl");  // CoD2 Online
-    if (players.empty()) players = D(lobby, "players");
-    if (players.empty()) players = std::to_string(a.GetNumLobbyMembers(g_mm, lobby));
-    std::string ver = D(lobby, "ver");
-    if (ver.empty()) ver = D(lobby, "gzh_ver");
-    std::string pw = D(lobby, "pw");
-    if (pw.empty()) pw = D(lobby, "pass");
-    // Game mode and mod, readable (JOIN columns MODE and MODDED). Our own games run no other mods: "Nee"
-    // unless the lobby says otherwise.
-    std::string id = p.id, mode;
-    if (id == "deathrally") {
-        std::string races = D(lobby, "races");
-        if (!races.empty()) mode = servers::DeathRallyMode(std::atoi(races.c_str()), std::atoi(D(lobby, "weapons").c_str()));
-    } else {
-        mode = D(lobby, "gt");
-        if (mode.empty()) mode = D(lobby, "mode");
-        mode = servers::ModeName(id, mode);
+    Out(LobbyLine(p.id, [lobby](const char* k) { return D(lobby, k); }, std::to_string(lobby), std::to_string(owner),
+                  ownerName, a.GetNumLobbyMembers(g_mm, lobby), fname, connect, friendStatus));
+}
+
+// Background tests without Steam: TWOFLY_TEST_LOBBIES=<file>, one lobby per line:
+// <game id> TAB <friend or empty> TAB <friend's status> TAB <key>=<value> TAB ... (the keys the game sets).
+int TestLobbies(const std::wstring& path) {
+    while (!g_stop) {
+        if (g_refresh.exchange(false)) {
+            std::string text = util::ReadFile(path);
+            int n = 0;
+            for (size_t p = 0; p < text.size();) {
+                size_t e = std::min(text.find('\n', p), text.size());
+                std::string line = text.substr(p, e - p);
+                p = e + 1;
+                while (!line.empty() && line.back() == '\r') line.pop_back();
+                std::vector<std::string> f;
+                for (size_t q = 0;;) {
+                    size_t t = line.find('\t', q);
+                    f.push_back(line.substr(q, t == std::string::npos ? t : t - q));
+                    if (t == std::string::npos) break;
+                    q = t + 1;
+                }
+                if (f.size() < 4) continue;
+                std::map<std::string, std::string> kv;
+                for (size_t i = 3; i < f.size(); ++i) {
+                    size_t eq = f[i].find('=');
+                    if (eq != std::string::npos) kv[f[i].substr(0, eq)] = Clean(f[i].c_str() + eq + 1);
+                }
+                std::string id = std::to_string(90000 + ++n);
+                Out(LobbyLine(f[0], [&kv](const char* k) { return kv.count(k) ? kv[k] : std::string(); }, id, id,
+                              f[1], 1, f[1], "", f[2]));
+            }
+            Out("E");
+        }
+        Sleep(50);
     }
-    std::string fsGame = D(lobby, "fs_game");
-    if (fsGame.empty()) fsGame = D(lobby, "mod");
-    std::string modded = fsGame.empty() ? "Nee" : servers::ModName(fsGame, false);
-    Out(std::string("L\t") + p.id + "\t" + std::to_string(lobby) + "\t" + std::to_string(owner) + "\t" + name + "\t" +
-        D(lobby, "map") + "\t" + players + "\t" + D(lobby, "max") + "\t" + ver + "\t" + fname + "\t" + connect + "\t" +
-        (pw == "1" ? "1" : "0") + "\t" + mode + "\t" + modded);
+    return 0;
 }
 
 void StdinReader() {
@@ -255,6 +327,9 @@ void StdinReader() {
 int RunSteamWorker(const std::wstring& dllPath) {
     g_out = GetStdHandle(STD_OUTPUT_HANDLE);
     std::thread(StdinReader).detach();
+    wchar_t test[MAX_PATH];
+    DWORD len = GetEnvironmentVariableW(L"TWOFLY_TEST_LOBBIES", test, MAX_PATH);
+    if (len && len < MAX_PATH) return TestLobbies(test);
     if (!Load(dllPath)) {
         Out("S\tSteam: steam_api.dll ontbreekt of is te oud");
         Out("E");
@@ -272,7 +347,10 @@ int RunSteamWorker(const std::wstring& dllPath) {
     const auto& profiles = games::Profiles();
     size_t nextQuery = profiles.size();  // index of the next game to ask for; size() = idle
     u64 pending = 0;
-    std::map<u64, std::pair<std::string, std::string>> friendLobbies;  // lobby -> (friend, connect)
+    struct Friend {
+        std::string name, connect, status;
+    };
+    std::map<u64, Friend> friendLobbies;
     std::set<u64> shown;
     DWORD refreshAt = 0;
     while (!g_stop) {
@@ -289,13 +367,15 @@ int RunSteamWorker(const std::wstring& dllPath) {
                 if (!a.GetFriendGamePlayed(g_friends, f, &gi) || (gi.gameId & 0xFFFFFF) != 480) continue;
                 std::string fname = Clean(a.GetFriendPersonaName(g_friends, f));
                 std::string connect = Clean(a.GetFriendRichPresence(g_friends, f, "connect"));
+                std::string status = Clean(a.GetFriendRichPresence(g_friends, f, "status"));
                 if (gi.lobby) {
-                    friendLobbies[gi.lobby] = {fname, connect};
+                    friendLobbies[gi.lobby] = {fname, connect, status};
                     a.RequestLobbyData(g_mm, gi.lobby);
                 } else if (connect.find("-steamJoin") != std::string::npos) {
                     // Generals keeps its game out of the lobby list; the friend's connect string is the way in.
-                    Out("L\tgenerals\t0\t" + std::to_string(f) + "\t" + fname + "'s game\t\t\t\t\t" + fname + "\t" +
-                        connect + "\t0");
+                    bool hosting = status.rfind("Hosting", 0) == 0;
+                    Out("L\tgenerals\t0\t" + std::to_string(f) + "\t" + fname + (hosting ? "'s game" : " (online-lobby)") +
+                        "\t\t\t\t\t" + fname + "\t" + connect + "\t0\tstatus=" + (hosting ? "Open" : "Lobby"));
                 } else if (!connect.empty()) {
                     Out("L\t?\t0\t" + std::to_string(f) + "\t" + fname + " (Spacewar)\t\t\t\t\t" + fname + "\t" +
                         connect + "\t0");
@@ -329,10 +409,10 @@ int RunSteamWorker(const std::wstring& dllPath) {
                         if (!p || !shown.insert(lobby).second) continue;
                         auto it = friendLobbies.find(lobby);
                         if (it != friendLobbies.end()) {
-                            PrintLobby(*p, lobby, it->second.first, it->second.second);
+                            PrintLobby(*p, lobby, it->second.name, it->second.connect, it->second.status);
                             friendLobbies.erase(it);
                         } else {
-                            PrintLobby(*p, lobby, "", "");
+                            PrintLobby(*p, lobby, "", "", "");
                         }
                     }
                 }
@@ -343,7 +423,7 @@ int RunSteamWorker(const std::wstring& dllPath) {
                 auto it = friendLobbies.find(lobby);
                 if (lobby == member && it != friendLobbies.end()) {
                     const games::Profile* p = Classify(lobby);
-                    if (p && shown.insert(lobby).second) PrintLobby(*p, lobby, it->second.first, it->second.second);
+                    if (p && shown.insert(lobby).second) PrintLobby(*p, lobby, it->second.name, it->second.connect, it->second.status);
                     friendLobbies.erase(it);
                 }
             }
