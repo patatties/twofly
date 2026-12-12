@@ -19,6 +19,9 @@
   (de exe uit de GitHub-release), nooit een dev-build. Dat doet alleen de release-agent: VERSION ophogen, bouwen,
   GitHub-release `vX.Y.Z` met `TwoFly.exe`, kopiëren naar beide mappen, en controleren dat OneDrive het bestand
   echt heeft gesynchroniseerd (het staat dan bij Peter tussen de games). Nooit iets starten of testen vanaf `W:`.
+- Alles wat de gebruiker ziet is Engels, ook README en release notes (Peter, 2026-12-12).
+- TwoFly is een tool voor LAN-party's en een uitbreiding voor oude multiplayer games. Zeg nergens dat TwoFly games
+  bevat of levert (Peter, 2026-12-12).
 - Versie zichtbaar: onderaan elk scherm staat `twofly vX.Y.Z`.
 - Auto-update bij starten: `src/update.cpp`, incrementeel via `twofly-manifest.txt` in de laatste release (zie Releasen).
 - Mappen bij Peter: `OneDrive\games\TwoFly.exe` bovenaan, de games in `OneDrive\games\Games\` (CoD4 in
@@ -26,24 +29,28 @@
 - TwoFly sluit of minimaliseert nooit door een actie; alleen de gebruiker sluit het venster. Een draaiende game
   staat in een balk onder de tabs (gevolgd via een job object). De Steam-worker blijft draaien naast een game.
 - Status alleen in `Documenten\My Games\TwoFly` (logs, cache, uitgepakte steam_api.dll, favorites.txt, host.ini,
-  twofly.ini). Niets in het register, niets naast de exe.
+  twofly.ini). Niets in het register, niets naast de exe. Sla taalneutrale ids op (`join::Id`), nooit de tekst op het
+  scherm. De Nederlandse sleutels en waarden van 0.2.3 en ouder blijven leesbaar (`MigrateIni`, `FromOldValue` en
+  `OldColKey` in `src/join.cpp`).
 - Steam: alles als Spacewar (AppID 480). De lobby-tags van de games staan in `src/games.cpp`.
 - JOIN: kolommen en filters per game staan in één tabel bovenin `src/join.cpp`. Alleen wat de game echt meestuurt
   (lobby-keys, LAN-antwoord, getinfo): stuurt een nieuwe game-versie een veld mee, voeg het dan daar toe; nooit een
   waarde verzinnen (leeg = de game zegt het niet).
-- Testen op de achtergrond: `TWOFLY_TESTMODE=1` (geen focus), `TWOFLY_TAB=games|join|host|instellingen`,
-  `TWOFLY_SOURCE=alles|steam|lan|internet|favorieten`, `TWOFLY_HOSTGAME=<game id>`, `TWOFLY_NOUPDATE=1`,
+- Testen op de achtergrond: `TWOFLY_TESTMODE=1` (geen focus), `TWOFLY_TAB=games|join|host|settings`,
+  `TWOFLY_SOURCE=all|steam|lan|internet|favorites`, `TWOFLY_HOSTGAME=<game id>`, `TWOFLY_NOUPDATE=1`,
   `TWOFLY_SCREENSHOT=<bestand.bmp>` met `TWOFLY_SCREENSHOT_SECONDS=<n>` (slaat het venster op en sluit).
-  JOIN-game, sortering en filters voor een test: `TWOFLY_JOIN_GAME=<game id|alle>`, `TWOFLY_SORT=<kolom>[:d]`,
-  `TWOFLY_JOIN_FILTER=<sleutel>=<waarde>;...` (sleutels: `ColKey`/`Toggles` in `src/join.cpp`, plus `zoek`).
+  JOIN-game, sortering en filters voor een test: `TWOFLY_JOIN_GAME=<game id|all>`, `TWOFLY_SORT=<kolom>[:d]`,
+  `TWOFLY_JOIN_FILTER=<sleutel>=<waarde>;...` (sleutels: `ColKey`/`Toggles` in `src/join.cpp`, plus `search`; de
+  Nederlandse namen van 0.2.3 werken ook nog, en `TWOFLY_TAB=instellingen` moet blijven werken: zo herstart 0.2.3 na
+  een update).
   Altijd met `TWOFLY_TEST_DATA=<tijdelijke map>` (in plaats van `My Games\TwoFly`), zodat een test Peters
   favorites.txt en twofly.ini niet raakt. Nep-Steam-lobby's: `TWOFLY_TEST_LOBBIES=<bestand>` (formaat in
   `src/steamworker.cpp`). Een JOIN-screenshot schrijft de lijst ook als `<bestand.bmp>.txt`.
   Start bij een test nooit een game zonder dat de gebruiker erom vraagt.
-  UPDATEN testen: `TWOFLY_TEST_UPDATEGAME=<game id>` met `TWOFLY_TEST_PROFILE_ROOT=<tijdelijke map>` en
+  UPDATE testen: `TWOFLY_TEST_UPDATEGAME=<game id>` met `TWOFLY_TEST_PROFILE_ROOT=<tijdelijke map>` en
   `TWOFLY_TEST_LOCALAPPDATA=<tijdelijke map>`, altijd op een kopie van de game-exe in een tijdelijke map.
 - De games zelf worden niet aangepast vanuit dit repo: TwoFly start ze met de opdrachtregel die ze al kennen.
-  Alleen UPDATEN schrijft in een game, en dan precies wat de eigen updater van die game zou schrijven (`src/gameupdate.cpp`).
+  Alleen UPDATE schrijft in een game, en dan precies wat de eigen updater van die game zou schrijven (`src/gameupdate.cpp`).
 - Bouwen: `powershell -ExecutionPolicy Bypass -File tools\build.ps1` (llvm-mingw, 32-bit, statisch).
 
 ## Releasen
@@ -51,8 +58,8 @@
 Alleen de release-agent doet dit (nooit iets starten of testen vanaf `W:`).
 
 1. `VERSION` ophogen (gewoon `X.Y.Z`, geen `-dev`: dev-builds werken zichzelf nooit bij).
-2. Openingsscherm bijwerken: aantal games en de 'TwoFly bevat'-lijst (`kFeatures` bovenin `src/main.cpp`)
-   passen bij deze release; README ("What each game can do", "Not yet") ook.
+2. Openingsscherm bijwerken: de lijst met wat TwoFly doet (`kFeatures` bovenin `src/main.cpp`) klopt met deze
+   release, en nergens staat dat TwoFly games bevat; README ("What each game can do", "Not yet") ook.
 3. Bouwen: `powershell -ExecutionPolicy Bypass -File tools\build.ps1`.
 4. Manifest: `powershell -ExecutionPolicy Bypass -File tools\make-manifest.ps1` schrijft `dist\twofly-manifest.txt`
    (LF-regeleinden):

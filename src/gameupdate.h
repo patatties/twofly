@@ -1,5 +1,5 @@
 #pragma once
-// UPDATEN on a game card: TwoFly does what each game's own self-updater does, without starting the game.
+// UPDATE on a game card: TwoFly does what each game's own self-updater does, without starting the game.
 //
 // Per game (see gameupdate.cpp for the source each step was taken from):
 //   GTA2, Death Rally  release zip -> My Games\<game>\update\<version> (dplayx.dll / SDL.dll + steam_api.dll),
@@ -24,7 +24,7 @@
 
 namespace gameupdate {
 
-// "" when UPDATEN can work for this game; otherwise a short Dutch reason (shown on the card). File reads only.
+// "" when UPDATE can work for this game; otherwise a short reason (shown on the card). File reads only.
 std::string Blocker(const games::Game& g);
 
 // The version the game itself would run ("" = unknown: the exe scan of games.cpp stays). File reads only.
@@ -33,7 +33,7 @@ std::string LocalVersion(const games::Game& g);
 // CoD4: the launcher's own version ("(launcher v...)" in the exe; "" = unknown or cloud-only). Cached per exe.
 std::string Cod4Launcher(const games::Game& g);
 
-// Blocking (worker thread). progress: 0..100. true: the game is up to date now. msg: short Dutch line.
+// Blocking (worker thread). progress: 0..100. true: the game is up to date now. msg: short line.
 bool Run(const games::Game& g, const std::function<void(int)>& progress, std::string* msg);
 
 // A process whose image is this exe (started outside TwoFly too).

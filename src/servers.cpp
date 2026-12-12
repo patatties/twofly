@@ -119,7 +119,7 @@ struct Job {
     }
     void Done() {
         if (--left) return;
-        std::string st = std::to_string(rows.load()) + " LAN/internet-server" + (rows == 1 ? "" : "s");
+        std::string st = util::Thousands((unsigned long long)rows.load()) + " LAN/internet server" + (rows == 1 ? "" : "s");
         for (const auto& n : notes) st += ", " + n;
         auto* p = new std::string(st);
         if (!PostMessageW(wnd, doneMsg, id, (LPARAM)p)) delete p;
@@ -213,7 +213,7 @@ struct Q3Target {
 void RunQ3(std::shared_ptr<Job> job, std::vector<std::pair<std::string, std::string>> extra) {
     SOCKET s = UdpSocket(0, true, false);
     if (s == INVALID_SOCKET) {
-        job->Note("geen netwerk");
+        job->Note("no network");
         job->Done();
         return;
     }
@@ -233,7 +233,7 @@ void RunQ3(std::shared_ptr<Job> job, std::vector<std::pair<std::string, std::str
     for (const auto& m : kMasters) {
         uint32_t ip;
         if (!Resolve(m.host, &ip)) {
-            util::Log(std::string("servers: master onbereikbaar: ") + m.host);
+            util::Log(std::string("servers: master unreachable: ") + m.host);
             ++unreachable;
             continue;
         }
@@ -257,9 +257,9 @@ void RunQ3(std::shared_ptr<Job> job, std::vector<std::pair<std::string, std::str
         }
         if (done) finished.insert(m->first);
     }
-    util::Log("servers: " + std::to_string(known.size()) + " CoD-adressen van " + std::to_string(masters.size()) +
+    util::Log("servers: " + std::to_string(known.size()) + " CoD addresses from " + std::to_string(masters.size()) +
               " master(s)");
-    if (unreachable == (int)(sizeof kMasters / sizeof kMasters[0])) job->Note("masterservers onbereikbaar");
+    if (unreachable == (int)(sizeof kMasters / sizeof kMasters[0])) job->Note("master servers unreachable");
     for (const auto& e : extra) {
         std::string host;
         uint16_t port;
@@ -413,7 +413,7 @@ void RunGta2(std::shared_ptr<Job> job) {
         auto* row = new Server;
         row->game = "gta2";
         row->source = kLan;
-        row->modded = "Nee";
+        row->modded = "no";
         row->name = name;
         row->max = (int)maxP;
         row->players = (int)curP;
@@ -427,7 +427,7 @@ void RunGta2(std::shared_ptr<Job> job) {
                 row->map = map;
                 row->players = (int)people;
                 if (started) row->max = (int)(people + open);
-                row->status = started ? "Ja" : "Nee";
+                row->status = started ? "yes" : "no";
                 if (r.U32() == 0x31524556) {
                     std::string v = r.WStr();
                     if (r.ok) row->ver = v;
@@ -480,7 +480,7 @@ void RunDeathRally(std::shared_ptr<Job> job) {
         row->money = money;
         if (d[3] == 3 && d.size() > 52) row->pw = d[52] != 0;
         row->mode = DeathRallyMode(row->races, row->weapons);
-        row->modded = "Nee";
+        row->modded = "no";
         row->ver = std::string(d.data() + 36, strnlen(d.data() + 36, 16));
         row->address = row->key = FormatAddress(ip, port);
         job->Post(row);
@@ -494,7 +494,7 @@ void RunDeathRally(std::shared_ptr<Job> job) {
 void RunGenerals(std::shared_ptr<Job> job) {
     SOCKET s = UdpSocket(8086, true, true);
     if (s == INVALID_SOCKET) {
-        util::Log("servers: UDP 8086 bezet, Generals-LAN niet beluisterd");
+        util::Log("servers: UDP 8086 in use, not listening for Generals LAN games");
         job->Done();
         return;
     }
@@ -595,13 +595,13 @@ void RunGenerals(std::shared_ptr<Job> job) {
         auto* row = new Server;
         row->game = "generals";
         row->source = kLan;
-        row->modded = "Nee";
+        row->modded = "no";
         row->name = util::N(gameName);
         row->map = map;
         row->players = humans + computers;
         row->bots = computers;
         row->max = (total ? total : 8) - closed;
-        row->status = inProgress ? "Bezig" : row->players >= row->max ? "Vol" : "Open";
+        row->status = inProgress ? "busy" : row->players >= row->max ? "full" : "open";
         if (!cash.empty()) row->money = std::atoi(cash.c_str());
         if (!limit.empty()) row->superLimit = std::atoi(limit.c_str()) != 0;
         row->address = FormatIp(ip);
@@ -642,10 +642,10 @@ std::string ModeName(const std::string& game, const std::string& raw0) {
 
 std::string DeathRallyMode(int races, int weapons) {
     if (races <= 0) return {};
-    return std::to_string(races) + (races == 1 ? " race, " : " races, ") + (weapons ? "wapens" : "geen wapens");
+    return std::to_string(races) + (races == 1 ? " race, " : " races, ") + (weapons ? "weapons" : "no weapons");
 }
 
-std::string DeathRallyStatus(bool racing, bool open) { return racing ? "Bezig" : open ? "Open" : "Vol"; }
+std::string DeathRallyStatus(bool racing, bool open) { return racing ? "busy" : open ? "open" : "full"; }
 
 std::string ModName(const std::string& fsGame, bool modFlag) {
     std::string g = fsGame;
@@ -654,7 +654,7 @@ std::string ModName(const std::string& fsGame, bool modFlag) {
     std::string leaf = slash == std::string::npos ? g : g.substr(slash + 1);
     std::string l;
     for (char c : leaf) l += (char)tolower((unsigned char)c);
-    if (l.empty() || l == "main") return modFlag && l.empty() ? "Ja" : "Nee";
+    if (l.empty() || l == "main") return modFlag && l.empty() ? "yes" : "no";
     static const std::pair<const char*, const char*> kMods[] = {
         {"rotu", "RotU"},           {"promod", "Promod"},       {"pml", "Promod"},     {"openwarfare", "OpenWarfare"},
         {"open_warfare", "OpenWarfare"}, {"modwarfare", "ModWarfare"}, {"deathrun", "Deathrun"}, {"gungame", "GunGame"},
@@ -764,7 +764,7 @@ std::vector<Favorite> LoadFavorites() {
 }
 
 void SaveFavorites(const std::vector<Favorite>& list) {
-    std::string out = "# twofly: sleutel<TAB>game<TAB>naam<TAB>tijd\n";
+    std::string out = "# twofly: key<TAB>game<TAB>name<TAB>time\n";
     for (const auto& f : list) {
         std::string name = f.name;
         for (char& c : name)

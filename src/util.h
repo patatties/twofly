@@ -8,12 +8,15 @@ namespace util {
 std::wstring W(const std::string& s);
 std::string N(const std::wstring& s);
 
+// 1234567 -> "1,234,567".
+std::string Thousands(unsigned long long v);
+
 // Documents\My Games\TwoFly (created if missing). All state of TwoFly lives here.
 std::wstring DataDir();
 std::wstring ExePath();
 std::wstring ExeDir();
 
-// Folder of twofly.log: DataDir()\logs, or the folder chosen in INSTELLINGEN (twofly.ini, [twofly] logdir).
+// Folder of twofly.log: DataDir()\logs, or the folder chosen in SETTINGS (twofly.ini, [twofly] logdir).
 std::wstring LogDir();
 void SetLogDir(const std::wstring& dir);  // "" = back to the default
 

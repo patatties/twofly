@@ -19,25 +19,25 @@ const std::vector<Profile>& Profiles() {
     static const std::vector<Profile> p = {
         {"cod4", L"Call of Duty 4 Online", L"CoD4*.exe", "cod4-online", "game", "cod4online", L"--play",
          L"", L"",
-         L"Opent de launcher van CoD4: kies daar SERVERS en dan HOST.",
+         L"Opens the CoD4 launcher: choose SERVERS there, then HOST.",
          L"Call of Duty 4 - Modern Warfare\\logs;Call of Duty 4 - Modern Warfare\\main",
          L"Call of Duty 4 - Modern Warfare\\mod-version.txt"},
         {"cod2", L"Call of Duty 2 Online", L"CoD2*.exe", "cod2-online", "game", "cod2online", L"",
-         L"+connect_lobby {lobby}", L"", L"Opent de launcher van CoD2: host daar een server.",
+         L"+connect_lobby {lobby}", L"", L"Opens the CoD2 launcher: host a server there.",
          L"CoD2-Online\\logs;CoD2-Online;CoD2-Online\\main", nullptr, nullptr},
         {"deathrally", L"Death Rally", L"DeathRally*.exe", "death-rally-online", "game", "death-rally-online",
          L"-nolauncher", L"+connect_lobby {lobby}", L"-nolauncher",
-         L"Start Death Rally: kies Multiplayer en host daar.", L"Death Rally;Death Rally\\update", nullptr,
+         L"Starts Death Rally: choose Multiplayer and host there.", L"Death Rally;Death Rally\\update", nullptr,
          L"Death Rally\\update"},
         {"generals", L"Generals Zero Hour Online", L"generals*.exe", "generals-zero-hour-online", "gzh_room", "1",
          L"-nolauncher", L"-steamJoin {account}", L"",
-         L"Start Generals: kies Multiplayer, Online en maak een game aan.",
+         L"Starts Generals: choose Multiplayer, Online and create a game.",
          L"Command and Conquer Generals Zero Hour;Command and Conquer Generals Zero Hour\\Logs", nullptr,
          L"Command and Conquer Generals Zero Hour\\update"},
         {"gta2", L"GTA2 Online", L"GTA2*.exe", "gta2-online", "game", "gta2-online", L"", L"-N",
-         L"", L"Start GTA2: kies Network game en host een game.", L"GTA2;GTA2\\update", nullptr, L"GTA2\\update"},
+         L"", L"Starts GTA2: choose Network game and host a game.", L"GTA2;GTA2\\update", nullptr, L"GTA2\\update"},
         {"fifa98", L"FIFA 98 Online", L"FIFA98*.exe", "fifa98-online", "game", "fifa98-online", L"",
-         L"", L"", L"Start FIFA 98 meteen in de lobby van je eigen wedstrijd.",  // join: SteamJoinArgs (0.3.0)
+         L"", L"", L"Starts FIFA 98 right in the lobby of your own match.",  // join: SteamJoinArgs (0.3.0)
          L"FIFA 98\\logs;FIFA 98;@", L"FIFA 98\\version.txt"},
     };
     return p;
@@ -165,7 +165,7 @@ std::string LatestRelease(const std::string& repo) {
     }
     std::string body;
     if (!util::HttpsGet(L"api.github.com", L"/repos/patatties/" + util::W(repo) + L"/releases?per_page=5", body)) {
-        util::Log("github: geen antwoord voor " + repo);
+        util::Log("github: no answer for " + repo);
         return {};
     }
     size_t k = body.find("\"tag_name\"");
@@ -266,11 +266,11 @@ HANDLE Launch(const Game& g, const std::wstring& args, const std::vector<std::pa
     DWORD err = GetLastError();
     for (const auto& e : env) SetEnvironmentVariableW(e.first.c_str(), nullptr);
     if (!ok) {
-        util::Log("start mislukt (" + std::to_string(err) + "): " + util::N(cmd));
+        util::Log("start failed (" + std::to_string(err) + "): " + util::N(cmd));
         return nullptr;
     }
     if (job && !AssignProcessToJobObject(job, pi.hProcess))
-        util::Log("job: toewijzen mislukt (" + std::to_string(GetLastError()) + "), alleen het eerste proces wordt gevolgd");
+        util::Log("job: assigning failed (" + std::to_string(GetLastError()) + "), only the first process is followed");
     ResumeThread(pi.hThread);
     std::string envText;
     for (const auto& e : env) envText += " " + util::N(e.first) + "=" + (e.first.find(L"PASS") != std::wstring::npos ? "***" : util::N(e.second));
@@ -283,7 +283,7 @@ HANDLE Launch(const Game& g, const std::wstring& args, const std::vector<std::pa
             p = a;
         }
     }
-    util::Log("gestart: " + shown + envText);
+    util::Log("started: " + shown + envText);
     CloseHandle(pi.hThread);
     return pi.hProcess;
 }
@@ -356,64 +356,64 @@ const std::map<std::string, HostForm>& BaseForms() {
         HostForm gta2;
         gta2.name = gta2.map = gta2.type = gta2.pass = true;
         gta2.netEnabled = gta2.whoEnabled = true;
-        gta2.nameLabel = L"Spelersnaam";
+        gta2.nameLabel = L"Player name";
         gta2.nameMax = 15;
         gta2.maps = {{L"1", L"Downtown"},    {L"2", L"Face Off"},    {L"3", L"Hidden surprise"},
                      {L"4", L"Industrial"},  {L"5", L"Residential"}, {L"6", L"Tiny Town"}};
         gta2.types = {{L"frags", L"Frag Game"}, {L"points", L"Points Game"}, {L"tag", L"Tag Game"}};
         gta2.extras = {
-            {"limit", L"Frags/punten",
+            {"limit", L"Frags/points",
              {{L"5", L"5"}, {L"10", L"10"}, {L"15", L"15"}, {L"20", L"20"}, {L"25", L"25"}, {L"30", L"30"},
               {L"50", L"50"}, {L"99", L"99"}}, L"10"},
-            {"time", L"Tijdslimiet",
-             {{L"0", L"Geen"}, {L"5", L"5 min"}, {L"10", L"10 min"}, {L"15", L"15 min"}, {L"20", L"20 min"},
+            {"time", L"Time limit",
+             {{L"0", L"None"}, {L"5", L"5 min"}, {L"10", L"10 min"}, {L"15", L"15 min"}, {L"20", L"20 min"},
               {L"30", L"30 min"}, {L"60", L"60 min"}}, L"0"},
-            {"speed", L"Snelheid", {{L"0", L"Slow"}, {L"1", L"Normal"}, {L"2", L"Fast"}}, L"1"},
-            {"cops", L"Politie", {{L"1", L"Aan"}, {L"0", L"Uit"}}, L"1"},
+            {"speed", L"Speed", {{L"0", L"Slow"}, {L"1", L"Normal"}, {L"2", L"Fast"}}, L"1"},
+            {"cops", L"Police", {{L"1", L"On"}, {L"0", L"Off"}}, L"1"},
             {"bots", L"Bots", {{L"0", L"0"}, {L"1", L"1"}, {L"2", L"2"}, {L"3", L"3"}, {L"4", L"4"}, {L"5", L"5"}}, L"0"},
         };
-        gta2.note = L"GTA2 opent meteen zijn host-lobby met deze instellingen; druk daar op Start.";
+        gta2.note = L"GTA2 opens its host lobby right away with these settings; press Start there.";
         f["gta2"] = gta2;
 
         // Death Rally Online 0.6.0: -host lan|steam -who -name -password -races -money -weapons -tracks
         HostForm dr;
         dr.name = dr.pass = true;
         dr.netEnabled = dr.whoEnabled = true;
-        dr.nameLabel = L"Naam van je coureur";
+        dr.nameLabel = L"Driver name";
         dr.nameMax = 10;
         dr.extras = {
-            {"races", L"Aantal races",
+            {"races", L"Races",
              {{L"1", L"1"}, {L"2", L"2"}, {L"3", L"3"}, {L"4", L"4"}, {L"5", L"5"}, {L"6", L"6"}, {L"7", L"7"},
               {L"8", L"8"}, {L"9", L"9"}}, L"3"},
-            {"money", L"Startgeld",
-             {{L"", L"Zoals in de game"}, {L"500", L"$500"}, {L"1000", L"$1.000"}, {L"2000", L"$2.000"},
-              {L"5000", L"$5.000"}, {L"10000", L"$10.000"}, {L"50000", L"$50.000"}, {L"1000000", L"$1.000.000"}}, L""},
-            {"weapons", L"Wapens", {{L"on", L"Aan"}, {L"off", L"Uit"}}, L"on"},
-            {"tracks", L"Banen (optioneel)", {}, L"", L"nummers 0-17, bv. 3,7,1; leeg = willekeurig", 60},
+            {"money", L"Starting cash",
+             {{L"", L"As set in the game"}, {L"500", L"$500"}, {L"1000", L"$1,000"}, {L"2000", L"$2,000"},
+              {L"5000", L"$5,000"}, {L"10000", L"$10,000"}, {L"50000", L"$50,000"}, {L"1000000", L"$1,000,000"}}, L""},
+            {"weapons", L"Weapons", {{L"on", L"On"}, {L"off", L"Off"}}, L"on"},
+            {"tracks", L"Tracks (optional)", {}, L"", L"numbers 0-17, e.g. 3,7,1; empty = random", 60},
         };
-        dr.note = L"Death Rally gaat meteen naar de wachtkamer; Enter start de race.";
+        dr.note = L"Death Rally goes straight to the waiting room; Enter starts the race.";
         f["deathrally"] = dr;
 
         HostForm gen;
-        gen.note = L"Nu: kies in de game Multiplayer en maak daar een game aan.";
+        gen.note = L"For now: choose Multiplayer in the game and create a game there.";
         f["generals"] = gen;
 
         // FIFA 98 Online 0.3.0: -host lan|steam -who all|friends -name; 0.4.0: also -who private
         HostForm fifa;
         fifa.name = true;
         fifa.netEnabled = fifa.whoEnabled = true;
-        fifa.nameLabel = L"Spelersnaam";
-        fifa.note = L"FIFA 98 opent meteen de lobby van je wedstrijd. Een wachtwoord kent FIFA 98 niet.";
+        fifa.nameLabel = L"Player name";
+        fifa.note = L"FIFA 98 opens the lobby of your match right away. FIFA 98 has no passwords.";
         f["fifa98"] = fifa;
 
-        // Every game: the same Netwerk and Wie mag joinen lists; what a game cannot do is marked per game below.
+        // Every game: the same Network and Who can join lists; what a game cannot do is marked per game below.
         for (auto& kv : f) {
             HostForm& h = kv.second;
             h.nets = {{L"lan", L"LAN"}, {L"steam", L"Steam"}};
             bool invite = kv.first == "cod4" || kv.first == "deathrally" || kv.first == "fifa98";
-            h.whos = {{L"all", L"Iedereen"},
-                      {L"friends", L"Alleen vrienden"},
-                      {L"invite", invite ? L"Alleen op uitnodiging" : L"Alleen op uitnodiging (kan nog niet)", invite}};
+            h.whos = {{L"all", L"Everyone"},
+                      {L"friends", L"Friends only"},
+                      {L"invite", invite ? L"Invite only" : L"Invite only (not yet)", invite}};
         }
         return f;
     }();
@@ -470,7 +470,7 @@ HostForm HostFormFor(const Game& g) {
     if (it == BaseForms().end()) return {};
     HostForm h = it->second;
     if (g.profile->id == std::string("fifa98") && !InviteOnly(g))
-        h.whos.back() = {L"invite", L"Alleen op uitnodiging (vanaf 0.4.0)", false};
+        h.whos.back() = {L"invite", L"Invite only (from 0.4.0)", false};
     if (HostSwitches(g)) return h;
     std::string id = g.profile->id;
     if (id == "cod4") {  // old launcher: always LAN + public Steam
@@ -479,13 +479,13 @@ HostForm HostFormFor(const Game& g) {
     } else if (id == "gta2") {  // old GTA2: password only, the rest as last chosen in GTA2
         h.name = h.map = h.type = false;
         h.extras.clear();
-        h.note = L"GTA2 opent meteen zijn host-lobby. Map, speltype, politie, tijd en bots kies je daar "
-                 L"(of vooraf in GTA2 Manager); je spelersnaam is de servernaam.";
+        h.note = L"GTA2 opens its host lobby right away. Choose map, game type, police, time and bots there "
+                 L"(or beforehand in GTA2 Manager); your player name is the server name.";
     } else {  // Death Rally, FIFA 98 before their switches: the game opens, host in its own menu
         h.name = h.map = h.type = h.max = h.pass = h.netEnabled = h.whoEnabled = false;
         h.extras.clear();
-        h.note = id == "deathrally" ? L"Nu: kies in de game Multiplayer en \"Initialize A New Game\"."
-                                    : L"Nu: kies in de game een netwerkwedstrijd.";
+        h.note = id == "deathrally" ? L"For now: choose Multiplayer and \"Initialize A New Game\" in the game."
+                                    : L"For now: choose a network match in the game.";
     }
     return h;
 }
@@ -515,32 +515,32 @@ std::wstring HostNetNote(const Game& g, const std::wstring& net, const std::wstr
     std::string id = g.profile->id;
     bool lan = net == L"lan", fresh = HostSwitches(g);
     const char* need = SwitchVersion(id);
-    std::wstring update = need ? L"Werk " + ShortName(id) + L" bij (" + util::W(need) + L" of nieuwer)" : L"";
+    std::wstring update = need ? L"Update " + ShortName(id) + L" to " + util::W(need) + L" or newer" : L"";
     if (id == "cod4") {
         if (!fresh)
-            return L"Deze CoD4 host altijd op LAN en Steam (openbaar), wat je hier ook kiest. " + update +
-                   L" voor deze keuze.";
-        return lan ? L"Alleen LAN: geen Steam-lobby." : L"";
+            return L"This CoD4 always hosts on LAN and Steam (public), whatever you choose here. " + update +
+                   L" to make this choice work.";
+        return lan ? L"LAN only: no Steam lobby." : L"";
     }
     if (id == "gta2" && !fresh) {
-        static const wchar_t* names[] = {L"LAN", L"Steam (iedereen)", L"Steam (alleen vrienden)"};
+        static const wchar_t* names[] = {L"LAN", L"Steam (everyone)", L"Steam (friends only)"};
         int want = lan ? 0 : (who == L"friends" ? 2 : 1);
         int cur = Gta2Protocol();
         if (cur < 0)
-            return L"GTA2 host via de verbinding die je het laatst in GTA2 zelf koos. " + update +
-                   L" om hem hier te kiezen.";
-        if (cur == want) return std::wstring(L"GTA2 host via ") + names[cur] + L": zo staat het nu in GTA2.";
-        return std::wstring(L"GTA2 host nog via ") + names[cur] + L". Kies " + names[want] +
-               L" een keer in GTA2 zelf (Network game), of " + (update.empty() ? L"" : L"w" + update.substr(1)) + L".";
+            return L"GTA2 hosts over the connection you last chose in GTA2 itself. " + update +
+                   L" to choose it here.";
+        if (cur == want) return std::wstring(L"GTA2 hosts over ") + names[cur] + L": that is how GTA2 is set now.";
+        return std::wstring(L"GTA2 still hosts over ") + names[cur] + L". Choose " + names[want] +
+               L" once in GTA2 itself (Network game), or u" + update.substr(1) + L".";
     }
-    if ((id == "deathrally" || id == "fifa98") && !fresh) return update + L" om vanaf TwoFly te hosten.";
-    if (id == "generals") return L"Komt zodra Generals hosten vanaf TwoFly ondersteunt.";
-    if (lan) return L"Alleen LAN: je game staat niet op Steam.";
+    if ((id == "deathrally" || id == "fifa98") && !fresh) return update + L" to host from TwoFly.";
+    if (id == "generals") return L"Coming as soon as Generals supports hosting from TwoFly.";
+    if (lan) return L"LAN only: your game is not on Steam.";
     if (id == "fifa98")
-        return InviteOnly(g) ? L"" : L"Alleen op uitnodiging kan vanaf FIFA 98 0.4.0.";
+        return InviteOnly(g) ? L"" : L"Invite only works from FIFA 98 0.4.0.";
     auto it = BaseForms().find(id);
     if (it != BaseForms().end() && !it->second.whos.empty() && !it->second.whos.back().ok)
-        return L"Alleen op uitnodiging kan " + ShortName(id) + L" nog niet.";
+        return ShortName(id) + L" cannot host invite-only games yet.";
     return {};
 }
 

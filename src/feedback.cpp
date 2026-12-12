@@ -125,7 +125,7 @@ bool Send(const std::string& text, const std::wstring& zipPath, std::string* err
     if (!zipPath.empty()) {
         std::string zip = util::ReadFile(zipPath);
         if (zip.size() > 9 * 1024 * 1024) {
-            *err = "logs te groot";
+            *err = "logs too large";
             return false;
         }
         body += "--" + boundary +
@@ -139,7 +139,7 @@ bool Send(const std::string& text, const std::wstring& zipPath, std::string* err
         std::string dump = "POST " + util::N(url.substr(0, url.find(L"/webhooks/") + 10)) + "...\r\n" +
                            "Content-Type: multipart/form-data; boundary=" + boundary + "\r\n\r\n" + body;
         util::WriteFile(util::DataDir() + L"\\feedback-dryrun.txt", dump);
-        util::Log("feedback: dry-run, " + std::to_string(body.size()) + " bytes naar feedback-dryrun.txt");
+        util::Log("feedback: dry-run, " + std::to_string(body.size()) + " bytes to feedback-dryrun.txt");
         return true;
     }
 
@@ -151,7 +151,7 @@ bool Send(const std::string& text, const std::wstring& zipPath, std::string* err
     uc.lpszUrlPath = path;
     uc.dwUrlPathLength = 512;
     if (!WinHttpCrackUrl(url.c_str(), 0, 0, &uc)) {
-        *err = "ongeldige webhook";
+        *err = "invalid webhook";
         return false;
     }
     HINTERNET s = WinHttpOpen(L"twofly-feedback", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME,
@@ -160,7 +160,7 @@ bool Send(const std::string& text, const std::wstring& zipPath, std::string* err
         s = WinHttpOpen(L"twofly-feedback", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
                         WINHTTP_NO_PROXY_BYPASS, 0);
     if (!s) {
-        *err = "geen netwerk";
+        *err = "no network";
         return false;
     }
     WinHttpSetTimeouts(s, 5000, 5000, 60000, 30000);
@@ -180,8 +180,8 @@ bool Send(const std::string& text, const std::wstring& zipPath, std::string* err
     if (c) WinHttpCloseHandle(c);
     WinHttpCloseHandle(s);
     bool ok = status >= 200 && status < 300;
-    if (!ok) *err = status ? "Discord gaf code " + std::to_string(status) : std::string("geen verbinding met Discord");
-    util::Log(ok ? "feedback verstuurd" : "feedback versturen mislukt: " + *err);
+    if (!ok) *err = status ? "Discord answered with code " + std::to_string(status) : std::string("no connection to Discord");
+    util::Log(ok ? "feedback sent" : "sending feedback failed: " + *err);
     return ok;
 }
 

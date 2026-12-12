@@ -23,12 +23,12 @@ enum class Result { Offline, UpToDate, FilesUpdated, Restarting, Failed, Skipped
 void CleanupOld();
 
 // Blocking: fetch the manifest, update files and the exe. On Restarting a new TwoFly has been started and the
-// caller should exit (mayRestart() false: the new exe runs next time). message: a short Dutch line for the footer/log.
-// userClick: started from the INSTELLINGEN tab (then TWOFLY_SELFUPDATED does not block it).
+// caller should exit (mayRestart() false: the new exe runs next time). message: a short line for the footer/log.
+// userClick: started from the SETTINGS tab (then TWOFLY_SELFUPDATED does not block it).
 Result Run(const std::string& currentVersion, const std::function<bool()>& mayRestart, std::string* message,
            bool userClick = false);
 
-// Only fetches the manifest: newest version (and the feedback webhook) for the INSTELLINGEN tab.
+// Only fetches the manifest: newest version (and the feedback webhook) for the SETTINGS tab.
 bool Check(std::string* latest);
 std::string LatestVersion();  // "" until a manifest was read
 std::string FeedbackUrl();    // "" = use the built-in webhook

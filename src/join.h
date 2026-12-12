@@ -25,15 +25,16 @@ enum Col {
 
 enum FilterKind {
     kNoFilter,
-    kMenu,     // "Alle" or one of the values in the list
-    kModMenu,  // the same, plus "Ja" (any mod)
-    kAtMost    // "Alle" or a highest value (ping); rows that do not know the value stay
+    kMenu,     // "All" or one of the values in the list
+    kModMenu,  // the same, plus "yes" (any mod) and "no"
+    kAtMost    // "All" or a highest value (ping); rows that do not know the value stay
 };
 
 enum Toggle { kNotFull = 1, kNotEmpty = 2, kNoPassword = 4, kNoBots = 8 };
 struct ToggleInfo {
     Toggle bit;
-    const char* key;  // twofly.ini and TWOFLY_JOIN_FILTER
+    const char* key;     // twofly.ini and TWOFLY_JOIN_FILTER
+    const char* oldKey;  // the same up to 0.2.3 (Dutch), still read
     const wchar_t* label;
 };
 const std::vector<ToggleInfo>& Toggles();
@@ -49,45 +50,54 @@ struct Column {
 };
 
 struct View {
-    const char* id;  // profile id, "alle" for all games
+    const char* id;  // profile id, "all" for all games
     std::vector<Column> columns;
     int toggles;             // Toggle bits that make sense for this game
     const wchar_t* searchCue;
     const Column* Find(Col c) const;
 };
 
-// The columns and filters of a game ("" or unknown: those of "alle").
+// The columns and filters of a game ("" or unknown: those of "all").
 const View& ViewOf(const std::string& game);
 
 // Sort and filters of one view, remembered in twofly.ini [join.<view id>].
 struct State {
     Col sort = kNoCol;  // none: most players, then lowest ping
     bool desc = false;
-    std::map<Col, std::string> pick;  // menu filters
+    std::map<Col, std::string> pick;  // menu filters: the Id() to show
     int toggles = 0;
     std::wstring search;  // part of a name or map
 
     void ClearFilters();
 };
 
-const char* ColKey(Col c);          // "spelers", "ping", ...
-Col ColFromKey(const std::string& key);
+const char* ColKey(Col c);                // "players", "ping", ...
+Col ColFromKey(const std::string& key);  // also the Dutch keys of 0.2.3 and older
 
-// Text in the list, "" = the game did not say. Menu filters compare with this text.
+// The value as filters compare and twofly.ini saves it, never a translated text: "yes"/"no", "on"/"off", "10000",
+// "open"/"full"/"busy"/"lobby", a map or mod name. "" = the game did not say.
+std::string Id(const Row& r, Col c);
+// How such a value is shown: "Yes", "$10,000", ...
+std::string Label(Col c, const std::string& id);
+// Text in the list: the label of the row's Id().
 std::string Value(const Row& r, Col c);
 
 // Whether any filter that this view has is on (the source and game choices do not count).
 bool Active(const View& v, const State& s);
 bool Matches(const View& v, const State& s, const Row& r);
 
-// What the menu of a column offers, sorted: the values in these rows.
+// What the menu of a column offers, sorted: the ids in these rows.
 std::vector<std::string> Choices(const std::vector<Row>& rows, Col c);
 
 // Sorts in place: friends on top (unless sorting by friend), unknown values last in both directions.
 void Sort(const State& s, std::vector<Row>* rows);
 
-// Reads "key=value;key=value" (column keys, toggle keys, "zoek") into s; what the view does not have is ignored.
-void SetFilter(const View& v, State* s, const std::string& key, const std::string& value);
+// Reads "key=value;key=value" (column keys, toggle keys, "search") into s; what the view does not have is ignored.
+// Keys and values written by the Dutch versions (up to 0.2.3) work too.
+void SetFilter(const View& v, State* s, const std::string& key, const std::string& text);
+
+// Once at start: the sections and keys of twofly.ini from 0.2.3 and older get their new names (values: SetFilter).
+void MigrateIni();
 
 State Load(const View& v);
 void Save(const View& v, const State& s);

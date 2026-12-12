@@ -241,9 +241,9 @@ std::string LobbyLine(const std::string& id, const Getter& get, const std::strin
     } else if (id == "generals") {
         // The lobby is the online lobby of one build, not a game: only a friend's status says that he hosts.
         bool hosting = friendStatus.rfind("Hosting", 0) == 0;
-        name = hosting ? friendName + "'s game" : "Online-lobby" + (ownerName.empty() ? "" : " (" + ownerName + ")");
+        name = hosting ? friendName + "'s game" : "Online lobby" + (ownerName.empty() ? "" : " (" + ownerName + ")");
         if (hosting) players.clear();
-        add("status", hosting ? "Open" : "Lobby");
+        add("status", hosting ? "open" : "lobby");
     } else {
         std::string mode = get("gt");
         if (mode.empty()) mode = get("mode");
@@ -251,10 +251,10 @@ std::string LobbyLine(const std::string& id, const Getter& get, const std::strin
     }
     if (id == "gta2" && !get("state").empty()) {
         bool running = get("state") == "running";
-        add("status", running ? "Ja" : "Nee");
+        add("status", running ? "yes" : "no");
         if (running) max = std::to_string(std::atoi(players.c_str()) + std::atoi(get("open").c_str()));
     }
-    if (name.empty()) name = ownerName.empty() ? "Steam-game" : ownerName + "'s game";
+    if (name.empty()) name = ownerName.empty() ? "Steam game" : ownerName + "'s game";
     return "L\t" + id + "\t" + lobby + "\t" + owner + "\t" + name + "\t" + get("map") + "\t" + players + "\t" + max +
            "\t" + ver + "\t" + friendName + "\t" + connect + "\t" + (pw == "1" ? "1" : "0") + extra;
 }
@@ -331,18 +331,18 @@ int RunSteamWorker(const std::wstring& dllPath) {
     DWORD len = GetEnvironmentVariableW(L"TWOFLY_TEST_LOBBIES", test, MAX_PATH);
     if (len && len < MAX_PATH) return TestLobbies(test);
     if (!Load(dllPath)) {
-        Out("S\tSteam: steam_api.dll ontbreekt of is te oud");
+        Out("S\tSteam: steam_api.dll is missing or too old");
         Out("E");
         while (!g_stop) Sleep(200);
         return 1;
     }
     if (!Init()) {
-        Out("S\tSteam draait niet of je bent niet ingelogd: start Steam om lobby's te zien");
+        Out("S\tSteam is not running or you are not signed in: start Steam to see lobbies");
         Out("E");
         while (!g_stop) Sleep(200);
         return 1;
     }
-    Out(std::string("S\tSteam: ingelogd als ") + Clean(a.GetPersonaName(g_friends)));
+    Out(std::string("S\tSteam: signed in as ") + Clean(a.GetPersonaName(g_friends)));
 
     const auto& profiles = games::Profiles();
     size_t nextQuery = profiles.size();  // index of the next game to ask for; size() = idle
@@ -374,8 +374,8 @@ int RunSteamWorker(const std::wstring& dllPath) {
                 } else if (connect.find("-steamJoin") != std::string::npos) {
                     // Generals keeps its game out of the lobby list; the friend's connect string is the way in.
                     bool hosting = status.rfind("Hosting", 0) == 0;
-                    Out("L\tgenerals\t0\t" + std::to_string(f) + "\t" + fname + (hosting ? "'s game" : " (online-lobby)") +
-                        "\t\t\t\t\t" + fname + "\t" + connect + "\t0\tstatus=" + (hosting ? "Open" : "Lobby"));
+                    Out("L\tgenerals\t0\t" + std::to_string(f) + "\t" + fname + (hosting ? "'s game" : " (online lobby)") +
+                        "\t\t\t\t\t" + fname + "\t" + connect + "\t0\tstatus=" + (hosting ? "open" : "lobby"));
                 } else if (!connect.empty()) {
                     Out("L\t?\t0\t" + std::to_string(f) + "\t" + fname + " (Spacewar)\t\t\t\t\t" + fname + "\t" +
                         connect + "\t0");

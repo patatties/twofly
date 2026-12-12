@@ -3,6 +3,7 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cstdlib>
 #include <cstring>
 
@@ -27,84 +28,84 @@ namespace join {
 // - FIFA 98: Steam: name mode players ver. No password, no map; LAN games send no details and are not listed.
 const View& ViewOf(const std::string& game) {
     static const std::vector<View> views = {
-        {"alle",
+        {"all",
          {{kGame, L"GAME", 84, 74, 0, 9},
-          {kName, L"NAAM", 250, 150, 3, 9},
+          {kName, L"NAME", 250, 150, 3, 9},
           {kMap, L"MAP", 140, 90, 1, 6},
-          {kMode, L"SPELTYPE", 130, 90, 1, 5},
-          {kPlayers, L"SPELERS", 76, 74, 0, 8},
+          {kMode, L"GAME TYPE", 130, 90, 1, 5},
+          {kPlayers, L"PLAYERS", 76, 74, 0, 8},
           {kPing, L"PING", 56, 52, 0, 4},
-          {kSource, L"BRON", 72, 64, 0, 7},
-          {kFriend, L"VRIEND", 110, 70, 0, 3}},
-         kNotFull | kNotEmpty | kNoPassword, L"naam of map"},
+          {kSource, L"SOURCE", 72, 64, 0, 7},
+          {kFriend, L"FRIEND", 110, 70, 0, 3}},
+         kNotFull | kNotEmpty | kNoPassword, L"name or map"},
         {"cod4",
-         {{kName, L"NAAM", 200, 130, 3, 9},
+         {{kName, L"NAME", 200, 130, 3, 9},
           {kMap, L"MAP", 130, 90, 1, 8, kMenu, L"Map"},
-          {kMode, L"SPELTYPE", 96, 82, 0, 8, kMenu, L"Speltype"},
+          {kMode, L"GAME TYPE", 96, 82, 0, 8, kMenu, L"Game type"},
           {kMod, L"MOD", 96, 70, 0, 7, kModMenu, L"Mod"},
-          {kPlayers, L"SPELERS", 76, 74, 0, 9},
+          {kPlayers, L"PLAYERS", 76, 74, 0, 9},
           {kBots, L"BOTS", 56, 54, 0, 4},
           {kPing, L"PING", 54, 52, 0, 6, kAtMost, L"Ping"},
-          {kPass, L"WW", 44, 40, 0, 5},
-          {kVersion, L"VERSIE", 66, 64, 0, 3, kMenu, L"Versie"},
-          {kFriend, L"VRIEND", 76, 66, 0, 2},
-          {kSource, L"BRON", 66, 62, 0, 7}},
-         kNotFull | kNotEmpty | kNoPassword | kNoBots, L"naam of map"},
+          {kPass, L"PW", 44, 40, 0, 5},
+          {kVersion, L"VERSION", 66, 64, 0, 3, kMenu, L"Version"},
+          {kFriend, L"FRIEND", 76, 66, 0, 2},
+          {kSource, L"SOURCE", 66, 62, 0, 7}},
+         kNotFull | kNotEmpty | kNoPassword | kNoBots, L"name or map"},
         {"cod2",
-         {{kName, L"NAAM", 210, 130, 3, 9},
+         {{kName, L"NAME", 210, 130, 3, 9},
           {kMap, L"MAP", 130, 90, 1, 8, kMenu, L"Map"},
-          {kMode, L"SPELTYPE", 100, 82, 0, 8, kMenu, L"Speltype"},
+          {kMode, L"GAME TYPE", 100, 82, 0, 8, kMenu, L"Game type"},
           {kMod, L"MOD", 110, 70, 0, 7, kModMenu, L"Mod"},
-          {kPlayers, L"SPELERS", 76, 74, 0, 9},
+          {kPlayers, L"PLAYERS", 76, 74, 0, 9},
           {kPing, L"PING", 54, 52, 0, 6, kAtMost, L"Ping"},
-          {kPass, L"WW", 44, 40, 0, 5},
-          {kVersion, L"VERSIE", 70, 64, 0, 3, kMenu, L"Versie"},
-          {kFriend, L"VRIEND", 90, 66, 0, 2},
-          {kSource, L"BRON", 66, 62, 0, 7}},
-         kNotFull | kNotEmpty | kNoPassword, L"naam of map"},
+          {kPass, L"PW", 44, 40, 0, 5},
+          {kVersion, L"VERSION", 70, 64, 0, 3, kMenu, L"Version"},
+          {kFriend, L"FRIEND", 90, 66, 0, 2},
+          {kSource, L"SOURCE", 66, 62, 0, 7}},
+         kNotFull | kNotEmpty | kNoPassword, L"name or map"},
         {"deathrally",
          {{kName, L"HOST", 180, 120, 3, 9},
           {kRaces, L"RACES", 70, 64, 0, 8, kMenu, L"Races"},
-          {kMoney, L"STARTGELD", 104, 94, 0, 7, kMenu, L"Startgeld"},
-          {kWeapons, L"WAPENS", 80, 74, 0, 7, kMenu, L"Wapens"},
-          {kPlayers, L"SPELERS", 78, 74, 0, 9},
+          {kMoney, L"CASH", 104, 94, 0, 7, kMenu, L"Starting cash"},
+          {kWeapons, L"WEAPONS", 80, 74, 0, 7, kMenu, L"Weapons"},
+          {kPlayers, L"PLAYERS", 78, 74, 0, 9},
           {kStatus, L"STATUS", 80, 70, 0, 6, kMenu, L"Status"},
-          {kPass, L"WW", 48, 40, 0, 5},
-          {kVersion, L"VERSIE", 76, 64, 0, 4, kMenu, L"Versie"},
-          {kFriend, L"VRIEND", 110, 66, 1, 2},
-          {kSource, L"BRON", 66, 56, 0, 5}},
-         kNotFull | kNoPassword, L"naam"},
+          {kPass, L"PW", 48, 40, 0, 5},
+          {kVersion, L"VERSION", 76, 64, 0, 4, kMenu, L"Version"},
+          {kFriend, L"FRIEND", 110, 66, 1, 2},
+          {kSource, L"SOURCE", 66, 56, 0, 5}},
+         kNotFull | kNoPassword, L"name"},
         {"generals",
-         {{kName, L"NAAM", 190, 120, 3, 9},
+         {{kName, L"NAME", 190, 120, 3, 9},
           {kMap, L"MAP", 170, 100, 2, 8, kMenu, L"Map"},
-          {kMoney, L"STARTGELD", 100, 94, 0, 7, kMenu, L"Startgeld"},
-          {kSuper, L"SUPERWAPENS", 116, 112, 0, 6, kMenu, L"Superwapens"},
-          {kPlayers, L"SPELERS", 76, 74, 0, 9},
+          {kMoney, L"CASH", 100, 94, 0, 7, kMenu, L"Starting cash"},
+          {kSuper, L"SUPERWEAPONS", 116, 112, 0, 6, kMenu, L"Superweapons"},
+          {kPlayers, L"PLAYERS", 76, 74, 0, 9},
           {kBots, L"BOTS", 56, 54, 0, 3},
           {kStatus, L"STATUS", 76, 66, 0, 7, kMenu, L"Status"},
-          {kPass, L"WW", 44, 40, 0, 4},
-          {kFriend, L"VRIEND", 90, 66, 0, 2},
-          {kSource, L"BRON", 60, 54, 0, 5}},
-         kNotFull | kNoPassword, L"naam of map"},
+          {kPass, L"PW", 44, 40, 0, 4},
+          {kFriend, L"FRIEND", 90, 66, 0, 2},
+          {kSource, L"SOURCE", 60, 54, 0, 5}},
+         kNotFull | kNoPassword, L"name or map"},
         {"gta2",
-         {{kName, L"NAAM", 200, 130, 3, 9},
+         {{kName, L"NAME", 200, 130, 3, 9},
           {kMap, L"MAP", 170, 100, 2, 8, kMenu, L"Map"},
-          {kMode, L"SPELTYPE", 110, 84, 0, 7, kMenu, L"Speltype"},
-          {kPlayers, L"SPELERS", 76, 74, 0, 9},
-          {kStatus, L"GESTART", 80, 78, 0, 6, kMenu, L"Gestart"},
-          {kPass, L"WW", 48, 40, 0, 5},
-          {kVersion, L"VERSIE", 76, 64, 0, 4, kMenu, L"Versie"},
-          {kFriend, L"VRIEND", 100, 66, 0, 2},
-          {kSource, L"BRON", 62, 54, 0, 5}},
-         kNotFull | kNoPassword, L"naam of map"},
+          {kMode, L"GAME TYPE", 110, 84, 0, 7, kMenu, L"Game type"},
+          {kPlayers, L"PLAYERS", 76, 74, 0, 9},
+          {kStatus, L"STARTED", 80, 78, 0, 6, kMenu, L"Started"},
+          {kPass, L"PW", 48, 40, 0, 5},
+          {kVersion, L"VERSION", 76, 64, 0, 4, kMenu, L"Version"},
+          {kFriend, L"FRIEND", 100, 66, 0, 2},
+          {kSource, L"SOURCE", 62, 54, 0, 5}},
+         kNotFull | kNoPassword, L"name or map"},
         {"fifa98",
          {{kName, L"HOST", 220, 130, 2, 9},
-          {kMode, L"WEDSTRIJDTYPE", 180, 130, 1, 8, kMenu, L"Wedstrijdtype"},
-          {kPlayers, L"SPELERS", 90, 74, 0, 9},
-          {kVersion, L"VERSIE", 90, 64, 0, 5, kMenu, L"Versie"},
-          {kFriend, L"VRIEND", 140, 66, 1, 3},
-          {kSource, L"BRON", 70, 56, 0, 5}},
-         kNotFull, L"naam"},
+          {kMode, L"MATCH TYPE", 180, 130, 1, 8, kMenu, L"Match type"},
+          {kPlayers, L"PLAYERS", 90, 74, 0, 9},
+          {kVersion, L"VERSION", 90, 64, 0, 5, kMenu, L"Version"},
+          {kFriend, L"FRIEND", 140, 66, 1, 3},
+          {kSource, L"SOURCE", 70, 56, 0, 5}},
+         kNotFull, L"name"},
     };
     for (const auto& v : views)
         if (game == v.id) return v;
@@ -113,10 +114,10 @@ const View& ViewOf(const std::string& game) {
 
 const std::vector<ToggleInfo>& Toggles() {
     static const std::vector<ToggleInfo> t = {
-        {kNotFull, "nietvol", L"Niet vol"},
-        {kNotEmpty, "nietleeg", L"Niet leeg"},
-        {kNoBots, "zonderbots", L"Zonder bots"},
-        {kNoPassword, "zonderww", L"Zonder wachtwoord"},
+        {kNotFull, "notfull", "nietvol", L"Not full"},
+        {kNotEmpty, "notempty", "nietleeg", L"Not empty"},
+        {kNoBots, "nobots", "zonderbots", L"No bots"},
+        {kNoPassword, "nopassword", "zonderww", L"No password"},
     };
     return t;
 }
@@ -128,15 +129,23 @@ const Column* View::Find(Col c) const {
 }
 
 const char* ColKey(Col c) {
-    static const char* const keys[kColCount] = {"game",   "naam",  "map",       "mode",   "mod",         "spelers",
-                                                "bots",   "ping",  "ww",        "races",  "startgeld",   "wapens",
+    static const char* const keys[kColCount] = {"game",         "name",   "map",     "mode",   "mod",   "players",
+                                                "bots",         "ping",   "password", "races", "money", "weapons",
+                                                "superweapons", "status", "version", "friend", "source"};
+    return c >= 0 && c < kColCount ? keys[c] : "";
+}
+
+// The Dutch keys of 0.2.3 and older (twofly.ini, test switches).
+static const char* OldColKey(Col c) {
+    static const char* const keys[kColCount] = {"game",        "naam",   "map",    "mode",   "mod",       "spelers",
+                                                "bots",        "ping",   "ww",     "races",  "startgeld", "wapens",
                                                 "superwapens", "status", "versie", "vriend", "bron"};
     return c >= 0 && c < kColCount ? keys[c] : "";
 }
 
 Col ColFromKey(const std::string& key) {
     for (int c = 0; c < kColCount; ++c)
-        if (key == ColKey((Col)c)) return (Col)c;
+        if (key == ColKey((Col)c) || key == OldColKey((Col)c)) return (Col)c;
     return kNoCol;
 }
 
@@ -153,11 +162,21 @@ const char* ShortName(const std::string& id) {
 
 namespace {
 
-// $10.000, as in the HOST form
-std::string Money(int v) {
-    std::string d = std::to_string(v);
-    for (int i = (int)d.size() - 3; i > 0; i -= 3) d.insert((size_t)i, ".");
-    return "$" + d;
+// A filter value as TwoFly 0.2.3 and older saved it (the Dutch text in the list) -> the id used now.
+std::string FromOldValue(Col c, const std::string& v) {
+    if (c == kMoney) {  // "$10.000"
+        std::string digits;
+        for (char ch : v)
+            if (ch >= '0' && ch <= '9') digits += ch;
+        return digits;
+    }
+    if (c != kMod && c != kWeapons && c != kSuper && c != kStatus) return v;
+    static const std::pair<const char*, const char*> names[] = {
+        {"Ja", "yes"},   {"Nee", "no"},         {"Aan", "on"},   {"Uit", "off"},    {"Beperkt", "limited"},
+        {"Vrij", "unlimited"}, {"Vol", "full"}, {"Bezig", "busy"}, {"Open", "open"}, {"Lobby", "lobby"}};
+    for (const auto& n : names)
+        if (_stricmp(v.c_str(), n.first) == 0) return n.second;
+    return v;
 }
 
 int Num(const Row& r, Col c) {
@@ -206,7 +225,20 @@ std::wstring Lower(std::wstring s) {
 
 }  // namespace
 
-std::string Value(const Row& r, Col c) {
+std::string Label(Col c, const std::string& id) {
+    if (id.empty()) return {};
+    if (c == kMoney) return "$" + util::Thousands(std::strtoull(id.c_str(), nullptr, 10));  // as in the HOST form
+    if (c == kWeapons || c == kSuper || c == kStatus || c == kPass || (c == kMod && (id == "yes" || id == "no"))) {
+        std::string s = id;
+        s[0] = (char)std::toupper((unsigned char)s[0]);
+        return s;
+    }
+    return id;
+}
+
+std::string Value(const Row& r, Col c) { return Label(c, Id(r, c)); }
+
+std::string Id(const Row& r, Col c) {
     auto num = [](int v) { return v < 0 ? std::string() : std::to_string(v); };
     switch (c) {
         case kGame: return ShortName(r.game);
@@ -217,11 +249,11 @@ std::string Value(const Row& r, Col c) {
         case kPlayers: return r.players < 0 ? "" : num(r.players) + (r.max > 0 ? "/" + num(r.max) : "");
         case kBots: return num(r.bots);
         case kPing: return num(r.ping);
-        case kPass: return r.pw ? "Ja" : "";
+        case kPass: return r.pw ? "yes" : "";
         case kRaces: return num(r.races);
-        case kMoney: return r.money < 0 ? "" : Money(r.money);
-        case kWeapons: return r.weapons < 0 ? "" : r.weapons ? "Aan" : "Uit";
-        case kSuper: return r.superLimit < 0 ? "" : r.superLimit ? "Beperkt" : "Vrij";
+        case kMoney: return num(r.money);
+        case kWeapons: return r.weapons < 0 ? "" : r.weapons ? "on" : "off";
+        case kSuper: return r.superLimit < 0 ? "" : r.superLimit ? "limited" : "unlimited";
         case kStatus: return r.status;
         case kVersion: return r.ver;
         case kFriend: return r.friendName;
@@ -254,11 +286,11 @@ bool Matches(const View& v, const State& s, const Row& r) {
     for (const auto& p : s.pick) {
         const Column* c = v.Find(p.first);
         if (!c || c->filter == kNoFilter || p.second.empty()) continue;
-        std::string have = Value(r, p.first);
+        std::string have = Id(r, p.first);
         if (c->filter == kAtMost) {
             if (Num(r, p.first) > std::atoi(p.second.c_str())) return false;
-        } else if (c->filter == kModMenu && p.second == "Ja") {
-            if (have.empty() || have == "Nee") return false;
+        } else if (c->filter == kModMenu && p.second == "yes") {
+            if (have.empty() || have == "no") return false;
         } else if (_stricmp(have.c_str(), p.second.c_str()) != 0) {
             return false;
         }
@@ -282,12 +314,12 @@ std::vector<std::string> Choices(const std::vector<Row>& rows, Col c) {
     auto less = [](const std::string& a, const std::string& b) { return _stricmp(a.c_str(), b.c_str()) < 0; };
     std::set<std::string, decltype(less)> seen(less);
     for (const auto& r : rows) {
-        std::string t = Value(r, c);
-        if (!t.empty() && !(c == kMod && (t == "Nee" || t == "Ja")) && seen.insert(t).second) one.push_back(r);
+        std::string t = Id(r, c);
+        if (!t.empty() && !(c == kMod && (t == "no" || t == "yes")) && seen.insert(t).second) one.push_back(r);
     }
     std::stable_sort(one.begin(), one.end(), [c](const Row& a, const Row& b) { return Compare(a, b, c) < 0; });
     std::vector<std::string> out;
-    for (const auto& r : one) out.push_back(Value(r, c));
+    for (const auto& r : one) out.push_back(Id(r, c));
     return out;
 }
 
@@ -307,15 +339,17 @@ void Sort(const State& s, std::vector<Row>* rows) {
     });
 }
 
-void SetFilter(const View& v, State* s, const std::string& key, const std::string& value) {
-    if (key == "zoek") {
-        s->search = util::W(value);
+void SetFilter(const View& v, State* s, const std::string& key, const std::string& text) {
+    if (key == "search" || key == "zoek") {
+        s->search = util::W(text);
         return;
     }
     for (const auto& t : Toggles())
-        if (key == t.key && (v.toggles & t.bit)) s->toggles = value == "1" ? s->toggles | t.bit : s->toggles & ~t.bit;
+        if ((key == t.key || key == t.oldKey) && (v.toggles & t.bit))
+            s->toggles = text == "1" ? s->toggles | t.bit : s->toggles & ~t.bit;
     const Column* c = v.Find(ColFromKey(key));
     if (!c || c->filter == kNoFilter) return;
+    std::string value = FromOldValue(c->col, text);
     if (value.empty() || (c->filter == kAtMost && std::atoi(value.c_str()) <= 0)) s->pick.erase(c->col);
     else s->pick[c->col] = value;
 }
@@ -324,6 +358,28 @@ void SetFilter(const View& v, State* s, const std::string& key, const std::strin
 
 namespace {
 std::wstring Section(const View& v) { return L"join." + util::W(v.id); }
+}
+
+void MigrateIni() {
+    const wchar_t* file = L"twofly.ini";
+    const std::wstring none = L"\x01";  // "not in the file", which is not the same as empty
+    auto move = [&](const std::wstring& fromSec, const std::string& from, const std::wstring& toSec, const std::string& to) {
+        if (fromSec == toSec && from == to) return;
+        std::wstring old = util::IniGet(file, fromSec, util::W(from).c_str(), none.c_str());
+        if (old == none) return;
+        if (util::IniGet(file, toSec, util::W(to).c_str(), none.c_str()) == none)
+            util::IniSet(file, toSec, util::W(to).c_str(), old);
+        util::IniDeleteKey(file, fromSec, util::W(from).c_str());
+    };
+    for (const char* id : {"all", "cod4", "cod2", "deathrally", "generals", "gta2", "fifa98"}) {
+        const View& v = ViewOf(id);
+        std::wstring sec = Section(v), oldSec = std::string(id) == "all" ? L"join.alle" : sec;
+        for (const char* k : {"sort", "desc"}) move(oldSec, k, sec, k);
+        for (const auto& t : Toggles()) move(oldSec, t.oldKey, sec, t.key);
+        for (const auto& c : v.columns)
+            if (c.filter != kNoFilter) move(oldSec, OldColKey(c.col), sec, ColKey(c.col));
+        move(oldSec, "zoek", sec, "search");
+    }
 }
 
 State Load(const View& v) {
@@ -335,7 +391,7 @@ State Load(const View& v) {
     if (v.Find(sort)) s.sort = sort, s.desc = get("desc") == "1";
     for (const auto& t : Toggles()) SetFilter(v, &s, t.key, get(t.key));
     for (const auto& c : v.columns) SetFilter(v, &s, ColKey(c.col), get(ColKey(c.col)));
-    SetFilter(v, &s, "zoek", get("zoek"));
+    SetFilter(v, &s, "search", get("search"));
     return s;
 }
 
@@ -352,7 +408,7 @@ void Save(const View& v, const State& s) {
         auto it = s.pick.find(c.col);
         set(ColKey(c.col), it == s.pick.end() ? "" : it->second);
     }
-    set("zoek", util::N(s.search));
+    set("search", util::N(s.search));
 }
 
 // ---------------------------------------------------------------- column widths

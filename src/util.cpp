@@ -24,6 +24,12 @@ std::string N(const std::wstring& w) {
     return s;
 }
 
+std::string Thousands(unsigned long long v) {
+    std::string s = std::to_string(v);
+    for (int i = (int)s.size() - 3; i > 0; i -= 3) s.insert((size_t)i, ",");
+    return s;
+}
+
 std::wstring DataDir() {
     static std::wstring dir;
     if (!dir.empty()) return dir;

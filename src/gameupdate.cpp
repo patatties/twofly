@@ -1,4 +1,4 @@
-// UPDATEN on a game card: per game the same download, checks and install result as the game's own self-updater
+// UPDATE on a game card: per game the same download, checks and install result as the game's own self-updater
 // (see gameupdate.h). Sources reproduced here:
 //   GTA2        gta2-online  mod/launcher/launcher.c (self_update, rewrite_exe), mod/dplay/updcore.c
 //   Death Rally death-rally-online mod/launcher/launcher.c (self_update, rewrite_exe), mod/common/updcore.c
@@ -193,13 +193,13 @@ bool SwapIn(const std::wstring& exe, const std::wstring& fresh, const std::wstri
     if (!MoveFileExW(exe.c_str(), old.c_str(), flags)) {
         DWORD e = GetLastError();
         *why = util::N(exe.substr(exe.find_last_of(L'\\') + 1)) +
-               (e == ERROR_SHARING_VIOLATION || e == ERROR_ACCESS_DENIED ? " is in gebruik: sluit de game en probeer opnieuw"
-                                                                          : " kan niet worden vervangen (fout " + std::to_string(e) + ")");
+               (e == ERROR_SHARING_VIOLATION || e == ERROR_ACCESS_DENIED ? " is in use: close the game and try again"
+                                                                          : " cannot be replaced (error " + std::to_string(e) + ")");
         DeleteFileW(fresh.c_str());
         return false;
     }
     if (!MoveFileExW(fresh.c_str(), exe.c_str(), flags)) {
-        *why = "kan de nieuwe exe niet plaatsen (fout " + Err() + "), oude teruggezet";
+        *why = "cannot put the new exe in place (error " + Err() + "), old one restored";
         MoveFileExW(old.c_str(), exe.c_str(), flags);
         DeleteFileW(fresh.c_str());
         return false;
@@ -212,7 +212,7 @@ bool FreeSpace(const std::wstring& exe, uint64_t need, std::string* why) {
     std::wstring dir = exe.substr(0, exe.find_last_of(L'\\') + 1);
     ULARGE_INTEGER freeB;
     if (GetDiskFreeSpaceExW(dir.c_str(), &freeB, nullptr, nullptr) && freeB.QuadPart < need) {
-        *why = "te weinig vrije ruimte naast de exe (" + std::to_string(need >> 20) + " MB nodig)";
+        *why = "not enough free space next to the exe (" + std::to_string(need >> 20) + " MB needed)";
         return false;
     }
     return true;
@@ -355,7 +355,7 @@ bool HttpGet(const std::string& url8, std::string* body, size_t maxBytes, const 
     if (c) WinHttpCloseHandle(c);
     WinHttpCloseHandle(s);
     if (statusOut) *statusOut = status;
-    if (!ok) Log("GET " + url8 + " mislukt (http " + std::to_string(status) + ", " + std::to_string(body->size()) +
+    if (!ok) Log("GET " + url8 + " failed (http " + std::to_string(status) + ", " + std::to_string(body->size()) +
                  " bytes)");
     return ok;
 }
@@ -799,7 +799,7 @@ bool ZipRead(const std::string& zs, std::vector<ZFile>* files) {
         bool ok = method == 0 ? (csize == usize && (memcpy(out, z + data, usize), true))
                               : InflateRaw(z + data, csize, out, usize);
         if (!ok || Crc32(out, usize) != crc) {
-            Log(name + " in de zip is beschadigd");
+            Log(name + " in the zip is damaged");
             return false;
         }
         files->push_back(std::move(f));
@@ -946,12 +946,12 @@ bool G2CacheStore(const std::wstring& root, const std::string& v, const std::vec
         ok = MoveFileExW(tmp.c_str(), dst.c_str(), 0) != 0;
     }
     if (!ok) {
-        Log("kan versie " + v + " niet bewaren in " + util::N(root) + " (fout " + Err() + ")");
+        Log("cannot keep version " + v + " in " + util::N(root) + " (error " + Err() + ")");
         RemoveTree(tmp);
         return G2CacheVersionOk(root, v, s);
     }
     *created = true;
-    Log("versie " + v + " bewaard in " + util::N(dst));
+    Log("version " + v + " kept in " + util::N(dst));
     return true;
 }
 
@@ -959,7 +959,7 @@ bool G2CacheStore(const std::wstring& root, const std::string& v, const std::vec
 bool G2Rewrite(const std::wstring& exe, const std::wstring& root, const std::string& version, const G2Spec& s,
                const Progress& progress, std::string* why) {
     G2Pak p;
-    if (!p.Open(exe, s.magic)) return *why = "de exe is geen one-file build (geen archief)", false;
+    if (!p.Open(exe, s.magic)) return *why = "the exe is not a one-file build (no archive)", false;
     size_t nm = s.modFiles.size();
     std::vector<std::string> repl(nm);
     std::vector<bool> have(nm, false);
@@ -969,7 +969,7 @@ bool G2Rewrite(const std::wstring& exe, const std::wstring& root, const std::str
         repl[i] = ReadWhole(from, kMaxZip);
         have[i] = !repl[i].empty();
     }
-    if (!have[0] || !DllOk(repl[0], s.marker, version)) return *why = "de bewaarde " + std::string(s.dll) + " klopt niet", false;
+    if (!have[0] || !DllOk(repl[0], s.marker, version)) return *why = "the kept " + std::string(s.dll) + " is not valid", false;
     if (!FreeSpace(exe, p.f.size + (64u << 20), why)) return false;
 
     std::wstring suffix = util::W(s.suffix);
@@ -977,7 +977,7 @@ bool G2Rewrite(const std::wstring& exe, const std::wstring& root, const std::str
     std::wstring old = exe + L"." + std::to_wstring(GetCurrentProcessId()) + L"." + suffix + L"-old";
     DeleteFileW(neu.c_str());
     Out out;
-    if (!out.Create(neu)) return *why = "kan " + util::N(neu) + " niet schrijven (fout " + Err() + ")", false;
+    if (!out.Create(neu)) return *why = "cannot write " + util::N(neu) + " (error " + Err() + ")", false;
     uint64_t first = UINT64_MAX;
     for (const auto& e : p.ent) first = std::min<uint64_t>(first, std::min<uint64_t>(e.data_off, e.name_off));
     if (first == UINT64_MAX) first = p.ft.entries;
@@ -1014,7 +1014,7 @@ bool G2Rewrite(const std::wstring& exe, const std::wstring& root, const std::str
         e.name_len = (uint16_t)s.modFiles[add[a]].size();
         e.data_size = e.size = (uint32_t)repl[add[a]].size();
         out.Put(repl[add[a]].data(), repl[add[a]].size());
-        Log(s.modFiles[add[a]] + " toegevoegd aan de exe");
+        Log(s.modFiles[add[a]] + " added to the exe");
     }
     for (uint32_t i = 0; out.ok && i < count; i++) {
         ne[i].name_off = (uint32_t)out.pos;
@@ -1042,7 +1042,7 @@ bool G2Rewrite(const std::wstring& exe, const std::wstring& root, const std::str
         if (ok && G2OwnVersion(chk, s) != version) ok = false;
     }
     if (!ok) {
-        *why = "schrijven van " + util::N(neu) + " mislukt (fout " + Err() + ")";
+        *why = "writing " + util::N(neu) + " failed (error " + Err() + ")";
         DeleteFileW(neu.c_str());
         return false;
     }
@@ -1086,14 +1086,14 @@ bool G2Pick(const J& list, const std::string& current, const G2Spec& s, ReleaseA
 
 bool G2Run(const games::Game& g, const G2Spec& s, const Progress& progress, std::string* msg) {
     G2Pak pak;
-    if (!pak.Open(g.exe, s.magic)) return *msg = "geen one-file exe (geen archief gevonden)", false;
+    if (!pak.Open(g.exe, s.magic)) return *msg = "not a one-file exe (no archive found)", false;
     std::string own = G2OwnVersion(pak, s);
     pak.f.Close();
-    if (own.empty()) return *msg = "versie in de exe niet gevonden", false;
+    if (own.empty()) return *msg = "version not found in the exe", false;
     std::wstring root = G2Profile(s) + L"\\update";
     MkDirs(root);
     std::string have = G2CacheBest(root, own, s);
-    Log(util::N(g.file) + ": exe " + own + (have.empty() ? "" : ", bewaard " + have) + ", profiel " + util::N(root));
+    Log(util::N(g.file) + ": exe " + own + (have.empty() ? "" : ", kept " + have) + ", profile " + util::N(root));
     if (have.empty()) have = own;
 
     std::string json;
@@ -1103,8 +1103,8 @@ bool G2Run(const games::Game& g, const G2Spec& s, const Progress& progress, std:
     if (!HttpGet("https://api.github.com/repos/patatties/" + std::string(s.repo) + "/releases?per_page=20", &json,
                  4u << 20, kGithubJson) ||
         !ParseJson(json, &list)) {
-        if (have == own) return *msg = "geen antwoord van GitHub", false;
-        Log("geen antwoord van GitHub, de bewaarde versie " + have + " wordt toegepast");
+        if (have == own) return *msg = "no answer from GitHub", false;
+        Log("no answer from GitHub, applying the kept version " + have);
     } else {
         newer = G2Pick(list, have, s, &rel);
     }
@@ -1112,38 +1112,38 @@ bool G2Run(const games::Game& g, const G2Spec& s, const Progress& progress, std:
     std::string storedVer;
     if (newer) {
         std::string prefix = "https://github.com/patatties/" + std::string(s.repo) + "/releases/download/";
-        if (rel.url.compare(0, prefix.size(), prefix) != 0) return *msg = "onverwacht downloadadres " + rel.url, false;
+        if (rel.url.compare(0, prefix.size(), prefix) != 0) return *msg = "unexpected download address " + rel.url, false;
         Log(have + " -> " + rel.version + ", download " + rel.url);
         std::string zip;
-        if (!HttpGet(rel.url, &zip, kMaxZip, nullptr, Span(progress, 0, 30))) return *msg = "download mislukt", false;
+        if (!HttpGet(rel.url, &zip, kMaxZip, nullptr, Span(progress, 0, 30))) return *msg = "download failed", false;
         if (!rel.sha.empty()) {
             std::string hex = ShaHex(zip);
-            if (hex != rel.sha) return *msg = "SHA-256 klopt niet met GitHub", Log(*msg + ": " + hex), false;
-            Log("SHA-256 klopt met GitHub");
+            if (hex != rel.sha) return *msg = "SHA-256 does not match GitHub", Log(*msg + ": " + hex), false;
+            Log("SHA-256 matches GitHub");
         } else {
-            Log("GitHub gaf geen digest; alleen de inhoud van de zip gecontroleerd");
+            Log("GitHub gave no digest; only the contents of the zip were checked");
         }
         std::vector<ZFile> files;
-        if (!ZipRead(zip, &files)) return *msg = "de download is geen bruikbare zip", false;
+        if (!ZipRead(zip, &files)) return *msg = "the download is not a usable zip", false;
         bool dllOk = false;
         for (const auto& f : files)
             if (IEq(f.name, s.dll)) dllOk = DllOk(f.data, s.marker, rel.version);
-        if (!dllOk) return *msg = "de zip heeft geen " + std::string(s.dll) + " van versie " + rel.version, false;
-        if (!G2CacheStore(root, rel.version, files, s, &created)) return *msg = "kan de update niet bewaren", false;
+        if (!dllOk) return *msg = "the zip has no " + std::string(s.dll) + " of version " + rel.version, false;
+        if (!G2CacheStore(root, rel.version, files, s, &created)) return *msg = "cannot keep the update", false;
         storedVer = rel.version;
     }
     progress(30);
     std::string use = G2CacheBest(root, own, s);
-    if (use.empty()) return *msg = "al up-to-date (" + own + ")", true;
-    Log("exe wordt herschreven naar " + use);
+    if (use.empty()) return *msg = "already up to date (" + own + ")", true;
+    Log("rewriting the exe to " + use);
     std::string why;
     if (!G2Rewrite(g.exe, root, use, s, [&](int p) { progress(30 + p * 70 / 100); }, &why)) {
         if (created) RemoveTree(root + L"\\" + util::W(storedVer));  // all or nothing
         Log(why);
         return *msg = why, false;
     }
-    Log(util::N(g.exe) + " is nu " + s.repo + " " + use);
-    *msg = "bijgewerkt naar " + use;
+    Log(util::N(g.exe) + " is now " + s.repo + " " + use);
+    *msg = "updated to " + use;
     return true;
 }
 
@@ -1229,7 +1229,7 @@ std::string ZBestKept(const std::wstring& root, const std::string& above) {
 // rewrite_thread: the update's launcher (or ours), our files with the update's over them, EA's as they are
 bool ZRewrite(const std::wstring& exe, const std::wstring& updPath, const Progress& progress, std::string* why) {
     ZPak s, u;
-    if (!s.Open(exe) || !u.Open(updPath)) return *why = "pak niet leesbaar", false;
+    if (!s.Open(exe) || !u.Open(updPath)) return *why = "pak not readable", false;
     if (!FreeSpace(exe, s.f.size + (256u << 20), why)) return false;
     std::wstring neu = exe + L".zho-new";
     std::wstring old = exe + L"." + std::to_wstring(GetCurrentProcessId()) + L".zho-old";
@@ -1243,7 +1243,7 @@ bool ZRewrite(const std::wstring& exe, const std::wstring& updPath, const Progre
     }
     Out out;
     if (!out.Create(neu, CREATE_NEW))
-        return *why = "kan " + util::N(neu) + " niet maken (fout " + Err() + "; schrijft een ander hem?)", false;
+        return *why = "cannot create " + util::N(neu) + " (error " + Err() + "; is something else writing it?)", false;
     uint64_t total = s.f.size ? s.f.size : 1;
     out.tick = [&](uint64_t done) { progress((int)(done * 100 / total)); };
     std::vector<ZEntry> ne;
@@ -1293,7 +1293,7 @@ bool ZRewrite(const std::wstring& exe, const std::wstring& updPath, const Progre
              chk.Find(kGeneralsExe) >= 0;
     }
     if (!ok) {
-        *why = "schrijven van " + util::N(neu) + " mislukt (fout " + Err() + ")";
+        *why = "writing " + util::N(neu) + " failed (error " + Err() + ")";
         DeleteFileW(neu.c_str());
         return false;
     }
@@ -1306,15 +1306,15 @@ bool GeneralsRun(const games::Game& g, const Progress& progress, std::string* ms
     std::string own;
     {
         ZPak self;
-        if (!self.Open(g.exe)) return *msg = "geen one-file generals.exe (geen pak gevonden)", false;
+        if (!self.Open(g.exe)) return *msg = "not a one-file generals.exe (no pak found)", false;
         own = self.ft.version;
-        if (self.Find(kGeneralsExe) < 0) return *msg = "generals.exe is beschadigd", false;
+        if (self.Find(kGeneralsExe) < 0) return *msg = "generals.exe is damaged", false;
     }
-    if (own.empty()) return *msg = "versie in de exe niet gevonden", false;
+    if (own.empty()) return *msg = "version not found in the exe", false;
     std::wstring root = GeneralsProfile() + L"\\update";
     MkDirs(root);
     std::string have = ZBestKept(root, own);
-    Log(util::N(g.file) + ": exe " + own + (have.empty() ? "" : ", bewaard " + have) + ", profiel " + util::N(root));
+    Log(util::N(g.file) + ": exe " + own + (have.empty() ? "" : ", kept " + have) + ", profile " + util::N(root));
     if (have.empty()) have = own;
 
     std::string json;
@@ -1324,7 +1324,7 @@ bool GeneralsRun(const games::Game& g, const Progress& progress, std::string* ms
     if (!HttpGet("https://api.github.com/repos/patatties/generals-zero-hour-online/releases?per_page=20", &json,
                  8u << 20, kGithubJson) ||
         !ParseJson(json, &list)) {
-        if (have == own) return *msg = "geen antwoord van GitHub", false;
+        if (have == own) return *msg = "no answer from GitHub", false;
     } else if (list.t == J::Arr) {
         for (const auto& r : list.a) {  // pick_release: every zh-online-<version>.pak, the newest above `have`
             const J* assets = r.Get("assets");
@@ -1348,41 +1348,41 @@ bool GeneralsRun(const games::Game& g, const Progress& progress, std::string* ms
     bool created = false;
     std::wstring dst;
     if (found) {
-        Log(rel.version + " gevonden (" + rel.url + ")");
+        Log(rel.version + " found (" + rel.url + ")");
         std::string body;
-        if (!HttpGet(rel.url, &body, 256u << 20, nullptr, Span(progress, 0, 10))) return *msg = "download mislukt", false;
+        if (!HttpGet(rel.url, &body, 256u << 20, nullptr, Span(progress, 0, 10))) return *msg = "download failed", false;
         if (!rel.sha.empty()) {
             std::string hex = ShaHex(body);
-            if (hex != rel.sha) return Log("SHA-256 " + hex + " is niet die van GitHub " + rel.sha), *msg = "SHA-256 klopt niet met GitHub", false;
+            if (hex != rel.sha) return Log("SHA-256 " + hex + " is not the one from GitHub " + rel.sha), *msg = "SHA-256 does not match GitHub", false;
         } else {
-            Log("geen digest van GitHub, alleen de pak gecontroleerd");
+            Log("no digest from GitHub, only the pak was checked");
         }
         std::wstring tmp = root + L"\\" + util::W(rel.version) + L"." + std::to_wstring(GetCurrentProcessId()) + L".tmp";
         dst = root + L"\\" + util::W(rel.version) + L".pak";
-        if (!WriteWhole(tmp, body)) return *msg = "kan " + util::N(tmp) + " niet schrijven", false;
+        if (!WriteWhole(tmp, body)) return *msg = "cannot write " + util::N(tmp), false;
         if (!ZUpdateOk(tmp, rel.version)) {
             DeleteFileW(tmp.c_str());
-            return *msg = "de download is geen geldige zh-online " + rel.version + " pak", false;
+            return *msg = "the download is not a valid zh-online " + rel.version + " pak", false;
         }
         created = !Exists(dst);
         if (!MoveFileExW(tmp.c_str(), dst.c_str(), MOVEFILE_REPLACE_EXISTING)) {
             DeleteFileW(tmp.c_str());
-            return *msg = "kan " + util::N(dst) + " niet bewaren (fout " + Err() + ")", false;
+            return *msg = "cannot keep " + util::N(dst) + " (error " + Err() + ")", false;
         }
-        Log("bewaard: " + util::N(dst));
+        Log("kept: " + util::N(dst));
     }
     progress(10);
     std::string use = ZBestKept(root, own);
     std::wstring upath = root + L"\\" + util::W(use) + L".pak";
-    if (use.empty() || !ZUpdateOk(upath, use)) return *msg = "al up-to-date (" + own + ")", true;
+    if (use.empty() || !ZUpdateOk(upath, use)) return *msg = "already up to date (" + own + ")", true;
     std::string why;
     if (!ZRewrite(g.exe, upath, [&](int p) { progress(10 + p * 90 / 100); }, &why)) {
         if (created) DeleteFileW(dst.c_str());
         Log(why);
         return *msg = why, false;
     }
-    Log(util::N(g.exe) + " is nu versie " + use);
-    *msg = "bijgewerkt naar " + use;
+    Log(util::N(g.exe) + " is now version " + use);
+    *msg = "updated to " + use;
     return true;
 }
 
@@ -1641,7 +1641,7 @@ bool Cod4Run(const games::Game& g, const Progress& progress, std::string* msg) {
     if (!HttpGet("https://github.com/patatties/cod4-online/releases/latest/download/mod-manifest.txt", &text, 64 * 1024,
                  nullptr) ||
         !Cod4Parse(text, &m))
-        return *msg = "geen update-informatie van GitHub", false;
+        return *msg = "no update information from GitHub", false;
     const std::string kAsset = "https://github.com/patatties/cod4-online/releases/latest/download/";
     progress(5);
 
@@ -1652,14 +1652,14 @@ bool Cod4Run(const games::Game& g, const Progress& progress, std::string* msg) {
     if (needLauncher) {
         if (!HttpGet(kAsset + m.lAsset, &launcher, 64u << 20, nullptr, Span(progress, 5, 40, m.lSize)) ||
             launcher.size() != m.lSize || ShaHex(launcher) != m.lSha)
-            return *msg = "launcher-download mislukt of hash klopt niet", false;
+            return *msg = "launcher download failed or its hash is wrong", false;
     }
     // 2. mod files in the .dat (ApplyMod): only what differs, all or nothing
     std::wstring datPath = DatPathOf(g.exe);
-    if (!Exists(datPath)) return *msg = "de .dat naast de exe ontbreekt", false;
-    if (CloudOnly(datPath)) return *msg = "de .dat staat alleen online in OneDrive", false;
+    if (!Exists(datPath)) return *msg = "the .dat next to the exe is missing", false;
+    if (CloudOnly(datPath)) return *msg = "the .dat is only online in OneDrive", false;
     std::vector<dat::Entry> index;
-    if (!dat::Load(datPath, &index)) return *msg = "de .dat is niet leesbaar", false;
+    if (!dat::Load(datPath, &index)) return *msg = "the .dat cannot be read", false;
     File datFile;
     datFile.Open(datPath);
     struct ModBytes {
@@ -1676,7 +1676,7 @@ bool Cod4Run(const games::Game& g, const Progress& progress, std::string* msg) {
             continue;
         std::string body;
         if (!HttpGet(kAsset + f.asset, &body, 64u << 20, nullptr) || body.size() != f.size || ShaHex(body) != f.sha)
-            return *msg = "download mislukt of hash klopt niet: " + f.asset, false;
+            return *msg = "download failed or its hash is wrong: " + f.asset, false;
         mods.push_back({f.path, f.asset, body});
     }
     datFile.Close();
@@ -1701,7 +1701,7 @@ bool Cod4Run(const games::Game& g, const Progress& progress, std::string* msg) {
         if (!FileHasHash(dll, m.xSize, m.xSha)) {
             if (!HttpGet("https://github.com" + m.xPath, &xdll, 64u << 20, nullptr) || xdll.size() != m.xSize ||
                 ShaHex(xdll) != m.xSha)
-                return *msg = "CoD4x-download mislukt of hash klopt niet", false;
+                return *msg = "CoD4x download failed or its hash is wrong", false;
             xdllNeeded = true;
         }
         for (const auto& f : m.xfiles) {
@@ -1715,7 +1715,7 @@ bool Cod4Run(const games::Game& g, const Progress& progress, std::string* msg) {
             std::string body;
             if (!HttpGet("https://github.com" + f.path, &body, 64u << 20, nullptr) || body.size() != f.size ||
                 ShaHex(body) != f.sha)
-                return *msg = "CoD4x-bestand mislukt of hash klopt niet: " + f.name, false;
+                return *msg = "CoD4x file failed or its hash is wrong: " + f.name, false;
             xwrites.emplace_back(targets, body);
         }
     }
@@ -1725,21 +1725,21 @@ bool Cod4Run(const games::Game& g, const Progress& progress, std::string* msg) {
     std::wstring exe = g.exe, fresh = exe + L".new", old = exe + L".old";
     bool swapped = false;
     if (needLauncher) {
-        if (!WriteWhole(fresh, launcher)) return *msg = "kan de nieuwe launcher niet naast de oude zetten", false;
+        if (!WriteWhole(fresh, launcher)) return *msg = "cannot write the new launcher next to the old one", false;
         std::wstring icon = myGames + L"\\cache\\iw3mp.exe";
-        if (Exists(icon) && BrandWithIcon(icon, fresh) != 0) Log("icoon zetten mislukt, launcher werkt zonder CoD-icoon");
+        if (Exists(icon) && BrandWithIcon(icon, fresh) != 0) Log("setting the icon failed, the launcher works without the CoD icon");
         DeleteFileW(old.c_str());
         if (!MoveFileExW(exe.c_str(), old.c_str(), MOVEFILE_REPLACE_EXISTING)) {
             DeleteFileW(fresh.c_str());
-            return *msg = "kan de launcher niet hernoemen (fout " + Err() + ")", false;
+            return *msg = "cannot rename the launcher (error " + Err() + ")", false;
         }
         if (!MoveFileExW(fresh.c_str(), exe.c_str(), MOVEFILE_REPLACE_EXISTING)) {
             MoveFileExW(old.c_str(), exe.c_str(), MOVEFILE_REPLACE_EXISTING);
             DeleteFileW(fresh.c_str());
-            return *msg = "kan de nieuwe launcher niet plaatsen", false;
+            return *msg = "cannot put the new launcher in place", false;
         }
         swapped = true;
-        Log("launcher bijgewerkt van " + local + " naar " + m.lVersion);
+        Log("launcher updated from " + local + " to " + m.lVersion);
     }
     if (!mods.empty()) {
         std::wstring staging = myGames + L"\\update-staging";
@@ -1759,25 +1759,25 @@ bool Cod4Run(const games::Game& g, const Progress& progress, std::string* msg) {
                 MoveFileExW(old.c_str(), exe.c_str(), MOVEFILE_REPLACE_EXISTING);
                 DeleteFileW(fresh.c_str());
             }
-            return *msg = "bijwerken van de .dat mislukt (code " + std::to_string(rc) + ")", false;
+            return *msg = "updating the .dat failed (code " + std::to_string(rc) + ")", false;
         }
-        Log(std::to_string(mods.size()) + " modbestand(en) toegevoegd aan de .dat");
+        Log(std::to_string(mods.size()) + " mod file(s) added to the .dat");
     }
-    if (swapped && !DeleteFileW(old.c_str())) Log("de oude launcher blijft als .old staan (de launcher ruimt hem op)");
+    if (swapped && !DeleteFileW(old.c_str())) Log("the old launcher stays as .old (the launcher cleans it up)");
     if (cod4x && !m.xName.empty()) {
         std::wstring dir = myGames + L"\\cod4x";
         MkDirs(dir);
-        if (xdllNeeded && !WriteWhole(dir + L"\\" + util::W(m.xName), xdll)) Log("CoD4x kon niet worden bewaard");
+        if (xdllNeeded && !WriteWhole(dir + L"\\" + util::W(m.xName), xdll)) Log("CoD4x could not be kept");
         WriteWhole(dir + L"\\pinned.txt", m.xSha + " " + m.xName + " " + m.xVersion + "\n");
         for (const auto& d : xdeletes) DeleteFileW(d.c_str());
         for (const auto& w : xwrites)
             for (const auto& t : w.first) {
                 MkDirs(t.substr(0, t.find_last_of(L'\\')));
-                if (!WriteWhole(t, w.second)) Log("kan " + util::N(t) + " niet schrijven");
+                if (!WriteWhole(t, w.second)) Log("cannot write " + util::N(t));
             }
     }
     WriteWhole(myGames + L"\\mod-version.txt", m.version);
-    *msg = "bijgewerkt naar " + m.version;
+    *msg = "updated to " + m.version;
     return true;
 }
 
@@ -1977,12 +1977,12 @@ std::string C2LauncherVersion(const C2Payload& p) {
 bool C2Rebuild(const C2Payload& p, const std::string& stub, const std::wstring& out, std::string& newId,
                const Progress& progress, std::string& err) {
     File src;
-    if (!src.Open(p.exe)) return err = "kan de exe niet lezen", false;
+    if (!src.Open(p.exe)) return err = "cannot read the exe", false;
     uint64_t dataStart = C2DataStart(p);
-    if (dataStart < 64 || dataStart > p.ft.indexOffset) return err = "payload onleesbaar", false;
+    if (dataStart < 64 || dataStart > p.ft.indexOffset) return err = "payload not readable", false;
     int64_t delta = (int64_t)stub.size() - (int64_t)dataStart;
     Out o;
-    if (!o.Create(out)) return err = "kan " + util::N(out) + " niet maken (fout " + Err() + ")", false;
+    if (!o.Create(out)) return err = "cannot create " + util::N(out) + " (error " + Err() + ")", false;
     uint64_t total = p.ft.indexOffset - dataStart;
     o.tick = [&](uint64_t done) { progress(total ? (int)(done * 100 / total) : 100); };
     o.Put(stub.data(), stub.size());
@@ -2002,7 +2002,7 @@ bool C2Rebuild(const C2Payload& p, const std::string& stub, const std::wstring& 
     o.Put(&nf, sizeof nf);
     if (!o.Finish()) {
         DeleteFileW(out.c_str());
-        return err = "schrijven mislukt (fout " + Err() + ")", false;
+        return err = "writing failed (error " + Err() + ")", false;
     }
     // check like a start would: footer, index hash, same files, first and last chunk bytes
     C2Payload q;
@@ -2019,7 +2019,7 @@ bool C2Rebuild(const C2Payload& p, const std::string& stub, const std::wstring& 
     }
     if (!good) {
         DeleteFileW(out.c_str());
-        return err = "de herbouwde exe klopt niet", false;
+        return err = "the rebuilt exe is not valid", false;
     }
     newId = q.id;
     return true;
@@ -2154,7 +2154,7 @@ bool FindInstalled(const std::wstring& modRoot, const std::string& baseVer, ModD
     for (size_t i = 2; i < good.size(); i++) trash.push_back(good[i].m.dir);
     if (prune)
         for (auto& t : trash) {
-            Log("CoD2: weg " + util::N(t));
+            Log("CoD2: removed " + util::N(t));
             RemoveTree(t);
         }
     if (good.empty()) return false;
@@ -2186,7 +2186,7 @@ struct Mutex {
 
 bool Cod2Run(const games::Game& g, const Progress& progress, std::string* msg) {
     C2Payload p;
-    if (!C2Open(g.exe, p)) return *msg = "geen one-file CoD2Online.exe (geen payload)", false;
+    if (!C2Open(g.exe, p)) return *msg = "not a one-file CoD2Online.exe (no payload)", false;
     std::wstring cacheRoot = Cod2Root() + L"\\cache", modRoot = Cod2Root() + L"\\mod";
     std::string baseVer = p.ix.modVersion.empty() ? "0" : p.ix.modVersion;
     std::string launcherVer = C2LauncherVersion(p);
@@ -2198,18 +2198,18 @@ bool Cod2Run(const games::Game& g, const Progress& progress, std::string* msg) {
     if (!HttpGet("https://api.github.com/repos/patatties/cod2-online/releases/latest", &body, 1 << 20,
                  L"Accept: application/vnd.github+json, application/octet-stream, */*\r\n") ||
         !ParseJson(body, &rel) || rel.t != J::Obj)
-        return *msg = "geen antwoord van GitHub", false;
+        return *msg = "no answer from GitHub", false;
     const J* assets = rel.Get("assets");
-    if (!assets || assets->t != J::Arr) return *msg = "release zonder bestanden", false;
+    if (!assets || assets->t != J::Arr) return *msg = "release without files", false;
     auto assetUrl = [&](const std::string& name) {
         for (const auto& a : assets->a)
             if (a.GetStr("name") == name && AssetUrlOk(a.GetStr("browser_download_url"))) return a.GetStr("browser_download_url");
         return std::string();
     };
     std::string mu = assetUrl("manifest.json"), mtext;
-    if (mu.empty() || !HttpGet(mu, &mtext, 256 << 10, nullptr)) return *msg = "manifest.json niet beschikbaar", false;
+    if (mu.empty() || !HttpGet(mu, &mtext, 256 << 10, nullptr)) return *msg = "manifest.json not available", false;
     J mj;
-    if (!ParseJson(mtext, &mj) || mj.t != J::Obj) return *msg = "manifest.json onleesbaar", false;
+    if (!ParseJson(mtext, &mj) || mj.t != J::Obj) return *msg = "manifest.json not readable", false;
     progress(3);
 
     // 1. launcher (LauncherSelfUpdate)
@@ -2221,20 +2221,20 @@ bool Cod2Run(const games::Game& g, const Progress& progress, std::string* msg) {
         const J* sz = l->Get("size");
         if (!ParseVer(l->GetStr("version"), v) || file != "CoD2Online-Launcher.exe" || !IsHex64(sha) || !sz ||
             sz->t != J::Num || sz->n < 4096 || sz->n > (32 << 20)) {
-            Log("CoD2: launcher in manifest ongeldig");
+            Log("CoD2: launcher in the manifest is not valid");
         } else if (VerNewer(VerStr(v), launcherVer.empty() ? "0" : launcherVer)) {
             lver = VerStr(v);
             std::string eu = assetUrl(file);
-            if (eu.empty()) return *msg = "launcher-bestand ontbreekt in de release", false;
+            if (eu.empty()) return *msg = "the launcher file is missing from the release", false;
             std::string why;
             if (!FreeSpace(g.exe, p.exeSize + (256ull << 20), &why)) return *msg = why, false;
             if (!HttpGet(eu, &stub, (size_t)sz->n + 1, nullptr, Span(progress, 3, 8, (uint64_t)sz->n)) ||
                 stub.size() != (size_t)sz->n || ShaHex(stub) != sha || stub.compare(0, 2, "MZ") != 0)
-                return *msg = "launcher-download mislukt of hash klopt niet", false;
+                return *msg = "launcher download failed or its hash is wrong", false;
             if (stub.size() >= 64 && !memcmp(stub.data() + stub.size() - 8, "COD2ONLP", 8))
-                return *msg = "gedownloade launcher draagt een payload, geweigerd", false;
+                return *msg = "the downloaded launcher carries a payload, refused", false;
         } else {
-            Log("CoD2: launcher " + launcherVer + " is actueel (release " + VerStr(v) + ")");
+            Log("CoD2: launcher " + launcherVer + " is up to date (release " + VerStr(v) + ")");
         }
     }
 
@@ -2248,16 +2248,16 @@ bool Cod2Run(const games::Game& g, const Progress& progress, std::string* msg) {
     std::vector<int> tagv;
     ParseVer(rel.GetStr("tag_name"), tagv);
     if (VerNewer(VerStr(tagv), cur)) {
-        if (!ParseModManifest(mtext, m)) return *msg = "manifest.json ongeldig", false;
-        if (VerStr(tagv) != m.ver) return *msg = "manifest-versie " + m.ver + " is niet de tag", false;
+        if (!ParseModManifest(mtext, m)) return *msg = "manifest.json is not valid", false;
+        if (VerStr(tagv) != m.ver) return *msg = "manifest version " + m.ver + " is not the tag", false;
         if (VerNewer(m.ver, cur)) {
             std::string pu = assetUrl(m.pkg), pkg;
-            if (pu.empty()) return *msg = "pakket " + m.pkg + " ontbreekt", false;
+            if (pu.empty()) return *msg = "package " + m.pkg + " is missing", false;
             if (!HttpGet(pu, &pkg, (size_t)m.pkgSize + 1, nullptr, Span(progress, 8, 12, m.pkgSize)) || pkg.size() != m.pkgSize)
-                return *msg = "download van het modpakket mislukt", false;
-            if (ShaHex(pkg) != m.pkgSha) return *msg = "SHA-256 van het modpakket klopt niet", false;
+                return *msg = "download of the mod package failed", false;
+            if (ShaHex(pkg) != m.pkgSha) return *msg = "SHA-256 of the mod package is wrong", false;
             std::vector<std::pair<std::string, std::string>> ents;
-            if (!ParsePackage(pkg, ents) || ents.size() != m.files.size()) return *msg = "pakket past niet bij het manifest", false;
+            if (!ParsePackage(pkg, ents) || ents.size() != m.files.size()) return *msg = "the package does not match the manifest", false;
             MkDirs(modRoot);
             stage = modRoot + L"\\.stage-" + util::W(m.ver) + L"-" + std::to_wstring(GetCurrentProcessId());
             RemoveTree(stage);
@@ -2283,15 +2283,15 @@ bool Cod2Run(const games::Game& g, const Progress& progress, std::string* msg) {
             good = good && WriteWhole(stage + L"\\.manifest.json", mtext) && LoadModDir(stage, chk);
             if (!good) {
                 RemoveTree(stage);
-                return *msg = "modbestanden kloppen niet met het manifest", false;
+                return *msg = "the mod files do not match the manifest", false;
             }
-            Log("CoD2: mod " + cur + " -> " + m.ver + " klaargezet");
+            Log("CoD2: mod " + cur + " -> " + m.ver + " staged");
         }
     } else {
-        Log("CoD2: mod " + cur + " is actueel (release " + VerStr(tagv) + ")");
+        Log("CoD2: mod " + cur + " is up to date (release " + VerStr(tagv) + ")");
     }
     progress(12);
-    if (stub.empty() && stage.empty()) return *msg = "al up-to-date", true;
+    if (stub.empty() && stage.empty()) return *msg = "already up to date", true;
 
     // apply: the exe (long copy), then the mod folder; a failing mod rename puts the old exe back
     std::wstring exe = g.exe, neu = exe + L".new", old = exe + L".old";
@@ -2302,20 +2302,20 @@ bool Cod2Run(const games::Game& g, const Progress& progress, std::string* msg) {
         DeleteFileW(neu.c_str());
         if (!C2Rebuild(p, stub, neu, newId, [&](int x) { progress(12 + x * 86 / 100); }, err)) {
             if (!stage.empty()) RemoveTree(stage);
-            return *msg = "launcher-update mislukt: " + err, false;
+            return *msg = "launcher update failed: " + err, false;
         }
         SetFileAttributesW(old.c_str(), FILE_ATTRIBUTE_NORMAL);
         DeleteFileW(old.c_str());
         if (!MoveFileExW(exe.c_str(), old.c_str(), MOVEFILE_REPLACE_EXISTING)) {
             DeleteFileW(neu.c_str());
             if (!stage.empty()) RemoveTree(stage);
-            return *msg = "kan de exe niet hernoemen (fout " + Err() + ")", false;
+            return *msg = "cannot rename the exe (error " + Err() + ")", false;
         }
         if (!MoveFileExW(neu.c_str(), exe.c_str(), 0)) {
             MoveFileExW(old.c_str(), exe.c_str(), 0);
             DeleteFileW(neu.c_str());
             if (!stage.empty()) RemoveTree(stage);
-            return *msg = "kan de nieuwe exe niet plaatsen", false;
+            return *msg = "cannot put the new exe in place", false;
         }
         swapped = true;
         Log("CoD2: launcher " + launcherVer + " -> " + lver + " (payload id " + oldId + " -> " + newId + ")");
@@ -2325,7 +2325,7 @@ bool Cod2Run(const games::Game& g, const Progress& progress, std::string* msg) {
         if (IsDir(target)) RemoveTree(target);
         ModDir out;
         if (!MoveFileExW(stage.c_str(), target.c_str(), 0) || !LoadModDir(target, out)) {
-            Log("CoD2: mod-map plaatsen mislukt (fout " + Err() + ")");
+            Log("CoD2: putting the mod folder in place failed (error " + Err() + ")");
             RemoveTree(stage);
             RemoveTree(target);
             if (swapped) {
@@ -2333,9 +2333,9 @@ bool Cod2Run(const games::Game& g, const Progress& progress, std::string* msg) {
                 MoveFileExW(old.c_str(), exe.c_str(), MOVEFILE_REPLACE_EXISTING);
                 DeleteFileW(neu.c_str());
             }
-            return *msg = "mod-update kon niet worden geplaatst", false;
+            return *msg = "the mod update could not be put in place", false;
         }
-        Log("CoD2: mod " + m.ver + " geinstalleerd in " + util::N(target));
+        Log("CoD2: mod " + m.ver + " installed in " + util::N(target));
         FindInstalled(modRoot, baseVer, active, true);  // prune as the launcher does after an install
     }
     if (swapped) {
@@ -2343,13 +2343,13 @@ bool Cod2Run(const games::Game& g, const Progress& progress, std::string* msg) {
         std::wstring oc = cacheRoot + L"\\" + util::W(oldId), nc = cacheRoot + L"\\" + util::W(newId);
         if (IsDir(oc) && !IsDir(nc)) {
             Mutex mtx(L"Local\\CoD2OnlineExtract-" + util::W(oldId), 10000);
-            if (mtx.held && MoveFileExW(oc.c_str(), nc.c_str(), 0)) Log("CoD2: cache " + oldId + " bewaard als " + newId);
-            else Log("CoD2: cache hernoemen mislukt: de game pakt zijn bestanden opnieuw uit");
+            if (mtx.held && MoveFileExW(oc.c_str(), nc.c_str(), 0)) Log("CoD2: cache " + oldId + " kept as " + newId);
+            else Log("CoD2: renaming the cache failed: the game unpacks its files again");
         }
-        if (!DeleteFileW(old.c_str())) Log("CoD2: de oude exe blijft als .old staan (de launcher ruimt hem op)");
+        if (!DeleteFileW(old.c_str())) Log("CoD2: the old exe stays as .old (the launcher cleans it up)");
     }
     progress(100);
-    *msg = "bijgewerkt" + std::string(stage.empty() ? "" : " naar " + m.ver) + (lver.empty() ? "" : " (launcher " + lver + ")");
+    *msg = "updated" + std::string(stage.empty() ? "" : " to " + m.ver) + (lver.empty() ? "" : " (launcher " + lver + ")");
     return true;
 }
 
@@ -2413,14 +2413,14 @@ std::string FifaExeVersion(const std::wstring& exe) {
     return {};
 }
 
-// "" when UPDATEN can work, else why not.
+// "" when UPDATE can work, else why not.
 std::string FifaBlocker(const std::wstring& exe) {
     FFooter ft;
-    if (!FifaFooter(exe, &ft)) return "geen FIFA98-online exe";
+    if (!FifaFooter(exe, &ft)) return "not a FIFA 98 Online exe";
     if (ft.mode == 1) return {};
     std::string v = FifaExeVersion(exe);
     if (!v.empty() && Cmp3(v, "0.4.0") >= 0 && FifaHasUpdateOnly(exe)) return {};
-    return "Vervang eenmalig door volledige FIFA 0.4.0+";
+    return "Replace it once with the full FIFA 0.4.0+";
 }
 
 // Runs "FIFA98.exe --update-only" without a window. -1: could not start or no answer in time.
@@ -2435,7 +2435,7 @@ int FifaUpdateOnly(const std::wstring& exe, const Progress& progress) {
     SetEnvironmentVariableW(L"SteamAppId", nullptr);
     SetEnvironmentVariableW(L"SteamGameId", nullptr);
     if (!CreateProcessW(nullptr, &cmd[0], nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, dir.c_str(), &si, &pi)) {
-        Log("FIFA 98: --update-only start mislukt (" + Err() + ")");
+        Log("FIFA 98: --update-only failed to start (" + Err() + ")");
         return -1;
     }
     CloseHandle(pi.hThread);
@@ -2459,18 +2459,18 @@ bool FifaRun(const games::Game& g, const Progress& progress, std::string* msg) {
         std::string v = FifaExeVersion(g.exe);
         Log("FIFA 98: --update-only exit " + std::to_string(code) + ", " + before + " -> " + v);
         if (code == 0)
-            return *msg = v.empty() ? "up-to-date" : (v != before ? "bijgewerkt naar " + v : "al up-to-date (" + v + ")"), true;
+            return *msg = v.empty() ? "up to date" : (v != before ? "updated to " + v : "already up to date (" + v + ")"), true;
         if (code == 2)
-            return *msg = "staat uit in FIFA 98 (no-update in My Games\\FIFA 98 of FIFA98_NOUPDATE)", false;
-        if (code == 1) return *msg = "bijwerken mislukt (zie My Games\\FIFA 98\\logs\\update.log)", false;
-        return *msg = "FIFA98.exe --update-only gaf geen antwoord", false;
+            return *msg = "turned off in FIFA 98 (no-update in My Games\\FIFA 98 or FIFA98_NOUPDATE)", false;
+        if (code == 1) return *msg = "updating failed (see My Games\\FIFA 98\\logs\\update.log)", false;
+        return *msg = "FIFA98.exe --update-only gave no answer", false;
     }
     // Older patch build (before 0.3.0): its self_update, done by TwoFly.
     std::string json;
     J rel;
     if (!HttpGet("https://api.github.com/repos/patatties/fifa98-online/releases/latest", &json, 4u << 20, kGithubJson) ||
         !ParseJson(json, &rel))
-        return *msg = "geen antwoord van GitHub", false;
+        return *msg = "no answer from GitHub", false;
     std::string tag = rel.GetStr("tag_name"), url, digest;
     if (const J* assets = rel.Get("assets"))
         for (const auto& a : assets->a)
@@ -2479,26 +2479,26 @@ bool FifaRun(const games::Game& g, const Progress& progress, std::string* msg) {
                 digest = a.GetStr("digest");
                 break;
             }
-    if (tag.empty() || url.empty()) return *msg = "release zonder FIFA98.exe", false;
+    if (tag.empty() || url.empty()) return *msg = "release without FIFA98.exe", false;
     std::string sha = digest.rfind("sha256:", 0) == 0 ? Lower(digest.substr(7)) : std::string();
     uint64_t sz;
     std::string mine;
-    if (!sha.empty() && FileSha(g.exe, &sz, &mine) && mine == sha) return *msg = "al up-to-date (" + tag + ")", true;
+    if (!sha.empty() && FileSha(g.exe, &sz, &mine) && mine == sha) return *msg = "already up to date (" + tag + ")", true;
     if (!g.localVersion.empty() && Cmp3(tag, g.localVersion) <= 0)
-        return *msg = "al up-to-date (" + g.localVersion + ", nieuwste " + tag + ")", true;
+        return *msg = "already up to date (" + g.localVersion + ", newest " + tag + ")", true;
     Log("FIFA 98: " + g.localVersion + " -> " + tag + ", download " + url);
     std::string exe;
-    if (!HttpGet(url, &exe, 64u << 20, nullptr, Span(progress, 0, 90))) return *msg = "download mislukt", false;
+    if (!HttpGet(url, &exe, 64u << 20, nullptr, Span(progress, 0, 90))) return *msg = "download failed", false;
     FFooter nf;
     if (exe.size() < 4096 || (memcpy(&nf, exe.data() + exe.size() - sizeof nf, sizeof nf), memcmp(nf.magic, "F98PAK01", 8)) ||
         nf.mode != 1)
-        return *msg = "de download is geen FIFA98.exe (patch build)", false;
-    if (!sha.empty() && ShaHex(exe) != sha) return *msg = "SHA-256 klopt niet met GitHub", false;
+        return *msg = "the download is not a FIFA98.exe (patch build)", false;
+    if (!sha.empty() && ShaHex(exe) != sha) return *msg = "SHA-256 does not match GitHub", false;
     std::wstring neu = g.exe + L".new", old = g.exe + L".old";
-    if (!WriteWhole(neu, exe)) return *msg = "kan niet schrijven naast FIFA98.exe (fout " + Err() + ")", false;
+    if (!WriteWhole(neu, exe)) return *msg = "cannot write next to FIFA98.exe (error " + Err() + ")", false;
     std::string why;
     if (!SwapIn(g.exe, neu, old, MOVEFILE_REPLACE_EXISTING, &why)) return *msg = why, false;
-    *msg = "bijgewerkt naar " + (tag[0] == 'v' ? tag.substr(1) : tag);
+    *msg = "updated to " + (tag[0] == 'v' ? tag.substr(1) : tag);
     return true;
 }
 
@@ -2532,24 +2532,24 @@ bool RunningFrom(const std::wstring& exe) {
 }
 
 std::string Blocker(const games::Game& g) {
-    if (!g.profile) return "onbekende game";
-    if (g.cloudOnly) return "staat alleen online in OneDrive";
+    if (!g.profile) return "unknown game";
+    if (g.cloudOnly) return "only online in OneDrive";
     std::string id = g.profile->id;
     if (id == "fifa98") {
         return FifaBlocker(g.exe);
     } else if (id == "cod4") {
         std::wstring d = DatPathOf(g.exe);
-        if (!Exists(d)) return "de .dat naast de exe ontbreekt";
-        if (CloudOnly(d)) return "de .dat staat alleen online in OneDrive";
+        if (!Exists(d)) return "the .dat next to the exe is missing";
+        if (CloudOnly(d)) return "the .dat is only online in OneDrive";
     } else if (id == "gta2" || id == "deathrally") {
         G2Pak p;
-        if (!p.Open(g.exe, id == "gta2" ? kGta2.magic : kDeathRally.magic)) return "geen one-file exe";
+        if (!p.Open(g.exe, id == "gta2" ? kGta2.magic : kDeathRally.magic)) return "not a one-file exe";
     } else if (id == "generals") {
         ZPak p;
-        if (!p.Open(g.exe)) return "geen one-file exe";
+        if (!p.Open(g.exe)) return "not a one-file exe";
     } else if (id == "cod2") {
         C2Payload p;
-        if (!C2Open(g.exe, p)) return "geen one-file exe";
+        if (!C2Open(g.exe, p)) return "not a one-file exe";
     }
     return {};
 }
@@ -2583,9 +2583,9 @@ std::string LocalVersion(const games::Game& g) {
 bool Run(const games::Game& g, const std::function<void(int)>& progress, std::string* msg) {
     std::string block = Blocker(g);
     if (!block.empty()) return *msg = block, false;
-    if (RunningFrom(g.exe)) return *msg = "de game draait nog: sluit hem eerst", false;
+    if (RunningFrom(g.exe)) return *msg = "the game is still running: close it first", false;
     std::string id = g.profile->id;
-    Log("start voor " + util::N(g.exe) + " (lokaal " + g.localVersion + ", nieuwste " + g.latestVersion + ")");
+    Log("start for " + util::N(g.exe) + " (local " + g.localVersion + ", newest " + g.latestVersion + ")");
     bool ok = false;
     try {
         if (id == "gta2") ok = G2Run(g, kGta2, progress, msg);
@@ -2594,12 +2594,12 @@ bool Run(const games::Game& g, const std::function<void(int)>& progress, std::st
         else if (id == "cod4") ok = Cod4Run(g, progress, msg);
         else if (id == "cod2") ok = Cod2Run(g, progress, msg);
         else if (id == "fifa98") ok = FifaRun(g, progress, msg);
-        else *msg = "geen updater voor deze game";
+        else *msg = "no updater for this game";
     } catch (const std::exception& e) {
-        *msg = std::string("interne fout: ") + e.what();
+        *msg = std::string("internal error: ") + e.what();
         ok = false;
     }
-    Log(util::N(g.file) + ": " + (ok ? "klaar, " : "mislukt, ") + *msg);
+    Log(util::N(g.file) + ": " + (ok ? "done, " : "failed, ") + *msg);
     return ok;
 }
 

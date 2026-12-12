@@ -1,5 +1,5 @@
-// TwoFly v2: one launcher for all of Peter's multiplayer games.
-// Opening screen as on the old TwoFly CD, then four tabs: GAMES, JOIN, HOST and INSTELLINGEN.
+// TwoFly v2: a tool for LAN parties, and an extension for good old multiplayer games.
+// Opening screen as on the old TwoFly CD, then four tabs: GAMES, JOIN, HOST and SETTINGS.
 // The games themselves are not changed: TwoFly starts their exe with the right command line.
 // TwoFly never closes or minimises itself: only the user closes it.
 #include <windows.h>
@@ -37,15 +37,18 @@ int RunSteamWorker(const std::wstring& dllPath);
 
 namespace {
 
-// The opening screen's "TwoFly bevat;" list (after the game count). Keep it in step with each release
-// (CLAUDE.md, Releasen); the CD joke stays last.
+// The opening screen: what TwoFly is and what it does. Keep the list in step with each release (CLAUDE.md,
+// Releasen); the CD joke stays last. TwoFly is a tool: never say that it contains or ships games.
+const wchar_t* const kIntro[] = {
+    L"Your sidekick for LAN parties,",
+    L"and an extension for good old multiplayer games.",
+};
 const wchar_t* const kFeatures[] = {
-    L"1 lobby-browser voor Steam, LAN en internet",
-    L"hosten via LAN en Steam vanuit TwoFly",
-    L"automatische updates",
-    L"games bijwerken vanuit TwoFly",
-    L"debuglogs naar Discord",
-    L"0 CD's die je moet branden",
+    L"finds games on LAN, Steam and the internet",
+    L"hosts and joins, without digging through menus",
+    L"keeps your games up to date",
+    L"sends debug logs to Discord",
+    L"0 CDs to burn",
 };
 
 // ---------------------------------------------------------------- state
@@ -115,11 +118,11 @@ std::vector<Row> g_lobbies;     // Steam
 std::vector<Row> g_servers;     // LAN and internet
 std::vector<servers::Favorite> g_favs;
 unsigned g_scanId = 0;
-bool g_scanning = false;
-std::string g_steamStatus = "Steam: verbinden...", g_serverStatus;
+bool g_scanning = false, g_steamSearching = false;
+std::string g_steamStatus = "Steam: connecting...", g_serverStatus;
 std::string g_status;
 int g_filter = -1;     // profile index, -1 = all
-int g_source = 0;      // 0 alles, 1 steam, 2 lan, 3 internet, 4 favorieten
+int g_source = 0;      // 0 all, 1 steam, 2 lan, 3 internet, 4 favorites (saved as this number)
 std::string g_selId;   // game + "|" + key of the selected row
 int g_scroll = 0;      // first visible row (JOIN) or pixel offset (GAMES)
 int g_hostPick = -1;   // index into g_games
@@ -128,7 +131,7 @@ std::vector<Row> g_view;  // JOIN rows in drawing order
 
 // JOIN sorting and filters per game (join.cpp), remembered in twofly.ini [join.<game>].
 std::map<std::string, join::State> g_join;
-int g_total = 0;               // rows before the filters (for "N van M")
+int g_total = 0;               // rows before the filters (for "N of M")
 HWND g_jSearch;
 std::map<join::Col, std::vector<std::string>> g_choices;  // what the filter menus offer (values in the list)
 
@@ -145,7 +148,7 @@ struct Running {
 } g_run;
 std::atomic<bool> g_gameRunning{false};
 
-// Self-update and INSTELLINGEN.
+// Self-update and SETTINGS.
 bool g_startupUpdate = false, g_checking = false, g_updating = false, g_sending = false;
 std::string g_latest, g_updateMsg, g_sendMsg;
 
@@ -155,7 +158,7 @@ int g_formFresh = -1;          // FormKind of that game when the form was filled
 games::HostForm g_form;        // the form of g_formGame (per installed version)
 constexpr int kExtras = 6;
 HWND g_hXCombo[kExtras], g_hXEdit[kExtras];  // the game-specific fields (games::Extra)
-std::vector<int> g_sGameIndex;  // INSTELLINGEN game choice -> index into g_games (-1 = TwoFly)
+std::vector<int> g_sGameIndex;  // SETTINGS game choice -> index into g_games (-1 = TwoFly)
 
 int S(int v) { return (int)(v * g_scale + 0.5); }
 
@@ -165,6 +168,21 @@ std::wstring Env(const wchar_t* name) {
     wchar_t buf[MAX_PATH];
     DWORD n = GetEnvironmentVariableW(name, buf, MAX_PATH);
     return n && n < MAX_PATH ? std::wstring(buf, n) : std::wstring();
+}
+
+// A Yes/No question. Windows names the buttons in its own language: rename them, TwoFly is in English.
+LRESULT CALLBACK YesNoHook(int code, WPARAM wp, LPARAM lp) {
+    if (code == HCBT_ACTIVATE && GetDlgItem((HWND)wp, IDYES)) {
+        SetDlgItemTextW((HWND)wp, IDYES, L"&Yes");
+        SetDlgItemTextW((HWND)wp, IDNO, L"&No");
+    }
+    return CallNextHookEx(nullptr, code, wp, lp);
+}
+bool AskYesNo(const std::wstring& text, const wchar_t* title, UINT icon) {
+    HHOOK hook = SetWindowsHookExW(WH_CBT, YesNoHook, nullptr, GetCurrentThreadId());
+    int answer = MessageBoxW(g_wnd, text.c_str(), title, MB_YESNO | icon | MB_DEFBUTTON2);
+    if (hook) UnhookWindowsHookEx(hook);
+    return answer == IDYES;
 }
 
 std::string RowId(const Row& r) { return r.game + "|" + r.key; }
@@ -178,14 +196,14 @@ void StopSteam() {
     if (WaitForSingleObject(g_steamProc, 3000) != WAIT_OBJECT_0) TerminateProcess(g_steamProc, 0);
     CloseHandle(g_steamProc);
     g_steamProc = nullptr;
-    util::Log("steam: worker gestopt");
+    util::Log("steam: worker stopped");
 }
 
 void StartSteam() {
     if (g_steamProc) return;
     std::wstring dll = util::DataDir() + L"\\cache\\steam_api.dll";
     if (!util::ExtractResource(IDR_STEAMAPI, dll)) {
-        g_steamStatus = "Steam: steam_api.dll kon niet uitgepakt worden";
+        g_steamStatus = "Steam: could not unpack steam_api.dll";
         return;
     }
     SECURITY_ATTRIBUTES sa{sizeof sa, nullptr, TRUE};
@@ -213,7 +231,7 @@ void StartSteam() {
     if (!ok) {
         CloseHandle(outR);
         CloseHandle(inW);
-        g_steamStatus = "Steam: worker kon niet starten";
+        g_steamStatus = "Steam: the worker could not start";
         return;
     }
     CloseHandle(pi.hThread);
@@ -236,7 +254,7 @@ void StartSteam() {
         }
         CloseHandle(outR);
     }).detach();
-    util::Log("steam: worker gestart");
+    util::Log("steam: worker started");
 }
 
 void RefreshSteam() {
@@ -251,7 +269,8 @@ void RefreshSteam() {
         StartSteam();
         return;
     }
-    g_steamStatus = "Steam: lobby's zoeken...";
+    g_steamStatus = "Steam: searching lobbies...";
+    g_steamSearching = true;
 }
 
 std::vector<std::string> Split(const std::string& s, char sep) {
@@ -297,10 +316,11 @@ void OnSteamLine(const std::string& line) {
         }
         g_lobbies.push_back(l);
     } else if (f[0] == "E") {
+        g_steamSearching = false;
         int friends = 0;
         for (const auto& l : g_lobbies) friends += !l.friendName.empty();
-        g_steamStatus = std::to_string(g_lobbies.size()) + (g_lobbies.size() == 1 ? " lobby" : " lobby's") +
-                        (friends ? " (" + std::to_string(friends) + " van vrienden)" : std::string());
+        g_steamStatus = std::to_string(g_lobbies.size()) + (g_lobbies.size() == 1 ? " lobby" : " lobbies") +
+                        (friends ? " (" + std::to_string(friends) + " from friends)" : std::string());
     }
 }
 
@@ -310,7 +330,7 @@ void ScanServers() {
     g_servers.clear();
     ++g_scanId;
     g_scanning = true;
-    g_serverStatus = "LAN/internet zoeken...";
+    g_serverStatus = "Searching LAN/internet...";
     std::vector<std::pair<std::string, std::string>> extra;
     for (const auto& f : g_favs)
         if ((f.game == "cod4" || f.game == "cod2") && f.key.rfind("steam:", 0) != 0) extra.push_back({f.game, f.key});
@@ -337,7 +357,7 @@ void ToggleFav(const Row& r) {
         if (g_favs[i].key == r.key) {
             g_favs.erase(g_favs.begin() + (long)i);
             servers::SaveFavorites(g_favs);
-            g_status = "Uit favorieten: " + (r.name.empty() ? r.key : r.name);
+            g_status = "Removed from favorites: " + (r.name.empty() ? r.key : r.name);
             return;
         }
     servers::Favorite f;
@@ -347,7 +367,7 @@ void ToggleFav(const Row& r) {
     f.time = (long long)std::time(nullptr);
     g_favs.insert(g_favs.begin(), f);
     servers::SaveFavorites(g_favs);
-    g_status = "Favoriet: " + f.name;
+    g_status = "Added to favorites: " + f.name;
 }
 
 // ---------------------------------------------------------------- games
@@ -380,7 +400,7 @@ void LoadGames() {
             }
         }
     }
-    util::Log("games-map " + util::N(g_folder) + ": " + std::to_string(g_games.size()) + " exe's");
+    util::Log("games folder " + util::N(g_folder) + ": " + std::to_string(g_games.size()) + " exe(s)");
     g_versionsPending = (int)g_games.size();
     std::vector<games::Game> copy = g_games;
     HWND wnd = g_wnd;
@@ -405,9 +425,9 @@ bool StartGame(int index, const std::wstring& args, const games::Env& env, const
     if (index < 0 || index >= (int)g_games.size()) return false;
     const auto& g = g_games[index];
     if (g_run.count > 0) {
-        std::wstring q = g_run.name + L" draait nog. Toch ook " + g.name + L" starten?";
-        if (MessageBoxW(g_wnd, q.c_str(), L"TwoFly", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES) {
-            g_status = util::N(g_run.name) + " draait nog: sluit die eerst";
+        std::wstring q = g_run.name + L" is still running. Start " + g.name + L" as well?";
+        if (!AskYesNo(q, L"TwoFly", MB_ICONQUESTION)) {
+            g_status = util::N(g_run.name) + " is still running: close it first";
             return false;
         }
     }
@@ -419,13 +439,13 @@ bool StartGame(int index, const std::wstring& args, const games::Env& env, const
     if (!h) {
         if (job) CloseHandle(job);
         if (port) CloseHandle(port);
-        g_status = "Starten van " + util::N(g.name) + " is mislukt (zie twofly.log)";
+        g_status = "Starting " + util::N(g.name) + " failed (see twofly.log)";
         return false;
     }
     BOOL inJob = FALSE;
     if (useJob) IsProcessInJob(h, job, &inJob);
     g_status = std::string(what) + ": " + util::N(g.name);
-    if (g.cloudOnly) g_status += "  - OneDrive downloadt de game eerst, dat kan even duren";
+    if (g.cloudOnly) g_status += "  - OneDrive downloads the game first, this can take a while";
     ++g_run.count;
     g_run.gen++;
     g_run.game = index;
@@ -452,7 +472,7 @@ bool StartGame(int index, const std::wstring& args, const games::Env& env, const
         if (port) CloseHandle(port);
         PostMessageW(wnd, WM_GAMEEXIT, gen, 0);
     }).detach();
-    util::Log(std::string(what) + ": " + util::N(g.name) + (inJob ? " (gevolgd via job)" : " (alleen eerste proces)"));
+    util::Log(std::string(what) + ": " + util::N(g.name) + (inJob ? " (followed through a job)" : " (first process only)"));
     return true;
 }
 
@@ -475,14 +495,14 @@ void JoinAddress(const std::string& game, const std::string& address, const std:
     const games::Profile* p = games::ById(game);
     int idx = p ? FindInstalled(p->id) : -1;
     if (idx < 0) {
-        g_status = std::string("Je hebt ") + (p ? util::N(p->name) : "deze game") + " nog niet in de games-map";
+        g_status = (p ? util::N(p->name) : std::string("This game")) + " is not in your games folder yet";
         return;
     }
     std::wstring password;
     if (pw && games::AddressJoinPassword(g_games[idx])) {
         std::string unused;
         int button = 0;
-        if (!AskText(1, L"Wachtwoord", L"Wachtwoord voor " + W(name.empty() ? address : name) + L":", &unused,
+        if (!AskText(1, L"Password", L"Password for " + W(name.empty() ? address : name) + L":", &unused,
                      &password, &button) ||
             button != IDOK)
             return;
@@ -490,15 +510,15 @@ void JoinAddress(const std::string& game, const std::string& address, const std:
     std::wstring args;
     games::Env env;
     bool direct = games::AddressJoin(g_games[idx], address, password, &args, &env);
-    if (StartGame(idx, args, env, "Joinen") && !direct)
-        g_status = util::N(p->name) + " gestart: kies in de game LAN/Netwerk, \"" + (name.empty() ? address : name) +
-                   "\" staat daar in de lijst";
+    if (StartGame(idx, args, env, "Joining") && !direct)
+        g_status = util::N(p->name) + " started: choose LAN/Network in the game, \"" + (name.empty() ? address : name) +
+                   "\" is in the list there";
 }
 
 void JoinSelected() {
     const Row* sel = Selected();
     if (!sel) {
-        g_status = "Kies eerst een lobby of server in de lijst";
+        g_status = "Select a lobby or server in the list first";
         return;
     }
     Row l = *sel;
@@ -506,7 +526,7 @@ void JoinSelected() {
         const games::Profile* p = games::ById(l.game);
         int idx = p ? FindInstalled(p->id) : -1;
         if (idx < 0) {
-            g_status = std::string("Je hebt ") + (p ? util::N(p->name) : "deze game") + " nog niet in de games-map";
+            g_status = (p ? util::N(p->name) : std::string("This game")) + " is not in your games folder yet";
             return;
         }
         std::wstring args;
@@ -517,7 +537,7 @@ void JoinSelected() {
             games::HostSwitches(g_games[idx])) {
             std::string unused;
             int button = 0;
-            if (!AskText(1, L"Wachtwoord", L"Wachtwoord voor " + W(l.name) + L":", &unused, &password, &button) ||
+            if (!AskText(1, L"Password", L"Password for " + W(l.name) + L":", &unused, &password, &button) ||
                 button != IDOK)
                 return;
         }
@@ -538,12 +558,12 @@ void JoinSelected() {
             args = Replace(p->joinArgs, L"{lobby}", W(l.lobby));
             args = Replace(args, L"{account}", std::to_wstring((unsigned)(owner & 0xFFFFFFFFull)));
         }
-        if (StartGame(idx, args, env, "Joinen") && !direct)
-            g_status = util::N(p->name) + " gestart: join \"" + l.name + "\" via Steam (vriendenlijst of de lobby-lijst in de game)";
+        if (StartGame(idx, args, env, "Joining") && !direct)
+            g_status = util::N(p->name) + " started: join \"" + l.name + "\" through Steam (friends list or the lobby list in the game)";
         return;
     }
     if (l.key.rfind("steam:", 0) == 0) {
-        g_status = "Deze Steam-favoriet host nu niets: hij verschijnt weer zodra hij een lobby opent";
+        g_status = "This Steam favorite is not hosting now: it shows up again when a lobby opens";
         return;
     }
     JoinAddress(l.game, l.address.empty() ? l.key : l.address, l.name, l.pw);
@@ -626,7 +646,7 @@ void Button(HDC dc, RECT r, const std::wstring& label, bool filled, Action a, in
 
 RECT Rc(int l, int t, int r, int b) { return RECT{l, t, r, b}; }
 
-// Content starts below the band, and below the "game draait" bar while a game runs.
+// Content starts below the band, and below the "is running" bar while a game runs.
 int Top() { return S(82) + (g_run.count > 0 ? S(40) : 0); }
 
 // ---------------------------------------------------------------- screens
@@ -634,7 +654,8 @@ int Top() { return S(82) + (g_run.count > 0 ? S(40) : 0); }
 void PaintSplash(HDC dc, const RECT& cr) {
     Fill(dc, cr, kSplashBg);
     int w = cr.right;
-    int logoW = std::min(w - S(80), S(760)), logoH = logoW / 4;
+    // smaller in a low window, so the link stays clear of the footer
+    int logoW = std::min({w - S(80), S(760), (int)(cr.bottom - S(400)) * 4}), logoH = logoW / 4;
     int y = S(24);
     if (g_head) {
         HDC m = CreateCompatibleDC(dc);
@@ -645,12 +666,15 @@ void PaintSplash(HDC dc, const RECT& cr) {
         DeleteDC(m);
     }
     y += logoH + S(4);
-    Text(dc, L"v2  ·  Twee vliegen in één klap", Rc(0, y, w, y + S(30)), g_fSerifBold, kSplashGreen,
+    Text(dc, L"v2  ·  Two flies with one swat", Rc(0, y, w, y + S(30)), g_fSerifBold, kSplashGreen,
          DT_CENTER | DT_SINGLELINE);
     y += S(46);
-    int count = (int)games::Profiles().size();  // what TwoFly supports, also when fewer are installed
-    std::vector<std::wstring> lines = {L"TwoFly bevat;",
-                                       L"*  " + std::to_wstring(count) + L" volledige multiplayer spellen"};
+    for (const wchar_t* t : kIntro) {
+        Text(dc, t, Rc(0, y, w, y + S(26)), g_fSerif, kSplashText, DT_CENTER | DT_SINGLELINE);
+        y += S(25);
+    }
+    y += S(16);
+    std::vector<std::wstring> lines;
     for (const wchar_t* f : kFeatures) lines.push_back(std::wstring(L"*  ") + f);
     int bw = 0;
     for (const auto& l : lines) bw = std::max(bw, TextWidth(dc, l, g_fCourier));
@@ -659,14 +683,14 @@ void PaintSplash(HDC dc, const RECT& cr) {
         y += S(26);
     }
     y += S(16);
-    std::wstring a = L"Het is ten ", b = L"strengste verboden", c = L" om dit artikel te vermenigvuldigen.";
+    std::wstring a = L"It is ", b = L"strictly forbidden", c = L" to reproduce this article.";
     int wa = TextWidth(dc, a, g_fSerif), wb = TextWidth(dc, b, g_fSerifU), wc = TextWidth(dc, c, g_fSerif);
     int x = (w - wa - wb - wc) / 2;
     Text(dc, a, Rc(x, y, x + wa + S(2), y + S(28)), g_fSerif, kSplashText);
     Text(dc, b, Rc(x + wa, y, x + wa + wb + S(2), y + S(28)), g_fSerifU, kSplashText);
     Text(dc, c, Rc(x + wa + wb, y, x + wa + wb + wc + S(4), y + S(28)), g_fSerif, kSplashText);
     y += S(44);
-    std::wstring link = L"Ik accepteer dit";
+    std::wstring link = L"I accept";
     int wl = TextWidth(dc, link, g_fLink);
     RECT lr = Rc((w - wl) / 2 - S(10), y - S(6), (w + wl) / 2 + S(10), y + S(36));
     Text(dc, link, Rc((w - wl) / 2, y, (w + wl) / 2 + S(4), y + S(32)), g_fLink, kLink);
@@ -704,7 +728,7 @@ void PaintBand(HDC dc, const RECT& cr) {
     int joinCount = (int)g_lobbies.size();
     for (const auto& r : g_servers) joinCount += r.source == servers::kLan;
     for (T t : {T{L"GAMES", kGames, kTabGames}, T{L"JOIN", kJoin, kTabJoin}, T{L"HOST", kHost, kTabHost},
-                T{L"INSTELLINGEN", kSettings, kTabSettings}}) {
+                T{L"SETTINGS", kSettings, kTabSettings}}) {
         std::wstring label = t.label;
         if (t.s == kJoin && joinCount) label += L"  " + std::to_wstring(joinCount);
         int tw = TextWidth(dc, label, g_fTab) + S(32);
@@ -722,12 +746,12 @@ void PaintBand(HDC dc, const RECT& cr) {
         RECT bar = Rc(0, S(66), cr.right, S(66) + S(36));
         Fill(dc, bar, RGB(18, 64, 40));
         Fill(dc, Rc(0, bar.bottom, cr.right, bar.bottom + S(1)), kGreen);
-        std::wstring t = L"\x25B6  " + g_run.name + L" draait  ·  " + W(g_run.what) + L"  ·  " +
+        std::wstring t = L"\x25B6  " + g_run.name + L" is running  ·  " + W(g_run.what) + L"  ·  " +
                          Duration(GetTickCount() - g_run.start);
         if (g_run.count > 1) t += L"  ·  " + std::to_wstring(g_run.count) + L" games";
         Text(dc, t, Rc(S(20), bar.top, cr.right - S(20), bar.bottom), g_fButton, kGreen,
              DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-        Text(dc, L"TwoFly blijft open: JOIN blijft live", Rc(S(20), bar.top, cr.right - S(20), bar.bottom), g_fSmall,
+        Text(dc, L"TwoFly stays open: JOIN stays live", Rc(S(20), bar.top, cr.right - S(20), bar.bottom), g_fSmall,
              kMuted, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
     }
 }
@@ -752,7 +776,7 @@ void PaintGames(HDC dc, const RECT& cr) {
     int cols = std::max(1, (avail + gap) / (S(300) + gap));
     int cw = (avail - (cols - 1) * gap) / cols, ch = S(176);
     if (g_games.empty()) {
-        Text(dc, L"Geen games gevonden in " + g_folder + L"\\Games. Zet TwoFly.exe boven de map Games.",
+        Text(dc, L"No games found in " + g_folder + L"\\Games. Put TwoFly.exe next to your Games folder.",
              Rc(pad, top, cr.right - pad, top + S(30)), g_fBody, kMuted);
         return;
     }
@@ -770,7 +794,7 @@ void PaintGames(HDC dc, const RECT& cr) {
         y += S(20);
         std::wstring ver;
         if (!g.localVersion.empty()) ver = L"v" + W(g.localVersion);
-        if (!g.latestVersion.empty()) ver += (ver.empty() ? L"" : L"  ·  ") + (L"nieuwste v" + W(g.latestVersion));
+        if (!g.latestVersion.empty()) ver += (ver.empty() ? L"" : L"  ·  ") + (L"newest v" + W(g.latestVersion));
         Text(dc, ver, Rc(x, y, right, y + S(18)), g_fSmall, kMuted);
         y += S(20);
         std::wstring st;
@@ -780,31 +804,31 @@ void PaintGames(HDC dc, const RECT& cr) {
         auto failed = g_gameUpdErr.find((int)i);
         HFONT stFont = g_fBody;
         if (g.cloudOnly) {
-            st = L"Nog niet gedownload uit OneDrive";
+            st = L"Not downloaded from OneDrive yet";
         } else if (updating) {
-            st = L"Bijwerken... " + std::to_wstring(g_gameUpdating[(int)i]) + L"%";
+            st = L"Updating... " + std::to_wstring(g_gameUpdating[(int)i]) + L"%";
             sc = kAmber;
         } else if (failed != g_gameUpdErr.end()) {
-            st = L"Update mislukt: " + W(failed->second);
+            st = L"Update failed: " + W(failed->second);
             sc = kRed;
             stFont = g_fSmall;
         } else if (pending) {
-            st = L"Versie ophalen...";
+            st = L"Getting the version...";
         } else if (UpdateReady(g) && !g.updateBlock.empty()) {
             // a block that is a whole sentence (e.g. the full FIFA build) is shown as it is
             st = isupper((unsigned char)g.updateBlock[0]) ? W(g.updateBlock) : L"Update: " + W(g.updateBlock);
             sc = kAmber;
             stFont = g_fSmall;
         } else if (UpdateReady(g)) {
-            st = L"Update klaar: UPDATEN werkt hem bij";
+            st = L"Update ready: press UPDATE";
             sc = kAmber;
         } else if (!g.localVersion.empty() && !g.latestVersion.empty()) {
-            st = L"Up-to-date";
+            st = L"Up to date";
             sc = kGreen;
         } else if (!g.profile) {
-            st = L"Onbekende game: alleen starten";
+            st = L"Unknown game: start only";
         } else {
-            st = L"Versie onbekend";
+            st = L"Version unknown";
         }
         Text(dc, st, Rc(x, y, right, y + S(20)), stFont, sc);
         y += S(22);
@@ -814,7 +838,7 @@ void PaintGames(HDC dc, const RECT& cr) {
             for (const auto& l : g_servers) open += l.game == g.profile->id && l.source == servers::kLan;
         }
         if (g.profile)
-            Text(dc, open ? std::to_wstring(open) + (open == 1 ? L" game open" : L" games open") : L"Geen games open",
+            Text(dc, open ? std::to_wstring(open) + (open == 1 ? L" game open" : L" games open") : L"No games open",
                  Rc(x, y, right, y + S(18)), g_fSmall, open ? kGreen : kMuted);
         int by = r.bottom - S(12) - S(36);
         if (g.profile) {
@@ -823,16 +847,16 @@ void PaintGames(HDC dc, const RECT& cr) {
             int wAll = right - x;
             int wPlay = retry ? wAll / 3 : upd ? wAll * 2 / 5 : wAll * 3 / 5;
             int wUpd = retry ? wAll * 2 / 5 : upd ? wAll * 3 / 10 : 0;
-            Button(dc, Rc(x, by, x + wPlay, by + S(36)), L"SPELEN", true, kPlay, (int)i);
+            Button(dc, Rc(x, by, x + wPlay, by + S(36)), L"PLAY", true, kPlay, (int)i);
             int bx = x + wPlay + S(6);
             if (upd) {
-                Button(dc, Rc(bx, by, bx + wUpd - S(6), by + S(36)), retry ? L"Probeer opnieuw" : L"UPDATEN", false,
+                Button(dc, Rc(bx, by, bx + wUpd - S(6), by + S(36)), retry ? L"Try again" : L"UPDATE", false,
                        kUpdateGame, (int)i, retry ? g_fBody : g_fButton);
                 bx += wUpd;
             }
-            Button(dc, Rc(bx, by, right, by + S(36)), L"Instellingen", false, kSettingsGame, (int)i, g_fBody);
+            Button(dc, Rc(bx, by, right, by + S(36)), L"Settings", false, kSettingsGame, (int)i, g_fBody);
         } else {
-            Button(dc, Rc(x, by, right, by + S(36)), L"STARTEN", true, kSettingsGame, (int)i);
+            Button(dc, Rc(x, by, right, by + S(36)), L"START", true, kSettingsGame, (int)i);
         }
     }
 }
@@ -850,7 +874,7 @@ void Chip(HDC dc, int& x, int y, const std::wstring& label, bool on, Action a, i
 // The game chip's view (columns and filters) and its sort and filters.
 const join::View& JoinView() {
     const auto& ps = games::Profiles();
-    return join::ViewOf(g_filter >= 0 && g_filter < (int)ps.size() ? ps[g_filter].id : "alle");
+    return join::ViewOf(g_filter >= 0 && g_filter < (int)ps.size() ? ps[g_filter].id : "all");
 }
 join::State& JoinState() {
     const join::View& v = JoinView();
@@ -875,6 +899,7 @@ void SaveJoinPrefs() {
 }
 
 void LoadJoinPrefs() {
+    join::MigrateIni();
     auto get = [](const wchar_t* k) { return util::IniGet(L"twofly.ini", L"join", k, L""); };
     const auto& ps = games::Profiles();
     std::string game = util::N(get(L"game"));
@@ -927,10 +952,10 @@ void BuildView() {
     join::Sort(st, &g_view);
 }
 
-// What a filter button says: "Map: Alle", "Ping: tot 100", "Mod: Ja".
+// What a filter button says: "Map: All", "Ping: up to 100", "Mod: Yes".
 std::wstring FilterText(const join::Column& c, const std::string& value) {
-    if (value.empty()) return L"Alle";
-    return (c.filter == join::kAtMost ? L"tot " : L"") + W(value);
+    if (value.empty()) return L"All";
+    return (c.filter == join::kAtMost ? L"up to " : L"") + W(join::Label(c.col, value));
 }
 
 int g_perPage = 10;
@@ -949,25 +974,25 @@ void PaintJoin(HDC dc, const RECT& cr) {
     const join::State& st = JoinState();
     Text(dc, L"Game", Rc(x, y, x + S(50), y + S(30)), g_fSmall, kMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
     x += S(50);
-    Chip(dc, x, y, L"Alle", g_filter < 0, kFilter, -1);
+    Chip(dc, x, y, L"All", g_filter < 0, kFilter, -1);
     const auto& ps = games::Profiles();
     for (size_t i = 0; i < ps.size(); ++i) Chip(dc, x, y, W(ShortName(&ps[i])), g_filter == (int)i, kFilter, (int)i);
     if (join::Active(view, st)) {  // at the right, so the rows below stay where they are
-        const std::wstring clear = L"\x2715 Filters wissen";
+        const std::wstring clear = L"\x2715 Clear filters";
         int w = TextWidth(dc, clear, g_fBody) + S(26), cx = cr.right - pad - w;
         if ((int)g_view.size() < g_total)
-            Text(dc, std::to_wstring(g_view.size()) + L" van " + std::to_wstring(g_total),
+            Text(dc, W(util::Thousands(g_view.size()) + " of " + util::Thousands(g_total)),
                  Rc(x, y, cx - S(8), y + S(30)), g_fBody, kAmber, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
         Chip(dc, cx, y, clear, false, kClearFilters, 0, g_fBody);
     }
     y += S(38);
     x = pad;
-    Text(dc, L"Bron", Rc(x, y, x + S(50), y + S(30)), g_fSmall, kMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    Text(dc, L"Source", Rc(x, y, x + S(50), y + S(30)), g_fSmall, kMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
     x += S(50);
-    const wchar_t* sources[] = {L"ALLES", L"STEAM", L"LAN", L"INTERNET", L"FAVORIETEN"};
+    const wchar_t* sources[] = {L"ALL", L"STEAM", L"LAN", L"INTERNET", L"FAVORITES"};
     for (int i = 0; i < 5; ++i) Chip(dc, x, y, sources[i], g_source == i, kSource, i);
     RECT sr = JoinSearchRect(cr);
-    Text(dc, L"Zoek", Rc(std::max(x, (int)sr.left - S(44)), y, sr.left - S(6), y + S(30)), g_fSmall, kMuted,
+    Text(dc, L"Search", Rc(std::max(x, (int)sr.left - S(44)), y, sr.left - S(6), y + S(30)), g_fSmall, kMuted,
          DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
     y += S(42);
 
@@ -1017,14 +1042,14 @@ void PaintJoin(HDC dc, const RECT& cr) {
     if (g_view.empty()) {
         std::wstring msg;
         if (g_total > 0)
-            msg = L"Niets dat bij de filters past (0 van " + std::to_wstring(g_total) +
-                  L"). Klik op Filters wissen om alles te zien.";
+            msg = L"Nothing matches the filters (0 of " + W(util::Thousands(g_total)) +
+                  L"). Click Clear filters to see everything.";
         else if (g_source == 4)
-            msg = L"Nog geen favorieten. Selecteer een game en druk op Favoriet, of voeg er een toe met Adres...";
-        else if (g_scanning || g_steamStatus.find("zoeken") != std::string::npos)
-            msg = L"Zoeken...";
+            msg = L"No favorites yet. Select a game and press Favorite, or add one with Address...";
+        else if (g_scanning || g_steamSearching)
+            msg = L"Searching...";
         else
-            msg = L"Niets gevonden. Iemand moet eerst hosten, of druk op Verversen.";
+            msg = L"Nothing found. Someone has to host first, or press Refresh.";
         Text(dc, msg, Rc(L, ry + S(10), Rr, ry + S(40)), g_fBody, kMuted);
     }
     for (int k = g_scroll; k < (int)g_view.size() && ry + S(30) <= listBottom; ++k) {
@@ -1038,11 +1063,11 @@ void PaintJoin(HDC dc, const RECT& cr) {
             std::wstring s = W(join::Value(l, col));
             COLORREF colr = c;
             if (col == join::kName) {
-                // the WW column of a game says it; "Alle" has no such column
-                if (l.pw && !view.Find(join::kPass)) s = L"[ww] " + s;
+                // the PW column of a game says it; "All" has no such column
+                if (l.pw && !view.Find(join::kPass)) s = L"[pw] " + s;
                 if (l.fav) s = L"\x2605 " + s;
             }
-            if (col == join::kGame || col == join::kVersion || (col == join::kMod && l.modded == "Nee")) colr = kMuted;
+            if (col == join::kGame || col == join::kVersion || (col == join::kMod && l.modded == "no")) colr = kMuted;
             if (col == join::kSource) colr = l.source == servers::kSteam ? kAccent : kMuted;
             if (col == join::kFriend) colr = kGreen;
             Text(dc, s, Rc(L + S(p.x), ry, L + S(p.x + p.w) - S(8), ry + S(30)), g_fBody, colr,
@@ -1055,32 +1080,32 @@ void PaintJoin(HDC dc, const RECT& cr) {
     int bx = pad;
     Button(dc, Rc(bx, by, bx + S(120), by + S(40)), L"JOIN", true, kJoinBtn, 0, g_fTab);
     bx += S(128);
-    Button(dc, Rc(bx, by, bx + S(110), by + S(40)), L"Verversen", false, kRefresh, 0, g_fBody);
+    Button(dc, Rc(bx, by, bx + S(110), by + S(40)), L"Refresh", false, kRefresh, 0, g_fBody);
     bx += S(118);
     const Row* sel = Selected();
-    Button(dc, Rc(bx, by, bx + S(110), by + S(40)), sel && sel->fav ? L"\x2605 Favoriet" : L"\x2606 Favoriet", false,
+    Button(dc, Rc(bx, by, bx + S(110), by + S(40)), sel && sel->fav ? L"\x2605 Favorite" : L"\x2606 Favorite", false,
            kFavBtn, 0, g_fBody, sel != nullptr);
     bx += S(118);
-    Button(dc, Rc(bx, by, bx + S(110), by + S(40)), L"Adres...", false, kAddrBtn, 0, g_fBody);
+    Button(dc, Rc(bx, by, bx + S(110), by + S(40)), L"Address...", false, kAddrBtn, 0, g_fBody);
     bx += S(124);
     Text(dc,
-         g_status.empty() ? L"Groen = vrienden, \x2605 = favoriet, ww = wachtwoord. Klik een kolomkop om te sorteren."
+         g_status.empty() ? L"Green = friends, \x2605 = favorite, pw = password. Click a header to sort."
                           : W(g_status),
          Rc(bx, by, cr.right - pad, by + S(40)), g_fSmall, kMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 }
 
-// A filter menu: "Alle" plus the values in the current list (and the current choice, also when no row has it
+// A filter menu: "All" plus the values in the current list (and the current choice, also when no row has it
 // now). Returns the choice, or false.
 bool PickFromMenu(const RECT& at, const join::Column& c, const std::string& current, std::string* out) {
     std::vector<std::string> all = {""}, values = g_choices[c.col];
-    if (c.filter == join::kModMenu) all.insert(all.end(), {"Nee", "Ja"});
+    if (c.filter == join::kModMenu) all.insert(all.end(), {"no", "yes"});
     size_t fixed = all.size();
     all.insert(all.end(), values.begin(), values.end());
     auto same = [&current](const std::string& s) { return _stricmp(s.c_str(), current.c_str()) == 0; };
     if (std::none_of(all.begin(), all.end(), same)) all.push_back(current);
     HMENU m = CreatePopupMenu();
     for (size_t i = 0; i < all.size(); ++i) {
-        std::wstring label = c.filter == join::kModMenu && all[i] == "Ja" ? L"Ja (elke mod)" : FilterText(c, all[i]);
+        std::wstring label = c.filter == join::kModMenu && all[i] == "yes" ? L"Yes (any mod)" : FilterText(c, all[i]);
         UINT column = i && i % 30 == 0 ? MF_MENUBARBREAK : 0;  // CoD4 has a lot of maps
         if (i == fixed && !column) AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(m, MF_STRING | column | (same(all[i]) ? MF_CHECKED : 0), 1000 + i, label.c_str());
@@ -1130,15 +1155,15 @@ struct FieldRow {
 
 std::vector<FieldRow> HostRows() {
     const games::HostForm* f = CurrentForm();
-    // Netwerk first: hosting from TwoFly is LAN or Steam (never a public internet server).
+    // Network first: hosting from TwoFly is LAN or Steam (never a public internet server).
     std::vector<FieldRow> rows = {
-        {L"Netwerk", g_hNet, f != nullptr, true},
-        {L"Wie mag joinen (Steam)", g_hWho, f != nullptr, true},
+        {L"Network", g_hNet, f != nullptr, true},
+        {L"Who can join (Steam)", g_hWho, f != nullptr, true},
         {f ? f->nameLabel : L"", g_hName, f && f->name, false},
         {L"Map", g_hMap, f && f->map, true},
-        {L"Speltype", g_hType, f && f->type, true},
-        {L"Max. spelers", g_hMax, f && f->max, true},
-        {L"Wachtwoord (optioneel)", g_hPass, f && f->pass, false}};
+        {L"Game type", g_hType, f && f->type, true},
+        {L"Max players", g_hMax, f && f->max, true},
+        {L"Password (optional)", g_hPass, f && f->pass, false}};
     for (int i = 0; i < kExtras; ++i) {
         bool on = f && i < (int)f->extras.size();
         bool combo = on && !f->extras[i].choices.empty();
@@ -1166,7 +1191,7 @@ int ComboIndex(const std::vector<games::Choice>& list, const std::wstring& id) {
     return -1;
 }
 
-// Netwerk / Wie mag joinen: enabled only where the game takes the choice from TwoFly; who only for Steam.
+// Network / Who can join: enabled only where the game takes the choice from TwoFly; who only for Steam.
 void UpdateNetControls() {
     const games::HostForm* f = CurrentForm();
     if (!f) return;
@@ -1286,7 +1311,7 @@ void LayoutControls() {
 
 void PaintHost(HDC dc, const RECT& cr) {
     int pad = S(20), y = Top() + S(4);
-    Text(dc, L"KIES EEN GAME", Rc(pad, y, pad + S(240), y + S(18)), g_fSmall, kAccent);
+    Text(dc, L"CHOOSE A GAME", Rc(pad, y, pad + S(240), y + S(18)), g_fSmall, kAccent);
     y += S(26);
     std::vector<int> list;
     for (size_t i = 0; i < g_games.size(); ++i)
@@ -1304,7 +1329,7 @@ void PaintHost(HDC dc, const RECT& cr) {
     HostLayout l = HostGeometry(cr);
     Round(dc, l.panel, kPanel, kPanel, 10);
     if (g_hostPick < 0) {
-        Text(dc, L"Geen bekende games gevonden.", Rc(l.x, l.panel.top + S(20), l.panel.right, l.panel.top + S(50)),
+        Text(dc, L"No known games found.", Rc(l.x, l.panel.top + S(20), l.panel.right, l.panel.top + S(50)),
              g_fBody, kMuted);
         return;
     }
@@ -1334,15 +1359,15 @@ void PaintHost(HDC dc, const RECT& cr) {
     ry += S(2);
     note(games::HostNetNote(g, net, who), kText);
     note(form ? form->note : L"", kMuted);
-    note(!form || !form->netEnabled ? L"Je speelt zelf mee. Zodra je game open staat, zien anderen hem in TwoFly onder JOIN. "
-                                       L"TwoFly blijft open terwijl je speelt."
-         : net == L"lan" && (id != "cod4" || games::HostSwitches(g)) ? L"Je speelt zelf mee. Spelers op je netwerk zien je game in TwoFly onder JOIN (LAN). "
-                         L"TwoFly blijft open terwijl je speelt."
+    note(!form || !form->netEnabled ? L"You play too. As soon as your game is open, others see it in TwoFly under JOIN. "
+                                       L"TwoFly stays open while you play."
+         : net == L"lan" && (id != "cod4" || games::HostSwitches(g)) ? L"You play too. Players on your network see your game in TwoFly under JOIN (LAN). "
+                         L"TwoFly stays open while you play."
                        : id == "fifa98" && who == L"invite"  // a private lobby is in no list and has no "Join game"
-                           ? L"Je speelt zelf mee. Je game staat in geen enkele lijst: nodig je vrienden uit met Invite Friend "
-                             L"in de lobby. TwoFly blijft open terwijl je speelt."
-                       : L"Je speelt zelf mee. Zodra je game open staat, zien je vrienden hem in TwoFly onder JOIN, "
-                         L"en in Steam onder \"Join game\". TwoFly blijft open terwijl je speelt.",
+                           ? L"You play too. Your game is not in any list: invite your friends with Invite Friend "
+                             L"in the lobby. TwoFly stays open while you play."
+                       : L"You play too. As soon as your game is open, your friends see it in TwoFly under JOIN, "
+                         L"and in Steam under \"Join game\". TwoFly stays open while you play.",
          kMuted);
     Button(dc, Rc(r - S(200), by, r, by + S(54)), L"HOST", true, kHostGo, g_hostPick, g_fBig);
 }
@@ -1381,43 +1406,43 @@ void HostGo(int index) {
     std::wstring args;
     games::Env env;
     games::HostCommand(g_games[index], v, &args, &env);
-    StartGame(index, args, env, "Hosten");
+    StartGame(index, args, env, "Hosting");
 }
 
-// ---------------------------------------------------------------- INSTELLINGEN
+// ---------------------------------------------------------------- SETTINGS
 
 void PaintSettings(HDC dc, const RECT& cr) {
     int pad = S(20), y = Top() + S(4), r = cr.right - pad;
-    // TwoFly bijwerken
-    Text(dc, L"TWOFLY BIJWERKEN", Rc(pad, y, r, y + S(18)), g_fSmall, kAccent);
-    std::wstring line = L"Deze versie: v" + W(TWOFLY_VERSION) + L"   ·   Nieuwste release: ";
-    if (g_checking || g_startupUpdate) line += L"controleren...";
-    else line += g_latest.empty() ? L"onbekend" : L"v" + W(g_latest);
+    // TwoFly update
+    Text(dc, L"TWOFLY UPDATE", Rc(pad, y, r, y + S(18)), g_fSmall, kAccent);
+    std::wstring line = L"This version: v" + W(TWOFLY_VERSION) + L"   ·   Newest release: ";
+    if (g_checking || g_startupUpdate) line += L"checking...";
+    else line += g_latest.empty() ? L"unknown" : L"v" + W(g_latest);
     Text(dc, line, Rc(pad, y + S(22), r, y + S(46)), g_fBody, kText);
     bool newer = !g_latest.empty() && games::CompareVersions(g_latest, TWOFLY_VERSION) > 0;
-    Button(dc, Rc(pad, y + S(52), pad + S(150), y + S(88)), L"Nu controleren", false, kCheckUpdate, 0, g_fBody,
+    Button(dc, Rc(pad, y + S(52), pad + S(150), y + S(88)), L"Check now", false, kCheckUpdate, 0, g_fBody,
            !g_checking && !g_updating);
-    Button(dc, Rc(pad + S(158), y + S(52), pad + S(308), y + S(88)), g_updating ? L"BIJWERKEN..." : L"BIJWERKEN", true,
+    Button(dc, Rc(pad + S(158), y + S(52), pad + S(308), y + S(88)), g_updating ? L"UPDATING..." : L"UPDATE", true,
            kDoUpdate, 0, g_fButton, newer && !g_updating);
     Text(dc, W(g_updateMsg), Rc(pad + S(324), y + S(52), r, y + S(88)), g_fSmall, kMuted,
          DT_LEFT | DT_VCENTER | DT_SINGLELINE);
     // Logs
     y += S(112);
     Text(dc, L"LOGS", Rc(pad, y, r, y + S(18)), g_fSmall, kAccent);
-    Text(dc, L"Loglocatie: " + util::LogDir(), Rc(pad, y + S(22), r, y + S(46)), g_fBody, kText, DT_LEFT | DT_SINGLELINE | DT_PATH_ELLIPSIS);
-    Button(dc, Rc(pad, y + S(52), pad + S(130), y + S(88)), L"Wijzigen...", false, kLogPick, 0, g_fBody);
-    Button(dc, Rc(pad + S(138), y + S(52), pad + S(268), y + S(88)), L"Standaard", false, kLogDefault, 0, g_fBody);
-    Button(dc, Rc(pad + S(276), y + S(52), pad + S(406), y + S(88)), L"Logs openen", false, kLogOpen, 0, g_fBody);
-    // Debuglogs sturen (controls: game choice, checkbox, message)
+    Text(dc, L"Log folder: " + util::LogDir(), Rc(pad, y + S(22), r, y + S(46)), g_fBody, kText, DT_LEFT | DT_SINGLELINE | DT_PATH_ELLIPSIS);
+    Button(dc, Rc(pad, y + S(52), pad + S(130), y + S(88)), L"Change...", false, kLogPick, 0, g_fBody);
+    Button(dc, Rc(pad + S(138), y + S(52), pad + S(268), y + S(88)), L"Default", false, kLogDefault, 0, g_fBody);
+    Button(dc, Rc(pad + S(276), y + S(52), pad + S(406), y + S(88)), L"Open logs", false, kLogOpen, 0, g_fBody);
+    // Send debug logs (controls: game choice, checkbox, message)
     y += S(120);
-    Text(dc, L"DEBUGLOGS STUREN", Rc(pad, y, r, y + S(18)), g_fSmall, kAccent);
-    Text(dc, L"Over", Rc(pad, y + S(26), pad + S(66), y + S(54)), g_fBody, kMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-    Text(dc, L"Bericht aan de makers (max. 1800 tekens): wat ging er mis, wat deed je net?",
+    Text(dc, L"SEND DEBUG LOGS", Rc(pad, y, r, y + S(18)), g_fSmall, kAccent);
+    Text(dc, L"About", Rc(pad, y + S(26), pad + S(66), y + S(54)), g_fBody, kMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    Text(dc, L"Message to the makers (max 1,800 characters): what went wrong, what were you doing?",
          Rc(pad, y + S(60), r, y + S(82)), g_fSmall, kMuted);
     int by = cr.bottom - S(64);
-    Button(dc, Rc(pad, by, pad + S(170), by + S(40)), g_sending ? L"VERSTUREN..." : L"VERSTUREN", true, kSend, 0,
+    Button(dc, Rc(pad, by, pad + S(170), by + S(40)), g_sending ? L"SENDING..." : L"SEND", true, kSend, 0,
            g_fButton, !g_sending);
-    Text(dc, W(g_sendMsg.empty() ? "Je ziet eerst precies wat er verstuurd wordt." : g_sendMsg),
+    Text(dc, W(g_sendMsg.empty() ? "You first see exactly what will be sent." : g_sendMsg),
          Rc(pad + S(186), by, r, by + S(40)), g_fSmall, kMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 }
 
@@ -1437,7 +1462,7 @@ const wchar_t* TabName(Screen s) {
     switch (s) {
         case kJoin: return L"join";
         case kHost: return L"host";
-        case kSettings: return L"instellingen";
+        case kSettings: return L"settings";
         default: return L"games";
     }
 }
@@ -1446,7 +1471,7 @@ void StartUpdate(bool userClick) {
     if (g_updating) return;
     g_updating = true;
     if (!userClick) g_startupUpdate = true;
-    g_updateMsg = userClick ? "bijwerken..." : "";
+    g_updateMsg = userClick ? "updating..." : "";
     HWND wnd = g_wnd;
     std::thread([wnd, userClick] {
         std::string msg;
@@ -1486,32 +1511,31 @@ void SendFeedback() {
     std::vector<feedback::LogFile> files;
     if (withLogs) files = feedback::CollectLogs(GameLogFolders(gameIndex));
     if (msg.empty() && files.empty()) {
-        g_sendMsg = "Schrijf een bericht of stuur logs mee";
+        g_sendMsg = "Write a message or include logs";
         return;
     }
-    std::wstring gameLine = L"TwoFly zelf";
+    std::wstring gameLine = L"TwoFly itself";
     std::string gameText = "TwoFly";
     if (gameIndex >= 0) {
         const auto& g = g_games[gameIndex];
         gameLine = g.name + (g.localVersion.empty() ? L"" : L" v" + W(g.localVersion));
         gameText = util::N(gameLine);
     }
-    std::wstring c = L"Dit gaat naar het TwoFly-kanaal op Discord (de makers lezen mee):\n\n";
-    c += L"Bericht: " + (msg.empty() ? std::wstring(L"(leeg)") : msg.substr(0, 300) + (msg.size() > 300 ? L"..." : L"")) + L"\n";
-    c += L"TwoFly-versie: v" + W(TWOFLY_VERSION) + L"\n";
-    c += L"Over: " + gameLine + L"\n";
+    std::wstring c = L"This goes to the TwoFly channel on Discord (the makers read it):\n\n";
+    c += L"Message: " + (msg.empty() ? std::wstring(L"(empty)") : msg.substr(0, 300) + (msg.size() > 300 ? L"..." : L"")) + L"\n";
+    c += L"TwoFly version: v" + W(TWOFLY_VERSION) + L"\n";
+    c += L"About: " + gameLine + L"\n";
     if (files.empty()) {
-        c += L"Logbestanden: geen\n";
+        c += L"Log files: none\n";
     } else {
-        c += L"Logbestanden (van elk de laatste 1 MB, als logs.zip):\n";
+        c += L"Log files (the last 1 MB of each, as logs.zip):\n";
         for (const auto& f : files)
-            c += L"   " + f.path + L"  (" + std::to_wstring((f.size + 1023) / 1024) + L" KB)\n";
-        c += L"\nLet op: logs kunnen je Windows-naam, je Steam-naam en IP-adressen bevatten.\n";
+            c += L"   " + f.path + L"  (" + W(util::Thousands((f.size + 1023) / 1024)) + L" KB)\n";
+        c += L"\nNote: logs can contain your Windows name, your Steam name and IP addresses.\n";
     }
-    c += L"\nVersturen?";
-    if (MessageBoxW(g_wnd, c.c_str(), L"TwoFly: debuglogs sturen", MB_YESNO | MB_ICONINFORMATION | MB_DEFBUTTON2) !=
-        IDYES) {
-        g_sendMsg = "Niet verstuurd";
+    c += L"\nSend this?";
+    if (!AskYesNo(c, L"TwoFly: send debug logs", MB_ICONINFORMATION)) {
+        g_sendMsg = "Not sent";
         return;
     }
     g_sending = true;
@@ -1526,7 +1550,7 @@ void SendFeedback() {
             zip = util::DataDir() + L"\\cache\\feedback-logs.zip";
             if (!feedback::Zip(files, zip)) {
                 ok = false;
-                err = "logs inpakken mislukt (tar.exe)";
+                err = "packing the logs failed (tar.exe)";
             }
         }
         if (ok) ok = feedback::Send(text, zip, &err);
@@ -1542,14 +1566,14 @@ void PickLogFolder() {
     DWORD opts = 0;
     d->GetOptions(&opts);
     d->SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM);
-    d->SetTitle(L"Kies een map voor de logs van TwoFly");
+    d->SetTitle(L"Choose a folder for the TwoFly logs");
     if (SUCCEEDED(d->Show(g_wnd))) {
         IShellItem* item = nullptr;
         if (SUCCEEDED(d->GetResult(&item))) {
             PWSTR path = nullptr;
             if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path)) && path) {
                 util::SetLogDir(path);
-                util::Log("loglocatie: " + util::N(path));
+                util::Log("log folder: " + util::N(path));
                 CoTaskMemFree(path);
             }
             item->Release();
@@ -1561,7 +1585,7 @@ void PickLogFolder() {
 // ---------------------------------------------------------------- small modal dialog (address / password)
 
 struct DlgState {
-    int mode = 0;  // 0 address (game + ip:port; Join / Favoriet), 1 password
+    int mode = 0;  // 0 address (game + ip:port; Join / Favorite), 1 password
     bool done = false;
     int button = IDCANCEL;
     HWND combo = nullptr, edit = nullptr;
@@ -1646,11 +1670,11 @@ bool AskText(int mode, const std::wstring& title, const std::wstring& label, std
     int bw = S(110);
     if (mode == 0) {
         make(L"BUTTON", L"Join", BS_DEFPUSHBUTTON | WS_TABSTOP, x, y, bw, S(30), IDOK);
-        make(L"BUTTON", L"Favoriet", WS_TABSTOP, x + bw + S(8), y, bw, S(30), 3);
+        make(L"BUTTON", L"Favorite", WS_TABSTOP, x + bw + S(8), y, bw, S(30), 3);
     } else {
         make(L"BUTTON", L"OK", BS_DEFPUSHBUTTON | WS_TABSTOP, x, y, bw, S(30), IDOK);
     }
-    make(L"BUTTON", L"Annuleren", WS_TABSTOP, x + cw - bw, y, bw, S(30), IDCANCEL);
+    make(L"BUTTON", L"Cancel", WS_TABSTOP, x + cw - bw, y, bw, S(30), IDCANCEL);
     ShowWindow(d, SW_SHOW);
     SetFocus(st.edit);
     EnableWindow(g_wnd, FALSE);
@@ -1683,13 +1707,13 @@ void AddressDialog() {
     std::string game;
     std::wstring text;
     int button = 0;
-    if (!AskText(0, L"Server op adres", L"Adres (ip:poort, bijvoorbeeld 192.168.1.10:28960)", &game, &text, &button))
+    if (!AskText(0, L"Server by address", L"Address (ip:port, for example 192.168.1.10:28960)", &game, &text, &button))
         return;
     std::string host;
     unsigned short port = 0;
     unsigned short def = servers::DefaultPort(game);
     if (!servers::ParseAddress(util::N(text), &host, &port, def)) {
-        g_status = "Dat adres snap ik niet: gebruik ip:poort";
+        g_status = "That is not an address I understand: use ip:port";
         return;
     }
     std::string addr = port ? host + ":" + std::to_string(port) : host;
@@ -1699,7 +1723,7 @@ void AddressDialog() {
         r.key = addr;
         r.name = addr;
         if (!IsFav(addr)) ToggleFav(r);
-        else g_status = "Staat al in je favorieten: " + addr;
+        else g_status = "Already in your favorites: " + addr;
         if (game == "cod4" || game == "cod2") ScanServers();  // ask it right away
         return;
     }
@@ -1712,8 +1736,8 @@ void RowMenu(POINT screen) {
     Row r = *sel;
     HMENU m = CreatePopupMenu();
     AppendMenuW(m, MF_STRING, IDM_JOIN, L"Join");
-    AppendMenuW(m, MF_STRING | (r.key.empty() ? MF_GRAYED : 0), IDM_FAV, r.fav ? L"Favoriet uit" : L"Favoriet aan");
-    AppendMenuW(m, MF_STRING | (r.address.empty() ? MF_GRAYED : 0), IDM_COPY, L"Adres kopiëren");
+    AppendMenuW(m, MF_STRING | (r.key.empty() ? MF_GRAYED : 0), IDM_FAV, r.fav ? L"Remove from favorites" : L"Add to favorites");
+    AppendMenuW(m, MF_STRING | (r.address.empty() ? MF_GRAYED : 0), IDM_COPY, L"Copy address");
     int cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, screen.x, screen.y, 0, g_wnd, nullptr);
     DestroyMenu(m);
     if (cmd == IDM_JOIN) JoinSelected();
@@ -1728,7 +1752,7 @@ void RowMenu(POINT screen) {
             if (!SetClipboardData(CF_UNICODETEXT, g)) GlobalFree(g);
         }
         CloseClipboard();
-        g_status = "Gekopieerd: " + r.address;
+        g_status = "Copied: " + r.address;
     }
     InvalidateRect(g_wnd, nullptr, FALSE);
 }
@@ -1750,21 +1774,21 @@ int IndexOfExe(const std::wstring& exe) {
     return -1;
 }
 
-// UPDATEN: TwoFly itself does what the game's own updater does (gameupdate.cpp), on a worker thread, with the
+// UPDATE: TwoFly itself does what the game's own updater does (gameupdate.cpp), on a worker thread, with the
 // progress on the card. The game is never started; TwoFly stays open.
 void UpdateGame(int index) {
     if (index < 0 || index >= (int)g_games.size() || !g_games[index].profile) return;
     if (g_gameUpdating.count(index)) return;
     const auto& g = g_games[index];
     if (g_run.count > 0 && g_run.game == index) {
-        g_status = util::N(g.name) + " draait nog: sluit de game eerst, dan kan hij worden bijgewerkt";
+        g_status = util::N(g.name) + " is still running: close it first, then it can be updated";
         InvalidateRect(g_wnd, nullptr, FALSE);
         return;
     }
     g_gameUpdErr.erase(index);
     g_gameUpdating[index] = 0;
-    g_status = util::N(g.name) + " wordt bijgewerkt";
-    util::Log("bijwerken: " + util::N(g.exe));
+    g_status = util::N(g.name) + ": updating";
+    util::Log("updating: " + util::N(g.exe));
     games::Game copy = g;
     HWND wnd = g_wnd;
     std::thread([copy, wnd] {
@@ -1830,8 +1854,8 @@ void DoAction(const Hit& h, bool dbl) {
             Go(kSettings);
             if (g_latest.empty() && !g_startupUpdate) StartCheck();
             break;
-        case kPlay: StartGame(h.arg, g_games[h.arg].profile->playArgs, {}, "Spelen"); break;
-        case kSettingsGame: StartGame(h.arg, L"", {}, g_games[h.arg].profile ? "Instellingen" : "Gestart"); break;
+        case kPlay: StartGame(h.arg, g_games[h.arg].profile->playArgs, {}, "Playing"); break;
+        case kSettingsGame: StartGame(h.arg, L"", {}, g_games[h.arg].profile ? "Settings" : "Started"); break;
         case kUpdateGame: UpdateGame(h.arg); break;
         case kFilter:
             g_filter = h.arg;
@@ -1920,7 +1944,7 @@ void SaveScreenshot(const std::wstring& path) {
     HBITMAP bmp = CreateDIBSection(wdc, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
     HGDIOBJ old = SelectObject(m, bmp);
     Paint(m, cr);
-    // the native controls (host form, INSTELLINGEN) on top, as on screen
+    // the native controls (host form, SETTINGS) on top, as on screen
     for (HWND c = GetWindow(g_wnd, GW_CHILD); c; c = GetWindow(c, GW_HWNDNEXT)) {
         if (!IsWindowVisible(c)) continue;
         RECT r;
@@ -1945,10 +1969,10 @@ void SaveScreenshot(const std::wstring& path) {
     out.append((const char*)&bi.bmiHeader, sizeof bi.bmiHeader);
     out.append((const char*)bits, stride * cr.bottom);
     util::WriteFile(path, out);
-    if (g_screen == kJoin) {  // the list as text, for checks: columns, "N van M", every row
+    if (g_screen == kJoin) {  // the list as text, for checks: columns, "N of M", every row
         std::string list;
         for (const auto& c : JoinView().columns) list += std::string(join::ColKey(c.col)) + "\t";
-        list += "\n" + std::to_string(g_view.size()) + " van " + std::to_string(g_total) + "\n";
+        list += "\n" + std::to_string(g_view.size()) + " of " + std::to_string(g_total) + "\n";
         for (const auto& r : g_view) {
             for (const auto& c : JoinView().columns) list += join::Value(r, c.col) + "\t";
             list += "\n";
@@ -1986,7 +2010,7 @@ void CreateControls() {
     g_sMsg = make(L"EDIT", WS_BORDER | ES_MULTILINE | ES_WANTRETURN | ES_AUTOVSCROLL | WS_VSCROLL, IDC_S_MSG);
     SendMessageW(g_sMsg, EM_LIMITTEXT, 1800, 0);
     g_sLogs = make(L"BUTTON", BS_AUTOCHECKBOX, IDC_S_LOGS);
-    SetWindowTextW(g_sLogs, L"Logs meesturen");
+    SetWindowTextW(g_sLogs, L"Include logs");
     SetWindowTheme(g_sLogs, L"", L"");  // classic look, so WM_CTLCOLORSTATIC colours its text
     SendMessageW(g_sLogs, BM_SETCHECK, BST_CHECKED, 0);
     g_jSearch = make(L"EDIT", WS_BORDER | ES_AUTOHSCROLL, IDC_J_SEARCH);
@@ -2162,11 +2186,11 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                     g_formGame = -1;
                     LayoutControls();
                 }
-                util::Log("versie " + util::N(g_games[wp].file) + ": lokaal '" + v->local + "', nieuwste '" +
-                          v->latest + "'" + (v->block.empty() ? "" : ", updaten kan niet: " + v->block));
+                util::Log("version " + util::N(g_games[wp].file) + ": local '" + v->local + "', newest '" +
+                          v->latest + "'" + (v->block.empty() ? "" : ", cannot update: " + v->block));
             }
             if (v->initial && --g_versionsPending == 0) {
-                // Background tests: TWOFLY_TEST_UPDATEGAME=<game id> presses UPDATEN once all versions are known.
+                // Background tests: TWOFLY_TEST_UPDATEGAME=<game id> presses UPDATE once all versions are known.
                 wchar_t id[32];
                 DWORD n = GetEnvironmentVariableW(L"TWOFLY_TEST_UPDATEGAME", id, 32);
                 if (n && n < 32) UpdateGame(FindInstalled(util::N(std::wstring(id, n))));
@@ -2189,11 +2213,11 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 g_gameUpdating.erase(i);
                 if (u->ok) g_gameUpdErr.erase(i);
                 else g_gameUpdErr[i] = u->msg;
-                g_status = util::N(g.name) + (u->ok ? ": " : ": update mislukt, ") + u->msg;
+                g_status = util::N(g.name) + (u->ok ? ": " : ": update failed, ") + u->msg;
                 WIN32_FILE_ATTRIBUTE_DATA fa;
                 if (GetFileAttributesExW(g.exe.c_str(), GetFileExInfoStandard, &fa))
                     g.size = ((unsigned long long)fa.nFileSizeHigh << 32) | fa.nFileSizeLow;
-                ReadVersionsAsync(i, false);  // the card turns "Up-to-date" from the version the game now has
+                ReadVersionsAsync(i, false);  // the card turns "Up to date" from the version the game now has
             }
             InvalidateRect(h, nullptr, FALSE);
             return 0;
@@ -2203,7 +2227,7 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             if (g_run.count == 0) {
                 g_gameRunning = false;
                 KillTimer(h, 2);
-                g_status = "Klaar met " + util::N(g_run.name) + ". Welkom terug!";
+                g_status = "Done with " + util::N(g_run.name) + ". Welcome back!";
                 if (!g_steamProc) StartSteam();
             }
             ReadVersionsAsync(g_run.game, false);  // it may have updated itself
@@ -2228,10 +2252,10 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             g_checking = false;
             if (wp) {
                 g_latest = *s;
-                g_updateMsg = games::CompareVersions(g_latest, TWOFLY_VERSION) > 0 ? "er is een nieuwe versie"
-                                                                                  : "je hebt de nieuwste versie";
+                g_updateMsg = games::CompareVersions(g_latest, TWOFLY_VERSION) > 0 ? "there is a new version"
+                                                                                  : "you have the newest version";
             } else {
-                g_updateMsg = "geen verbinding met GitHub";
+                g_updateMsg = "no connection to GitHub";
             }
             InvalidateRect(h, nullptr, FALSE);
             return 0;
@@ -2239,7 +2263,7 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_FEEDBACK: {
             std::unique_ptr<std::string> s((std::string*)lp);
             g_sending = false;
-            g_sendMsg = wp ? "Verstuurd. Bedankt!" : "Niet verstuurd: " + *s;
+            g_sendMsg = wp ? "Sent. Thank you!" : "Not sent: " + *s;
             if (wp) SetWindowTextW(g_sMsg, L"");
             InvalidateRect(h, nullptr, FALSE);
             return 0;
@@ -2301,7 +2325,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     }
     g_inst = inst;
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-    util::Log(std::string("start, versie ") + TWOFLY_VERSION);
+    util::Log(std::string("start, version ") + TWOFLY_VERSION);
     update::CleanupOld();
     g_folder = Env(L"TWOFLY_GAMES_DIR");
     if (g_folder.empty()) g_folder = util::ExeDir();
@@ -2329,7 +2353,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     int w = r.right - r.left, hgt = r.bottom - r.top;
     RECT work;
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
-    g_wnd = CreateWindowExW(0, wc.lpszClassName, L"TwoFly v2 - Twee vliegen in één klap",
+    g_wnd = CreateWindowExW(0, wc.lpszClassName, L"TwoFly v2 - Two flies with one swat",
                             WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, work.left + (work.right - work.left - w) / 2,
                             work.top + (work.bottom - work.top - hgt) / 2, w, hgt, nullptr, nullptr, inst, nullptr);
     BOOL dark = TRUE;
@@ -2347,7 +2371,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     std::wstring tab = Env(L"TWOFLY_TAB");
     LoadJoinPrefs();
     // Background tests: the JOIN game, and its sort and filters (saved only when the test clicks something):
-    // TWOFLY_JOIN_GAME=<game id|alle>, TWOFLY_SORT=<column key>[:d], TWOFLY_JOIN_FILTER=<key>=<value>;...
+    // TWOFLY_JOIN_GAME=<game id|all>, TWOFLY_SORT=<column key>[:d], TWOFLY_JOIN_FILTER=<key>=<value>;...
     std::string joinGame = util::N(Env(L"TWOFLY_JOIN_GAME"));
     if (!joinGame.empty()) g_filter = -1;
     for (size_t i = 0; i < games::Profiles().size(); ++i)
@@ -2361,15 +2385,17 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     }
     ShowSearch();
     std::wstring src = Env(L"TWOFLY_SOURCE");
-    const wchar_t* srcNames[] = {L"alles", L"steam", L"lan", L"internet", L"favorieten"};
+    const wchar_t* srcNames[] = {L"all", L"steam", L"lan", L"internet", L"favorites"};
     for (int i = 0; i < 5; ++i)
         if (src == srcNames[i]) g_source = i;
+    if (src == L"alles") g_source = 0;  // the Dutch names of 0.2.3 and older
+    if (src == L"favorieten") g_source = 4;
     std::wstring hostGame = Env(L"TWOFLY_HOSTGAME");
     if (!hostGame.empty()) g_hostPick = FindInstalled(util::N(hostGame));
     if (tab == L"games") Go(kGames);
     if (tab == L"join") Go(kJoin);
     if (tab == L"host") Go(kHost);
-    if (tab == L"instellingen" || tab == L"settings") {
+    if (tab == L"settings" || tab == L"instellingen") {  // 0.2.3 and older restart into "instellingen"
         Go(kSettings);
         if (!g_startupUpdate) StartCheck();
     }

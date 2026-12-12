@@ -15,9 +15,9 @@ FILETYPE VFT_APP
 BEGIN
   BLOCK "StringFileInfo"
   BEGIN
-    BLOCK "041304B0"
+    BLOCK "040904B0"
     BEGIN
-      VALUE "FileDescription", "TwoFly v2 - Twee vliegen in een klap"
+      VALUE "FileDescription", "TwoFly v2 - Two flies with one swat"
       VALUE "ProductName", "TwoFly v2"
       VALUE "FileVersion", TF_VER_STRING
       VALUE "ProductVersion", TF_VER_STRING
@@ -25,6 +25,6 @@ BEGIN
   END
   BLOCK "VarFileInfo"
   BEGIN
-    VALUE "Translation", 0x0413, 1200
+    VALUE "Translation", 0x0409, 1200
   END
 END

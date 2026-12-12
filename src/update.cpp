@@ -235,13 +235,13 @@ Result Run(const std::string& current, const std::function<bool()>& mayRestart, 
     if (current.find("-dev") != std::string::npos || (!userClick && Env(L"TWOFLY_SELFUPDATED") == L"1") ||
         Env(L"TWOFLY_NOUPDATE") == L"1") {
         *msg = "";
-        util::Log("update: overgeslagen (dev-build, net bijgewerkt of TWOFLY_NOUPDATE)");
+        util::Log("update: skipped (dev build, just updated or TWOFLY_NOUPDATE)");
         return Result::Skipped;
     }
     std::string text;
     Manifest m;
     if (!Fetch("twofly-manifest.txt", &text, 64 * 1024) || !ParseManifest(text, &m)) {
-        util::Log("update: geen update-informatie (offline of geen release)");
+        util::Log("update: no update information (offline or no release)");
         *msg = "";
         return Result::Offline;
     }
@@ -256,7 +256,7 @@ Result Run(const std::string& current, const std::function<bool()>& mayRestart, 
         if (HasHash(target, f.size, f.sha)) continue;
         std::string body;
         if (!Fetch(f.asset, &body, kMaxAsset) || body.size() != f.size || Sha256Hex(body) != f.sha) {
-            util::Log("update: download mislukt of hash klopt niet: " + f.asset + ", bestanden niet bijgewerkt");
+            util::Log("update: download failed or its hash is wrong: " + f.asset + ", files not updated");
             filesOk = false;
             break;
         }
@@ -276,9 +276,9 @@ Result Run(const std::string& current, const std::function<bool()>& mayRestart, 
             if (MoveFileExW(mv.first.c_str(), mv.second.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED))
                 ++applied;
             else
-                util::Log("update: plaatsen mislukt: " + util::N(mv.second));
+                util::Log("update: putting in place failed: " + util::N(mv.second));
         }
-        if (applied) util::Log("update: " + std::to_string(applied) + " bestand(en) bijgewerkt");
+        if (applied) util::Log("update: " + std::to_string(applied) + " file(s) updated");
     } else {
         for (const auto& mv : moves) DeleteFileW(mv.first.c_str());
     }
@@ -289,40 +289,40 @@ Result Run(const std::string& current, const std::function<bool()>& mayRestart, 
     std::string mine = util::ReadFile(exe);
     if (m.launcherSha.empty() || Sha256Hex(mine) == m.launcherSha ||
         games::CompareVersions(m.launcherVersion, current) < 0) {
-        util::Log("update: TwoFly is up-to-date (" + current + ", release " + m.version + ")");
-        *msg = filesOk ? (applied ? "bestanden bijgewerkt" : "") : "update mislukt (zie log)";
+        util::Log("update: TwoFly is up to date (" + current + ", release " + m.version + ")");
+        *msg = filesOk ? (applied ? "files updated" : "") : "update failed (see the log)";
         return filesOk ? (applied ? Result::FilesUpdated : Result::UpToDate) : Result::Failed;
     }
     std::string body;
     if (!Fetch(m.launcherAsset, &body, kMaxAsset) || body.size() != m.launcherSize ||
         Sha256Hex(body) != m.launcherSha) {
-        util::Log("update: download van " + m.launcherAsset + " mislukt of hash klopt niet");
-        *msg = "update mislukt (zie log)";
+        util::Log("update: download of " + m.launcherAsset + " failed or its hash is wrong");
+        *msg = "update failed (see the log)";
         return Result::Failed;
     }
     std::wstring fresh = exe + L".new", old = exe + L".old";
     if (!util::WriteFile(fresh, body)) {
-        util::Log("update: kan " + util::N(fresh) + " niet schrijven (map alleen-lezen?)");
-        *msg = "update mislukt: map alleen-lezen";
+        util::Log("update: cannot write " + util::N(fresh) + " (read-only folder?)");
+        *msg = "update failed: read-only folder";
         return Result::Failed;
     }
     DeleteFileW(old.c_str());
     if (!MoveFileExW(exe.c_str(), old.c_str(), MOVEFILE_REPLACE_EXISTING)) {
-        util::Log("update: kan de draaiende exe niet hernoemen, fout " + std::to_string(GetLastError()));
+        util::Log("update: cannot rename the running exe, error " + std::to_string(GetLastError()));
         DeleteFileW(fresh.c_str());
-        *msg = "update mislukt (zie log)";
+        *msg = "update failed (see the log)";
         return Result::Failed;
     }
     if (!MoveFileExW(fresh.c_str(), exe.c_str(), MOVEFILE_REPLACE_EXISTING)) {
-        util::Log("update: nieuwe exe plaatsen mislukt, oude teruggezet");
+        util::Log("update: putting the new exe in place failed, old one restored");
         MoveFileExW(old.c_str(), exe.c_str(), MOVEFILE_REPLACE_EXISTING);
         DeleteFileW(fresh.c_str());
-        *msg = "update mislukt (zie log)";
+        *msg = "update failed (see the log)";
         return Result::Failed;
     }
-    util::Log("update: TwoFly bijgewerkt van " + current + " naar " + m.launcherVersion);
+    util::Log("update: TwoFly updated from " + current + " to " + m.launcherVersion);
     if (!mayRestart()) {
-        *msg = "v" + m.launcherVersion + " staat klaar voor de volgende start";
+        *msg = "v" + m.launcherVersion + " is ready for the next start";
         return Result::FilesUpdated;
     }
     SetEnvironmentVariableW(L"TWOFLY_SELFUPDATED", L"1");
@@ -331,15 +331,15 @@ Result Run(const std::string& current, const std::function<bool()>& mayRestart, 
     si.cb = sizeof si;
     PROCESS_INFORMATION pi{};
     if (!CreateProcessW(exe.c_str(), &cmd[0], nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
-        util::Log("update: herstart mislukt, fout " + std::to_string(GetLastError()));
+        util::Log("update: restart failed, error " + std::to_string(GetLastError()));
         SetEnvironmentVariableW(L"TWOFLY_SELFUPDATED", nullptr);
-        *msg = "v" + m.launcherVersion + " staat klaar voor de volgende start";
+        *msg = "v" + m.launcherVersion + " is ready for the next start";
         return Result::FilesUpdated;
     }
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
-    util::Log("update: herstart als v" + m.launcherVersion);
-    *msg = "herstarten...";
+    util::Log("update: restarting as v" + m.launcherVersion);
+    *msg = "restarting...";
     return Result::Restarting;
 }
 

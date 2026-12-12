@@ -40,7 +40,7 @@ struct Game {
     bool cloudOnly = false;            // OneDrive placeholder: starting it downloads it first
     std::string localVersion;          // read from the exe ("" = unknown)
     std::string latestVersion;         // newest GitHub release ("" = unknown)
-    std::string updateBlock;           // why UPDATEN cannot work for this exe ("" = it can; gameupdate.cpp)
+    std::string updateBlock;           // why UPDATE cannot work for this exe ("" = it can; gameupdate.cpp)
 };
 
 // Every .exe in the folder and one level of subfolders, known games first. TwoFly itself is skipped.
@@ -84,7 +84,7 @@ struct Extra {
 };
 
 // The fields of the HOST form a game can really take from TwoFly. A field that is off is chosen in the game.
-// Hosting from TwoFly is for LAN and Steam only (no public internet servers): every game shows the Netwerk
+// Hosting from TwoFly is for LAN and Steam only (no public internet servers): every game shows the Network
 // choice (lan, steam) and, for Steam, who may join (all, friends, invite). netEnabled/whoEnabled say whether
 // TwoFly can pass that choice to the installed version of the game.
 struct HostForm {
@@ -93,7 +93,7 @@ struct HostForm {
     std::vector<Choice> maps, types, whos, nets;
     std::vector<int> maxes;
     int defaultMax = 0;
-    const wchar_t* nameLabel = L"Naam van de server";
+    const wchar_t* nameLabel = L"Server name";
     int nameMax = 40;
     std::vector<Extra> extras;
     const wchar_t* note = L"";  // what still has to be chosen in the game
@@ -111,10 +111,10 @@ bool InviteOnly(const Game& g);
 HostForm HostFormFor(const Game& g);
 
 // GTA2 hosts over the connection last chosen in GTA2 itself: protocol_selected in
-// My Games\GTA2\gta2-settings.ini (read only). 0 LAN, 1 Steam (iedereen), 2 Steam (vrienden), -1 unknown.
+// My Games\GTA2\gta2-settings.ini (read only). 0 LAN, 1 Steam (everyone), 2 Steam (friends), -1 unknown.
 int Gta2Protocol();
 
-// What the Netwerk / Wie mag joinen choice means for this game right now ("" = nothing to say).
+// What the Network / Who can join choice means for this game right now ("" = nothing to say).
 std::wstring HostNetNote(const Game& g, const std::wstring& net, const std::wstring& who);
 
 // Form values by key: name, map, type, max, pass, who, net (ids from the Choice lists) and the Extra keys.
