@@ -21,7 +21,8 @@ void Follow(HANDLE process, HANDLE job, const std::string& id, bool plain, const
             HWND wnd, UINT msg, unsigned run);
 
 // File name of a program of this game that runs now, whoever started it ("" = none). For changing a one-file build, whose
-// game runs from another folder than the exe.
-std::string GameProcess(const std::string& id);
+// game runs from another folder than the exe. folder: only a program that runs from there (or of which Windows does not
+// say where it runs from); "" = from anywhere.
+std::string GameProcess(const std::string& id, const std::wstring& folder = L"");
 
 }  // namespace running

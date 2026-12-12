@@ -28,7 +28,7 @@ namespace join {
 // - FIFA 98: Steam: name mode players ver. No password, no map; LAN games send no details and are not listed.
 // - SWAT 4 (0.1.3): Steam: title (swat4 or tss, the expansion) and ver only, so the name is the host's Steam name.
 //          Not the players either: joiners do not stay in the lobby. LAN games are not listed.
-// - FlatOut 2 (0.1.0, no release yet): Steam: only its tag and the host. LAN games are not listed.
+// - FlatOut 2 (up to 0.1.2): Steam: only its tag and the host. LAN games are not listed.
 // The optional columns of these two are the lobby keys that TwoFly asks them for in gamesdev-tracker (name map mode
 // players max pw; FlatOut 2 also cars laps state): they show as soon as a game sends them.
 const View& ViewOf(const std::string& game) {

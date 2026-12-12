@@ -9,6 +9,7 @@
 //   FIFA 98     fifa98-online mod/launcher/launcher.c (self_update)
 //   SWAT 4      swat4-online src/launcher/update.cpp (SelfUpdate, ApplyMod, StageSingle, ApplySingle), pack.cpp
 //               (AppendToDat, ReplaceHead), brand.cpp, common/dat.cpp
+//   FlatOut 2   flatout2-online spike/update.h (Check, Icon, Put, Write, Apply), pack.h
 #include "gameupdate.h"
 
 #include <windows.h>
@@ -2603,6 +2604,382 @@ bool FifaRun(const games::Game& g, const Progress& progress, std::string* msg) {
     return true;
 }
 
+// ================================================================ FlatOut 2
+
+// One exe (flatout2-online spike/pack.h): [starter][slot 0 at 2 MB][slot 1 at 3 MB][files from 4 MB on][table][footer].
+// The starter is the small program that runs; a slot holds a newer hook.dll (the online part) than the one in the
+// archive, and a starter only uses the slot with its own version. An update (spike/update.h, Write) puts the new
+// hook.dll in the slot that is not in use and then the new starter over the first 2 MB. The game files behind it are
+// never read or moved, so nothing of the 3 GB is copied. 0.1.0 and 0.1.1 cannot update themselves (no update.h), but
+// they have the same 4 MB in front, left empty for this: the update fits them too.
+
+#pragma pack(push, 1)
+struct Fo2Entry { char name[48]; uint64_t off, size, hash; uint32_t extract; };
+struct Fo2Foot { uint64_t table; uint32_t count, zero; char magic[8]; };
+struct Fo2Slot { char magic[8], ver[16]; uint32_t size; uint64_t hash; };
+struct Fo2Upd { char magic[8]; uint32_t start, hook; };
+#pragma pack(pop)
+constexpr uint32_t kFo2Head = 4u << 20, kFo2SlotAt = 2u << 20, kFo2SlotSize = 1u << 20, kFo2SlotMax = kFo2SlotSize - 64;
+const char kFo2Mark[] = "FlatOut 2 Online v";  // in hook.dll: the text in the main menu
+
+uint64_t Fo2Hash(const std::string& d) {  // start.cpp Hash
+    uint64_t h = 14695981039346656037ull;
+    for (unsigned char c : d) h = (h ^ c) * 1099511628211ull;
+    return h;
+}
+
+// Three numbers, as update.h Ver takes them.
+bool Fo2VerOk(const std::string& v) {
+    int dots = 0, digits = 0;
+    for (char c : v) {
+        if (c == '.') {
+            if (!digits) return false;
+            digits = 0, ++dots;
+        } else if (c < '0' || c > '9' || ++digits > 3) {
+            return false;
+        }
+    }
+    return dots == 2 && digits && v.size() < 16;
+}
+
+// The version compiled into a starter ("" = 0.1.0 or 0.1.1, which carry none): the only "\0x.y.z\0" in it.
+std::string Fo2StarterVersion(const std::string& starter) {
+    for (size_t i = 1; i < starter.size(); ++i) {
+        if (starter[i - 1] || starter[i] < '0' || starter[i] > '9') continue;
+        const size_t e = starter.find('\0', i);
+        if (e == std::string::npos) break;
+        if (e - i < 16 && Fo2VerOk(starter.substr(i, e - i))) return starter.substr(i, e - i);
+        i = e;
+    }
+    return {};
+}
+
+std::string Fo2HookVersion(const std::string& dll) {
+    const size_t p = dll.find(kFo2Mark);
+    if (p == std::string::npos) return {};
+    const size_t v = p + sizeof kFo2Mark - 1;
+    const std::string s = dll.substr(v, strspn(dll.c_str() + v, "0123456789."));
+    return Fo2VerOk(s) ? s : std::string();
+}
+
+// How many bytes of a file the PE program at its start takes (0 = not a program).
+uint64_t Fo2ProgramSize(const std::string& d) {
+    IMAGE_DOS_HEADER dos;
+    IMAGE_NT_HEADERS32 nt;
+    if (d.size() < sizeof dos) return 0;
+    memcpy(&dos, d.data(), sizeof dos);
+    if (dos.e_magic != IMAGE_DOS_SIGNATURE || dos.e_lfanew < 0 || (size_t)dos.e_lfanew + sizeof nt > d.size()) return 0;
+    memcpy(&nt, d.data() + dos.e_lfanew, sizeof nt);
+    if (nt.Signature != IMAGE_NT_SIGNATURE || nt.OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR32_MAGIC) return 0;
+    uint64_t end = nt.OptionalHeader.SizeOfHeaders;
+    size_t at = (size_t)dos.e_lfanew + offsetof(IMAGE_NT_HEADERS32, OptionalHeader) + nt.FileHeader.SizeOfOptionalHeader;
+    for (int i = 0; i < nt.FileHeader.NumberOfSections; ++i, at += sizeof(IMAGE_SECTION_HEADER)) {
+        IMAGE_SECTION_HEADER s;
+        if (at + sizeof s > d.size()) return 0;
+        memcpy(&s, d.data() + at, sizeof s);
+        end = std::max<uint64_t>(end, (uint64_t)s.PointerToRawData + s.SizeOfRawData);
+    }
+    return end;
+}
+
+struct Fo2Exe {
+    std::vector<Fo2Entry> files;
+    std::string starter;                    // the first 2 MB
+    std::string starterVer;                 // "" = 0.1.0 or 0.1.1
+    std::string version;                    // of what it runs ("" = unknown)
+    bool fits = false;                      // has the empty room that an update needs
+};
+
+bool Fo2ReadSlot(const File& f, int i, Fo2Slot* s) {  // pack.h ReadSlot
+    return f.Read(kFo2SlotAt + (uint64_t)i * kFo2SlotSize, s, sizeof *s) && !memcmp(s->magic, "FO2SLOT1", 8) &&
+           s->size <= kFo2SlotMax && !s->ver[15];
+}
+
+// full: also the starter and the versions; else only whether this is such a file.
+bool Fo2Read(const File& f, Fo2Exe* x, bool full) {
+    Fo2Foot t;
+    if (f.size < sizeof t || !f.Read(f.size - sizeof t, &t, sizeof t) || memcmp(t.magic, "FO2PACK1", 8) || !t.count ||
+        t.count > 32 || t.table > f.size || t.table + (uint64_t)t.count * sizeof(Fo2Entry) + sizeof t != f.size)
+        return false;
+    x->files.resize(t.count);
+    if (!f.Read(t.table, x->files.data(), x->files.size() * sizeof(Fo2Entry))) return false;
+    if (!full) return true;
+    uint64_t first = t.table;
+    for (const auto& e : x->files) first = std::min<uint64_t>(first, e.off);
+    if (first < kFo2Head) return f.ReadStr(0, (size_t)std::min<uint64_t>(first, kFo2SlotAt), &x->starter);
+    if (!f.ReadStr(0, kFo2SlotAt, &x->starter)) return false;
+    const uint64_t program = Fo2ProgramSize(x->starter);
+    x->fits = program && program <= kFo2SlotAt;
+    x->starterVer = x->fits ? Fo2StarterVersion(x->starter) : std::string();
+    x->version = x->starterVer;
+    for (const auto& e : x->files) {
+        if (!x->version.empty() || strncmp(e.name, "hook.dll", sizeof e.name) || e.size > (32u << 20) || e.off > t.table ||
+            e.size > t.table - e.off)
+            continue;
+        std::string dll;
+        if (f.ReadStr(e.off, (size_t)e.size, &dll)) x->version = Fo2HookVersion(dll);
+    }
+    return true;
+}
+
+std::string Fo2Blocker(const std::wstring& exe) {
+    File f;
+    Fo2Exe x;
+    if (!f.Open(exe) || !Fo2Read(f, &x, true)) return "not a one-file exe";
+    return x.fits ? std::string() : "This build has no room for an update";
+}
+
+std::string Fo2LocalVersion(const std::wstring& exe) {
+    File f;
+    Fo2Exe x;
+    return f.Open(exe) && Fo2Read(f, &x, true) ? x.version : std::string();
+}
+
+// Background tests (with TWOFLY_TEST_MODSOURCE): TWOFLY_TEST_FAILAT=<step> fails there, !<step> ends TwoFly there,
+// ~<step> waits 6 seconds there. Steps: files, undo, slot-data, slot-head, starter-half, starter, done.
+bool Fo2Step(const char* name) {
+    if (TestSource().empty()) return true;
+    const std::string at = util::N(Env(L"TWOFLY_TEST_FAILAT"));
+    if (at == std::string("!") + name) TerminateProcess(GetCurrentProcess(), 99);
+    if (at == std::string("~") + name) Sleep(6000);
+    if (at != name) return true;
+    SetLastError(ERROR_WRITE_FAULT);
+    return false;
+}
+
+// update.h Put: write, flush, read back.
+bool Fo2Put(HANDLE h, uint64_t off, const void* p, size_t n) {
+    LARGE_INTEGER l;
+    l.QuadPart = (LONGLONG)off;
+    DWORD k = 0;
+    std::string back(n, '\0');
+    if (!SetFilePointerEx(h, l, nullptr, FILE_BEGIN) || !::WriteFile(h, p, (DWORD)n, &k, nullptr) || k != n || !FlushFileBuffers(h))
+        return false;
+    if (!SetFilePointerEx(h, l, nullptr, FILE_BEGIN) || !ReadFile(h, &back[0], (DWORD)n, &k, nullptr) || k != n) return false;
+    if (!memcmp(back.data(), p, n)) return true;
+    SetLastError(ERROR_CRC);
+    return false;
+}
+
+// The exe as the game's own updater opens it: nobody else may write, and a running game does not allow this at all.
+bool Fo2OpenWrite(const std::wstring& exe, File* f, int tries) {
+    for (int i = 0; i < tries; ++i) {
+        if (i) Sleep(250);
+        f->Close();
+        f->h = CreateFileW(exe.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+        LARGE_INTEGER sz;
+        if (f->h != INVALID_HANDLE_VALUE && GetFileSizeEx(f->h, &sz)) return f->size = (uint64_t)sz.QuadPart, true;
+    }
+    return false;
+}
+
+// What an update changes, kept in My Games\TwoFly\cache until it is over: the whole exe goes back to what it was when
+// something fails, also when the PC stops halfway (the game's own updater has no answer to that one).
+//   "FO2UNDO1", exe size, slot number, then the old slot (1 MB), the old and the new starter (2 MB each), SHA-256 of it all
+struct Fo2Undo {
+    uint64_t size = 0;
+    uint32_t slot = 0;
+    std::string oldSlot, oldStart, newStart;
+
+    static std::wstring Path(const std::wstring& exe) {
+        std::wstring low = exe;
+        CharLowerBuffW(&low[0], (DWORD)low.size());
+        return util::DataDir() + L"\\cache\\flatout2-" + util::W(ShaHex(util::N(low)).substr(0, 16)) + L".undo";
+    }
+    bool Save(const std::wstring& path) const {
+        std::string d = "FO2UNDO1";
+        d.append((const char*)&size, sizeof size).append((const char*)&slot, sizeof slot);
+        d += oldSlot + oldStart + newStart;
+        d += ShaHex(d);
+        MkDirs(path.substr(0, path.find_last_of(L'\\')));
+        return WriteWhole(path + L".new", d) && MoveFileExW((path + L".new").c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+    }
+    bool Load(const std::wstring& path) {
+        const std::string d = ReadWhole(path);
+        constexpr size_t at = 8 + sizeof size + sizeof slot, body = at + kFo2SlotSize + 2 * (size_t)kFo2SlotAt;
+        if (d.size() != body + 64 || d.compare(0, 8, "FO2UNDO1") || ShaHex(d.data(), body) != d.substr(body)) return false;
+        memcpy(&size, d.data() + 8, sizeof size);
+        memcpy(&slot, d.data() + 16, sizeof slot);
+        oldSlot = d.substr(at, kFo2SlotSize);
+        oldStart = d.substr(at + kFo2SlotSize, kFo2SlotAt);
+        newStart = d.substr(at + kFo2SlotSize + kFo2SlotAt, kFo2SlotAt);
+        return slot < 2;
+    }
+    bool PutBack(HANDLE h) const {  // the starter first: with the old one the game works again, whatever is in the slot
+        return Fo2Put(h, 0, oldStart.data(), oldStart.size()) &&
+               Fo2Put(h, kFo2SlotAt + (uint64_t)slot * kFo2SlotSize, oldSlot.data(), oldSlot.size());
+    }
+};
+
+// An update that was cut off (TwoFly killed, power cut): back to the old version. Only when the first 2 MB are the old
+// starter, or a mix of the old and the new one; anything else was written by somebody else in the meantime.
+void Fo2Recover(const std::wstring& exe) {
+    static std::mutex one;
+    std::lock_guard<std::mutex> hold(one);
+    const std::wstring path = Fo2Undo::Path(exe);
+    if (!Exists(path) || !Exists(exe)) return;
+    Fo2Undo u;
+    File f;
+    if (u.Load(path)) {
+        if (CloudOnly(exe) || !Fo2OpenWrite(exe, &f, 1)) return;  // in use: next time
+        std::string now;
+        if (f.size == u.size && f.ReadStr(0, kFo2SlotAt, &now) && now != u.newStart) {
+            bool ours = true;
+            for (size_t i = 0; i < now.size() && ours; i += 512)
+                ours = !memcmp(&now[i], &u.oldStart[i], 512) || !memcmp(&now[i], &u.newStart[i], 512);
+            if (ours) {
+                const bool ok = u.PutBack(f.h);
+                Log("FlatOut 2: an earlier update was cut off, the old version is " + std::string(ok ? "back" : "NOT back yet (error " + Err() + ")"));
+                if (!ok) return;
+            }
+        }
+        f.Close();
+    }
+    DeleteFileW(path.c_str());
+}
+
+// update.h Icon: the icon belongs to the game and is not in the release, so it comes out of the old starter.
+struct Fo2Copy {
+    HMODULE m;
+    HANDLE u;
+    bool ok;
+};
+BOOL CALLBACK Fo2CopyLang(HMODULE m, LPCWSTR type, LPCWSTR name, WORD lang, LONG_PTR p) {
+    auto* c = (Fo2Copy*)p;
+    HRSRC r = FindResourceExW(m, type, name, lang);
+    HGLOBAL g = r ? LoadResource(m, r) : nullptr;
+    if (!g || !UpdateResourceW(c->u, type, name, lang, LockResource(g), SizeofResource(m, r))) c->ok = false;
+    return TRUE;
+}
+BOOL CALLBACK Fo2CopyName(HMODULE m, LPCWSTR type, LPWSTR name, LONG_PTR p) {
+    EnumResourceLanguagesW(m, type, name, Fo2CopyLang, p);
+    return TRUE;
+}
+bool Fo2Icon(const std::wstring& from, const std::wstring& to) {
+    Fo2Copy c = {LoadLibraryExW(from.c_str(), nullptr, LOAD_LIBRARY_AS_DATAFILE), BeginUpdateResourceW(to.c_str(), FALSE), true};
+    if (c.m && c.u) {
+        EnumResourceNamesW(c.m, RT_ICON, Fo2CopyName, (LONG_PTR)&c);
+        EnumResourceNamesW(c.m, RT_GROUP_ICON, Fo2CopyName, (LONG_PTR)&c);
+    } else {
+        c.ok = false;
+    }
+    if (c.m) FreeLibrary(c.m);
+    if (c.u && !EndUpdateResourceW(c.u, !c.ok)) c.ok = false;
+    return c.ok;
+}
+
+// The new starter with the icon of the old one, as 2 MB. Without an icon when that fails, like the game does it.
+bool Fo2MakeStarter(const std::string& plain, const std::string& old, std::string* out, std::string* why) {
+    const std::wstring dir = util::DataDir() + L"\\cache\\flatout2-update", was = dir + L"\\starter-old.exe", neu = dir + L"\\starter-new.exe";
+    MkDirs(dir);
+    bool ok = WriteWhole(was, old) && Fo2Step("files"), icon = false;
+    for (int i = 0; i < 3 && ok && !icon; ++i) {  // a virus scanner can be looking at the new file
+        if (i) Sleep(500);
+        ok = WriteWhole(neu, plain);
+        icon = ok && Fo2Icon(was, neu);
+    }
+    if (ok && !icon) {
+        Log("FlatOut 2: taking over the icon failed (error " + Err() + ")");
+        ok = WriteWhole(neu, plain);
+    }
+    if (!ok) *why = "cannot write in My Games\\TwoFly\\cache (error " + Err() + ")";
+    if (ok) *out = ReadWhole(neu);
+    RemoveTree(dir);
+    if (!ok) return false;
+    if (out->size() < 1024 || out->size() > kFo2SlotAt) return *why = "the new version does not fit in this exe", false;
+    out->resize(kFo2SlotAt, '\0');  // also wipes what is left of the old starter
+    return true;
+}
+
+bool Fo2Run(const games::Game& g, const Progress& progress, std::string* msg) {
+    Fo2Recover(g.exe);
+    Fo2Exe x;
+    {
+        File f;
+        if (!f.Open(g.exe) || !Fo2Read(f, &x, true) || !x.fits) return *msg = "this build has no room for an update", false;
+    }
+    if (x.version.empty()) return *msg = "cannot see which version this is", false;
+    // update.h Check: "x.y.z <sha256 of the .bin>"
+    const std::string base = "https://github.com/patatties/flatout2-online/releases/latest/download/";
+    std::string text, ver, sha, extra, bin;
+    if (!Download(base + "FlatOut2Online-update.txt", &text, 200, nullptr)) return *msg = "no answer from GitHub", false;
+    std::istringstream(text) >> ver >> sha >> extra;
+    sha = Lower(sha);
+    if (!Fo2VerOk(ver) || !IsHex64(sha)) return *msg = "the update information cannot be read", false;
+    if (Cmp3(ver, x.version) <= 0) return *msg = "already up to date (" + x.version + ")", true;
+    ULARGE_INTEGER room;
+    if (GetDiskFreeSpaceExW(util::DataDir().c_str(), &room, nullptr, nullptr) && room.QuadPart < (32u << 20))
+        return *msg = "not enough free space for My Games\\TwoFly (32 MB needed)", false;
+    progress(5);
+    Log("FlatOut 2: " + x.version + " -> " + ver);
+    if (!Download(base + "FlatOut2Online-update.bin", &bin, 4u << 20, Span(progress, 5, 70))) return *msg = "download failed", false;
+    Fo2Upd u;
+    if (ShaHex(bin) != sha) return *msg = "the download is damaged (wrong SHA-256)", false;
+    if (bin.size() < sizeof u || (memcpy(&u, bin.data(), sizeof u), memcmp(u.magic, "FO2UPD01", 8)) || u.start > kFo2SlotAt ||
+        u.hook > kFo2SlotMax || sizeof u + (uint64_t)u.start + u.hook != bin.size())
+        return *msg = "TwoFly does not know this kind of update yet", false;
+    const std::string plain = bin.substr(sizeof u, u.start), hook = bin.substr(sizeof u + u.start);
+    if (Fo2ProgramSize(plain) == 0 || Fo2StarterVersion(plain) != ver || Fo2HookVersion(hook) != ver)
+        return *msg = "the files in the update are not version " + ver, false;
+    progress(75);
+
+    File f;
+    if (!Fo2OpenWrite(g.exe, &f, 20)) {
+        const DWORD e = GetLastError();
+        const DWORD a = GetFileAttributesW(g.exe.c_str());
+        if (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_READONLY)) return *msg = "the exe is read-only", false;
+        if (e == ERROR_SHARING_VIOLATION) return *msg = "the exe is in use: close the game and try again", false;
+        return *msg = "Windows does not let TwoFly write in the exe (error " + std::to_string(e) + ")", false;
+    }
+    Fo2Undo undo;
+    if (!Fo2Read(f, &x, true) || !x.fits) return *msg = "the exe changed while TwoFly was working", false;  // from here on nobody else can
+    undo.size = f.size;
+    undo.oldStart = x.starter;
+    if (!Fo2MakeStarter(plain, x.starter, &undo.newStart, msg)) return false;
+    progress(85);
+    // update.h Write: not over the slot that the installed starter uses
+    Fo2Slot s;
+    undo.slot = Fo2ReadSlot(f, 0, &s) && x.starterVer == s.ver ? 1 : 0;
+    const uint64_t at = kFo2SlotAt + (uint64_t)undo.slot * kFo2SlotSize;
+    const std::wstring undoPath = Fo2Undo::Path(g.exe);
+    if (!f.ReadStr(at, kFo2SlotSize, &undo.oldSlot) || !Fo2Step("undo") || !undo.Save(undoPath)) {
+        *msg = "cannot keep a copy of the old version (error " + Err() + ")";
+        DeleteFileW((undoPath + L".new").c_str());
+        return false;
+    }
+    s = Fo2Slot{};
+    memcpy(s.magic, "FO2SLOT1", 8);
+    memcpy(s.ver, ver.data(), ver.size());
+    s.size = u.hook;
+    s.hash = Fo2Hash(hook);
+    const size_t half = 100 * 512;  // only for the test that stops in the middle of the starter
+    const bool ok = Fo2Put(f.h, at + sizeof s, hook.data(), hook.size()) && Fo2Step("slot-data") &&
+                    Fo2Put(f.h, at, &s, sizeof s) && Fo2Step("slot-head") &&
+                    (Env(L"TWOFLY_TEST_FAILAT").find(L"starter-half") == std::wstring::npos || TestSource().empty() ||
+                     (Fo2Put(f.h, 0, undo.newStart.data(), half) && Fo2Step("starter-half"))) &&
+                    Fo2Put(f.h, 0, undo.newStart.data(), undo.newStart.size()) && Fo2Step("starter");
+    if (!ok) {
+        *msg = "writing in the exe failed (error " + Err() + ")";
+        if (undo.PutBack(f.h)) {
+            DeleteFileW(undoPath.c_str());
+            *msg += ", the old version is back";
+        } else {
+            *msg += ", and the old version could not be put back yet: do not start the game, press Try again";
+        }
+        return false;
+    }
+    Fo2Step("done");
+    DeleteFileW(undoPath.c_str());
+    f.Close();
+    // Apply: the game writes this again at every start
+    const std::wstring home = games::MyGames() + L"\\FlatOut 2";
+    MkDirs(home);
+    if (!WriteWhole(home + L"\\version.txt", ver)) Log("FlatOut 2: version.txt not written (error " + Err() + ")");
+    progress(100);
+    *msg = "updated to " + ver;
+    return true;
+}
+
 }  // namespace
 
 // ---------------------------------------------------------------- public
@@ -2632,36 +3009,6 @@ bool RunningFrom(const std::wstring& exe) {
     return found;
 }
 
-// FlatOut 2 (flatout2-online-claude\spike\pack.h): [starter, 4 MB] [files] [table] [footer]. The version is only in the
-// hook.dll it carries, as the text of the main menu. nullptr out: just says whether this is such a file.
-#pragma pack(push, 1)
-struct Fo2Entry { char name[48]; uint64_t off, size, hash; uint32_t extract; };
-struct Fo2Foot { uint64_t table; uint32_t count, zero; char magic[8]; };
-#pragma pack(pop)
-
-bool Fo2Open(const std::wstring& exe, std::string* version) {
-    File f;
-    Fo2Foot t;
-    if (!f.Open(exe) || f.size < sizeof t || !f.Read(f.size - sizeof t, &t, sizeof t) || memcmp(t.magic, "FO2PACK1", 8) ||
-        !t.count || t.count > 1000 || t.table > f.size || t.table + (uint64_t)t.count * sizeof(Fo2Entry) + sizeof t != f.size)
-        return false;
-    std::vector<Fo2Entry> e(t.count);
-    if (!f.Read(t.table, e.data(), e.size() * sizeof(Fo2Entry))) return false;
-    for (const auto& x : e) {
-        if (!version || strncmp(x.name, "hook.dll", sizeof x.name) || x.size > (32u << 20) || x.off > t.table || x.size > t.table - x.off) continue;
-        std::string dll((size_t)x.size, '\0');
-        if (dll.empty() || !f.Read(x.off, &dll[0], dll.size())) break;
-        const char mark[] = "FlatOut 2 Online v";
-        size_t p = dll.find(mark);
-        if (p == std::string::npos) break;
-        p += sizeof mark - 1;
-        const std::string v = dll.substr(p, strspn(dll.c_str() + p, "0123456789."));
-        if (v.find('.') != std::string::npos) *version = v;
-        break;
-    }
-    return true;
-}
-
 std::string Blocker(const games::Game& g) {
     if (!g.profile) return "unknown game";
     if (g.plain != games::Plain::No) return g.plain == games::Plain::Modded ? g.updateBlock : "the mod is not in this folder";
@@ -2683,7 +3030,7 @@ std::string Blocker(const games::Game& g) {
         C2Payload p;
         if (!C2Open(g.exe, p)) return "not a one-file exe";
     } else if (id == "flatout2") {
-        return Fo2Open(g.exe, nullptr) ? "TwoFly does not know how FlatOut 2 updates yet" : "not a one-file exe";
+        return Fo2Blocker(g.exe);
     } else if (id == "swat4") {
         std::wstring bin = Swat4Container(g.exe);
         if (!Exists(bin)) return "the .bin next to the exe is missing";
@@ -2717,9 +3064,8 @@ std::string LocalVersion(const games::Game& g) {
     if (id == "swat4") return Swat4LocalVersion(g.exe);
     if (id == "fifa98") return FifaExeVersion(g.exe);
     if (id == "flatout2") {
-        std::string v;
-        Fo2Open(g.exe, &v);
-        return v;
+        Fo2Recover(g.exe);
+        return Fo2LocalVersion(g.exe);
     }
     return {};
 }
@@ -2730,7 +3076,8 @@ bool Run(const games::Game& g, const std::function<void(int)>& progress, std::st
     if (RunningFrom(g.exe)) return *msg = "the game is still running: close it first", false;
     std::string id = g.profile->id;
     if (g.plain == games::Plain::No) {  // the game of a one-file build runs from another folder; modfolder.cpp checks a plain one
-        const std::string game = running::GameProcess(id);
+        // FlatOut2.exe is also the name of the original game, which has nothing to do with our exe
+        const std::string game = running::GameProcess(id, id == "flatout2" ? games::MyGames() + L"\\FlatOut 2" : L"");
         if (!game.empty()) return *msg = game + " is still open, perhaps without a window: close it first", false;
     }
     Log("start for " + util::N(g.exe) + " (local " + g.localVersion + ", newest " + g.latestVersion + ")");
@@ -2744,6 +3091,7 @@ bool Run(const games::Game& g, const std::function<void(int)>& progress, std::st
         else if (id == "cod2") ok = Cod2Run(g, progress, msg);
         else if (id == "fifa98") ok = FifaRun(g, progress, msg);
         else if (id == "swat4") ok = Swat4Run(g, progress, msg);
+        else if (id == "flatout2") ok = Fo2Run(g, progress, msg);
         else *msg = "no updater for this game";
     } catch (const std::exception& e) {
         *msg = std::string("internal error: ") + e.what();

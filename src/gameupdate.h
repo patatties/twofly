@@ -15,6 +15,8 @@
 //                      refused: the release asset is the patch build and cannot replace them
 //   SWAT 4             launcher and mod files from mod-manifest.txt into the one-file exe (its first 4 MB and its
 //                      archive), or into the exe and the .bin next to it
+//   FlatOut 2          FlatOut2Online-update.txt/.bin: the new hook.dll into a free slot in the first 4 MB of the exe, then
+//                      the new starter over its first 2 MB (with the old icon). In place: the 3 GB behind it is not touched
 // All or nothing: everything is downloaded and checked first; a failure leaves the game as it was.
 //
 // Test overrides: TWOFLY_TEST_PROFILE_ROOT (instead of Documents\My Games, also for Death Rally's
@@ -31,7 +33,8 @@ namespace gameupdate {
 // "" when UPDATE can work for this game; otherwise a short reason (shown on the card). File reads only.
 std::string Blocker(const games::Game& g);
 
-// The version the game itself would run ("" = unknown: the exe scan of games.cpp stays). File reads only.
+// The version the game itself would run ("" = unknown: the exe scan of games.cpp stays). File reads only, unless an
+// UPDATE of FlatOut 2 was cut off earlier: then its old version is put back first.
 std::string LocalVersion(const games::Game& g);
 
 // CoD4: the launcher's own version ("(launcher v...)" in the exe; "" = unknown or cloud-only). Cached per exe.

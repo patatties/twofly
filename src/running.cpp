@@ -334,12 +334,16 @@ void Follow(HANDLE process, HANDLE job, const std::string& id, bool plain, const
     }).detach();
 }
 
-std::string GameProcess(const std::string& id) {
+std::string GameProcess(const std::string& id, const std::wstring& folder) {
     auto it = GameExes().find(id);
     std::map<DWORD, Proc> all;
     if (it == GameExes().end() || !Snapshot(&all)) return {};
-    for (const auto& kv : all)
-        if (std::find(it->second.begin(), it->second.end(), kv.second.name) != it->second.end()) return util::N(kv.second.name);
+    const std::wstring in = folder.empty() ? L"" : Low(folder) + L"\\";
+    for (auto& kv : all) {
+        if (std::find(it->second.begin(), it->second.end(), kv.second.name) == it->second.end()) continue;
+        if (!in.empty()) Details(&kv.second, false);
+        if (in.empty() || kv.second.path.empty() || kv.second.path.compare(0, in.size(), in) == 0) return util::N(kv.second.name);
+    }
     return {};
 }
 
