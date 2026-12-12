@@ -27,6 +27,7 @@
 #include <sstream>
 #include <vector>
 
+#include "modfolder.h"
 #include "util.h"
 
 namespace gameupdate {
@@ -749,9 +750,7 @@ uint32_t Rd32(const uint8_t* p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32
 
 constexpr uint32_t kMaxZip = 32u << 20;
 
-struct ZFile {
-    std::string name, data;
-};
+using ZFile = ZipFile;
 
 // updcore.c name_allowed: plain names, never Rockstar's/Remedy's files, dgVoodoo or the player's settings
 bool NameAllowed(const std::string& n) {
@@ -769,8 +768,9 @@ bool NameAllowed(const std::string& n) {
     return ext == ".dll" || ext == ".ps1" || ext == ".cmd" || ext == ".txt" || ext == ".md";
 }
 
-// updcore.c upd_zip_read: the allowed entries, CRC-checked; false on a bad zip
-bool ZipRead(const std::string& zs, std::vector<ZFile>* files) {
+// updcore.c upd_zip_read: the allowed entries, CRC-checked; false on a bad zip. accept: > 0 take the entry, 0 skip
+// it, < 0 refuse the whole zip (gameupdate::Unzip).
+bool ZipRead(const std::string& zs, std::vector<ZFile>* files, const std::function<int(const std::string&)>& accept) {
     const uint8_t* z = (const uint8_t*)zs.data();
     size_t n = zs.size();
     if (n < 22) return false;
@@ -786,10 +786,14 @@ bool ZipRead(const std::string& zs, std::vector<ZFile>* files) {
         uint32_t flags = Rd16(h + 8), method = Rd16(h + 10), crc = Rd32(h + 16), csize = Rd32(h + 20), usize = Rd32(h + 24);
         uint32_t nlen = Rd16(h + 28), xlen = Rd16(h + 30), clen = Rd16(h + 32), loc = Rd32(h + 42);
         if (cd + 46 + nlen > n) return false;
-        bool fits = nlen < 64;
-        std::string name = fits ? std::string((const char*)h + 46, nlen) : std::string();
+        std::string name((const char*)h + 46, nlen);
         cd += 46 + nlen + xlen + clen;
-        if (!fits || !NameAllowed(name)) continue;
+        int take = accept(name);
+        if (take < 0) {
+            Log("the zip holds a file that does not belong there: " + name);
+            return false;
+        }
+        if (!take) continue;
         if ((flags & 1) || (method != 0 && method != 8) || usize > kMaxZip || files->size() >= 16) return false;
         if ((size_t)loc + 30 > n || Rd32(z + loc) != 0x04034b50) return false;
         size_t data = loc + 30 + Rd16(z + loc + 26) + Rd16(z + loc + 28);
@@ -1126,7 +1130,8 @@ bool G2Run(const games::Game& g, const G2Spec& s, const Progress& progress, std:
             Log("GitHub gave no digest; only the contents of the zip were checked");
         }
         std::vector<ZFile> files;
-        if (!ZipRead(zip, &files)) return *msg = "the download is not a usable zip", false;
+        if (!ZipRead(zip, &files, [](const std::string& n) { return n.size() < 64 && NameAllowed(n) ? 1 : 0; }))
+            return *msg = "the download is not a usable zip", false;
         bool dllOk = false;
         for (const auto& f : files)
             if (IEq(f.name, s.dll)) dllOk = DllOk(f.data, s.marker, rel.version);
@@ -2749,6 +2754,7 @@ bool RunningFrom(const std::wstring& exe) {
 
 std::string Blocker(const games::Game& g) {
     if (!g.profile) return "unknown game";
+    if (g.plain != games::Plain::No) return g.plain == games::Plain::Modded ? g.updateBlock : "the mod is not in this folder";
     if (g.cloudOnly) return "only online in OneDrive";
     std::string id = g.profile->id;
     if (id == "fifa98") {
@@ -2811,7 +2817,8 @@ bool Run(const games::Game& g, const std::function<void(int)>& progress, std::st
     Log("start for " + util::N(g.exe) + " (local " + g.localVersion + ", newest " + g.latestVersion + ")");
     bool ok = false;
     try {
-        if (id == "gta2") ok = G2Run(g, kGta2, progress, msg);
+        if (g.plain != games::Plain::No) ok = modfolder::Update(g, progress, msg);
+        else if (id == "gta2") ok = G2Run(g, kGta2, progress, msg);
         else if (id == "deathrally") ok = G2Run(g, kDeathRally, progress, msg);
         else if (id == "generals") ok = GeneralsRun(g, progress, msg);
         else if (id == "cod4") ok = Cod4Run(g, progress, msg);
@@ -2842,5 +2849,95 @@ std::string Cod4Launcher(const games::Game& g) {
     cache[g.exe] = {g.size, v};
     return v;
 }
+
+}  // namespace gameupdate
+
+// ---------------------------------------------------------------- shared with modfolder.cpp
+
+namespace gameupdate {
+
+bool OneFileBuild(const std::string& id, const std::wstring& exe) {
+    if (id == "gta2" || id == "deathrally") {
+        G2Pak p;
+        return p.Open(exe, id == "gta2" ? kGta2.magic : kDeathRally.magic);
+    }
+    if (id == "generals") {
+        ZPak p;
+        return p.Open(exe);
+    }
+    if (id == "cod2") {
+        C2Payload p;
+        return C2Open(exe, p);
+    }
+    if (id == "fifa98") {
+        FFooter ft;
+        return FifaFooter(exe, &ft);
+    }
+    return false;
+}
+
+std::wstring TestSource() {
+    return Env(L"TWOFLY_TESTMODE") == L"1" ? Env(L"TWOFLY_TEST_MODSOURCE") : std::wstring();
+}
+
+bool Download(const std::string& url, std::string* body, size_t maxBytes,
+              const std::function<void(uint64_t, uint64_t)>& progress) {
+    std::wstring test = TestSource();
+    if (!test.empty()) {  // background tests: the last part of the address is a file in that folder
+        *body = ReadWhole(test + L"\\" + util::W(url.substr(url.find_last_of('/') + 1)), maxBytes);
+        return !body->empty();
+    }
+    return HttpGet(url, body, maxBytes, nullptr, progress);
+}
+
+bool NewestRelease(const std::string& repo, Release* out, std::string* why) {
+    std::string json;
+    std::wstring test = TestSource();
+    if (!test.empty()) json = ReadWhole(test + L"\\" + util::W(repo) + L"-releases.json");
+    else HttpGet("https://api.github.com/repos/patatties/" + repo + "/releases?per_page=20", &json, 4u << 20, kGithubJson);
+    J list;
+    if (json.empty() || !ParseJson(json, &list) || list.t != J::Arr) return *why = "no answer from GitHub", false;
+    const std::string prefix = "https://github.com/patatties/" + repo + "/releases/download/";
+    bool found = false;
+    for (const auto& r : list.a) {
+        const J *pre = r.Get("prerelease"), *draft = r.Get("draft"), *assets = r.Get("assets");
+        if ((pre && pre->n) || (draft && draft->n) || !assets || assets->t != J::Arr) continue;
+        std::string tag = r.GetStr("tag_name"), v = !tag.empty() && tag[0] == 'v' ? tag.substr(1) : tag;
+        if (!VerOk(v) || (found && Cmp3(v, out->version) <= 0)) continue;
+        const std::string file = repo + "-" + v + ".zip";
+        for (const auto& a : assets->a) {
+            if (a.GetStr("browser_download_url") != prefix + tag + "/" + file) continue;
+            std::string d = Lower(a.GetStr("digest"));
+            out->version = v;
+            out->file = file;
+            out->url = prefix + tag + "/" + file;
+            out->sha = d.compare(0, 7, "sha256:") == 0 && IsHex64(d.substr(7)) ? d.substr(7) : std::string();
+            const J* size = a.Get("size");
+            out->size = size && size->t == J::Num ? (uint64_t)size->n : 0;
+            found = true;
+        }
+    }
+    if (!found) *why = "GitHub has no release of this mod that TwoFly can use";
+    return found;
+}
+
+bool Unzip(const std::string& zip, const std::function<int(const std::string&)>& accept, std::vector<ZipFile>* files) {
+    return ZipRead(zip, files, accept);
+}
+
+std::string MarkerVersion(const std::string& bytes, const std::string& marker) {
+    for (size_t k = bytes.find(marker); k != std::string::npos; k = bytes.find(marker, k + 1)) {
+        size_t v = k + marker.size(), n = 0;
+        while (n < 20 && v + n < bytes.size() && (isdigit((unsigned char)bytes[v + n]) || bytes[v + n] == '.')) n++;
+        if (n && n < 20 && v + n < bytes.size() && bytes[v + n] == 0) return bytes.substr(v, n);
+    }
+    return {};
+}
+
+bool ModDll(const std::string& bytes, const std::string& marker, const std::string& version) {
+    return DllOk(bytes, marker, version);
+}
+
+bool FileSha256(const std::wstring& path, uint64_t* size, std::string* hex) { return FileSha(path, size, hex); }
 
 }  // namespace gameupdate

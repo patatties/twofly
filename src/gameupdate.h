@@ -19,8 +19,10 @@
 //
 // Test overrides: TWOFLY_TEST_PROFILE_ROOT (instead of Documents\My Games, also for Death Rally's
 // %USERPROFILE%\Documents\My Games) and TWOFLY_TEST_LOCALAPPDATA (instead of %LOCALAPPDATA%, CoD2).
+#include <cstdint>
 #include <functional>
 #include <string>
+#include <vector>
 
 #include "games.h"
 
@@ -42,5 +44,33 @@ bool Run(const games::Game& g, const std::function<void(int)>& progress, std::st
 bool RunningFrom(const std::wstring& exe);
 
 std::wstring LocalAppDataRoot();
+
+// ---------------------------------------------------------------- shared with modfolder.cpp (mods on plain folders)
+
+// The exe carries the archive of one of our one-file builds (GTA2, Death Rally, Generals, CoD2, FIFA 98).
+bool OneFileBuild(const std::string& id, const std::wstring& exe);
+
+struct Release {
+    std::string version, file, url, sha;  // sha: GitHub's SHA-256 of the zip ("" = GitHub gave none)
+    uint64_t size = 0;
+};
+// The newest release of patatties/<repo> with <repo>-<version>.zip (no drafts, no pre-releases).
+bool NewestRelease(const std::string& repo, Release* out, std::string* why);
+
+// Tests (only with TWOFLY_TESTMODE=1): TWOFLY_TEST_MODSOURCE=<folder> with <repo>-releases.json and the zips
+// replaces GitHub for NewestRelease and Download. "" = the real thing.
+std::wstring TestSource();
+bool Download(const std::string& url, std::string* body, size_t maxBytes,
+              const std::function<void(uint64_t, uint64_t)>& progress);
+
+struct ZipFile {
+    std::string name, data;
+};
+// accept: > 0 take this entry, 0 skip it, < 0 refuse the whole zip. Every entry taken is CRC-checked.
+bool Unzip(const std::string& zip, const std::function<int(const std::string&)>& accept, std::vector<ZipFile>* files);
+
+std::string MarkerVersion(const std::string& bytes, const std::string& marker);  // "<marker><version>\0"
+bool ModDll(const std::string& bytes, const std::string& marker, const std::string& version);
+bool FileSha256(const std::wstring& path, uint64_t* size, std::string* hex);  // lower case
 
 }  // namespace gameupdate

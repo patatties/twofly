@@ -43,7 +43,19 @@ Result Merge(const std::vector<games::Game>& old, const std::vector<games::Game>
         seen[i] = true;
         memory->gone.erase(it->first);
         Item item{old[i], i, false};
-        if (!pinned.count(i) && (f.size != old[i].size || f.time != old[i].time || f.cloudOnly != old[i].cloudOnly)) {
+        item.g.running = f.running;
+        // An original game folder also changes when one of its other files does. What was known of it holds until it
+        // is read again; an exe that looked like an original but is one of our builds keeps its stamp, so once is enough.
+        const bool folder = f.stamp != old[i].stamp;
+        if (folder && !pinned.count(i)) {
+            if (f.plain == games::Plain::No || old[i].plain == games::Plain::No) {
+                item.g = f;
+                item.g.epoch = old[i].epoch + 1;
+            }
+            item.g.stamp = f.stamp;
+        }
+        if (!pinned.count(i) &&
+            (f.size != old[i].size || f.time != old[i].time || f.cloudOnly != old[i].cloudOnly || folder)) {
             item.g.size = f.size;
             item.g.time = f.time;
             item.g.cloudOnly = f.cloudOnly;
@@ -81,6 +93,8 @@ Result Merge(const std::vector<games::Game>& old, const std::vector<games::Game>
                 renamed->g.latestVersion = old[i].latestVersion;
                 renamed->g.updateBlock = old[i].updateBlock;
                 renamed->g.checked = old[i].checked;
+                if (renamed->g.plain != games::Plain::No && old[i].plain != games::Plain::No)
+                    renamed->g.plain = old[i].plain, renamed->g.note = old[i].note;
             }
             memory->gone.erase(key);
             r.changed = true;

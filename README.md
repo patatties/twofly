@@ -3,7 +3,8 @@
 *Two flies with one swat.* TwoFly is a tool for LAN parties, and an extension for good old multiplayer games. It finds
 games on LAN, Steam and the internet, hosts and joins without digging through menus, and keeps your games up to date.
 
-TwoFly does not contain or ship any games: you bring your own. It knows these exes when they are in your games folder:
+TwoFly does not contain, ship or download any games: you bring your own (see "Bring your own game"). It knows these
+exes when they are in your games folder:
 [cod4-online](https://github.com/patatties/cod4-online), [cod2-online](https://github.com/patatties/cod2-online),
 [death-rally-online](https://github.com/patatties/death-rally-online),
 [generals-zero-hour-online](https://github.com/patatties/generals-zero-hour-online),
@@ -45,7 +46,41 @@ TwoFly watches the folder, looks again when you come back to it, and every hour 
 releases. An exe that is still being copied waits until it is complete, temporary and backup copies (`.old`, `.new`,
 `.bak`, `-old`, ...) are skipped, and a game that is only online in OneDrive is listed without downloading it.
 
-TwoFly does not change the games. It starts their exe with the command line each game already understands.
+TwoFly starts the exe of a game with the command line it already understands. It changes the files of a game only
+when you press UPDATE, INSTALL MOD or REMOVE MOD.
+
+## Bring your own game
+
+Have an original game, from a CD, Steam or GOG? Copy its whole folder into `Games\` next to TwoFly. TwoFly recognizes
+it by its files and shows one card for that folder:
+
+| Your own game | What TwoFly does |
+|---|---|
+| Death Rally (Remedy's free Windows version, also on Steam) | INSTALL MOD, UPDATE, REMOVE MOD, then PLAY, HOST and JOIN |
+| GTA2 (Rockstar's PC version 9.6) | the same |
+| Call of Duty 4, Call of Duty 2, Generals Zero Hour, FIFA 98, SWAT 4, FlatOut 2 | shows the game and starts it. Its online mod cannot be added to a plain folder from TwoFly yet |
+
+**INSTALL MOD** first shows what will happen: the version, size and address of every download, the files that are
+added, the files that are replaced, and where the backups go. Nothing changes until you agree.
+
+- TwoFly downloads mod files only, never game files: the mod from its own GitHub release, and for GTA2 also
+  [dgVoodoo2](https://github.com/dege-diosg/dgVoodoo2) from its maker Dege. The SHA-256 of each download must be right.
+- It does the file steps itself. No downloaded script or program is run, and it never asks for administrator rights: a
+  game in `Program Files` that Windows protects has to be copied to a folder of your own first.
+- The mod is made for one version of each game. With another version TwoFly says so and changes nothing.
+- All or nothing: if a step fails, your files go back to what they were. If the PC stops halfway, TwoFly puts them back
+  the next time it looks at that folder.
+
+**REMOVE MOD** puts the folder back as it was before. Good to know:
+
+- Saved games and settings are never touched, so those that the game made after the mod was installed stay.
+- A file that someone else changed after the mod was installed is left alone, unless you tick the box in the dialog.
+- The backups are in `Documents\My Games\TwoFly\mods`. Without them TwoFly cannot put back a file that the mod replaced
+  (Death Rally also keeps the original as `SDL_remedy.dll`).
+- A mod that you installed earlier with its own `install.cmd` is recognized, and can be updated and removed as well.
+
+The mod also looks for its own updates when the game starts. `steam_api.dll` in both mods is Valve's, dgVoodoo2 is
+Dege's, and the games are Remedy's and Rockstar's; none of them has anything to do with TwoFly.
 
 ## Use
 
@@ -55,11 +90,12 @@ Folder layout (as in `OneDrive\games`):
 TwoFly.exe
 Games\CoD2Online.exe, DeathRally.exe, FIFA98.exe, generals.exe, GTA2.exe, SWAT 4.exe
 Games\CoD4 MW Online\CoD4 MW 1.7.exe
+Games\Death Rally\dr.exe and the other files of your own copy
 ```
 
 TwoFly looks in `Games\` (two folder levels deep) and, for the old layout, next to itself (one level deep).
 Everything TwoFly writes goes to `Documents\My Games\TwoFly`: logs (folder can be moved in SETTINGS,
-`twofly.ini`), cache, the extracted `steam_api.dll`, `favorites.txt`, `host.ini`. The settings files hold language-neutral ids; those of the Dutch versions (up to 0.2.3) are
+`twofly.ini`), cache, the extracted `steam_api.dll`, `favorites.txt`, `host.ini`, `mods` (backups and records of INSTALL MOD). The settings files hold language-neutral ids; those of the Dutch versions (up to 0.2.3) are
 read and renamed at start.
 
 TwoFly updates itself at start from the latest GitHub release of this repo (see `src/update.h`). Off with
@@ -77,6 +113,7 @@ TwoFly updates itself at start from the latest GitHub release of this repo (see 
 | LAN / internet | `src/servers.cpp` | CoD4 and CoD2 master servers and LAN (Quake 3 `getservers`/`getinfo`), GTA2 Online LAN query, Death Rally and Generals LAN announcements (listen only), favourites file |
 | Self-update | `src/update.cpp` | Incremental: `twofly-manifest.txt` of the latest release lists every file with SHA-256 and size; only what differs is downloaded, the exe is swapped via `.new`/`.old` and TwoFly restarts |
 | Game updates | `src/gameupdate.cpp` | UPDATE per game, the same downloads, checks and result as its own updater: GTA2 / Death Rally (release zip, mod DLLs kept in `My Games\<game>\update\<v>`, archive in the exe rewritten), Generals (`zh-online-<v>.pak` kept in `update\`, exe pak rewritten), CoD4 (`mod-manifest.txt`: launcher, mod files appended to the `.dat`, CoD4x in My Games), CoD2 (`manifest.json`: launcher stub rebuilt into the exe, mod in `%LOCALAPPDATA%\CoD2-Online\mod\<v>`), FIFA 98 (`FIFA98.exe --update-only` hidden: patch build from 0.3.0, full build from 0.4.0; older patch builds get the exe from the release; an older full build must be replaced once by hand, the release exe is only the patch build and never overwrites it), SWAT 4 (`mod-manifest.txt`: launcher with the game's icon into the first 4 MB of the exe, mod files appended to the archive behind it, or both next to each other as exe and `.bin`). All or nothing; a running game is never touched |
+| Own game folders | `src/modfolder.cpp` | Table of the original games (exe, size, SHA-256, files that must be there, helper programs that get no card), and INSTALL MOD, UPDATE and REMOVE MOD on a plain Death Rally or GTA2 folder: staging folder, SHA-256 and file name checks, backups and `manifest.txt` with the old and new hash per file in `My Games\TwoFly\mods\<game>-<id>`, `.twofly-new`/`.twofly-old` swap with a journal for roll back |
 | Feedback | `src/feedback.cpp` | Message plus zipped logs (last 1 MB per file, Windows `tar.exe`) to a Discord webhook |
 
 JOIN columns and filters per game (`src/join.cpp`, only what the game really sends):
@@ -126,6 +163,15 @@ check, no folder watch), `TWOFLY_TEST_UPDATEGAME=<game id>` (presses UPDATE on t
 `TWOFLY_TEST_PROFILE_ROOT=<folder>` (replaces `Documents\My Games` for the games' profiles) and
 `TWOFLY_TEST_LOCALAPPDATA=<folder>` (replaces `%LOCALAPPDATA%` for CoD2) keep update tests away from real profiles.
 
+Tests of INSTALL MOD and REMOVE MOD (only with `TWOFLY_TESTMODE=1`, and only on copies in a temporary folder):
+`TwoFly.exe --mod-test scan|prepare|install|update|remove|remove+ [part of a path]` works without a window on the games in
+`TWOFLY_GAMES_DIR` and writes the result to `TWOFLY_TEST_OUT=<file>` (`scan` also writes what PLAY, HOST and JOIN would
+start; no game is started). `TWOFLY_TEST_MODSOURCE=<folder>` replaces GitHub: `<repo>-releases.json` (the answer of the
+releases API) and the zips. `TWOFLY_TEST_FAILAT=<step>` fails at a step, `!<step>` ends TwoFly there (steps: `Step` in
+`src/modfolder.cpp`). `TWOFLY_TEST_MOD=install:<game id>` or `remove:<game id>` presses the button in the window,
+`TWOFLY_TEST_ANSWER=yes|yes+|no` answers the dialog (`yes+` ticks the box); without an answer the screenshot also saves
+the dialog as `<file.bmp>.dialog.bmp`.
+
 ## Build
 
 32-bit, statically linked, with [llvm-mingw](https://github.com/mstorsjo/llvm-mingw):
@@ -140,6 +186,8 @@ redistributable, as in the game repos.
 
 ## Not yet
 
+- INSTALL MOD on an original folder of Call of Duty 4, Call of Duty 2, Generals Zero Hour, FIFA 98, SWAT 4 and
+  FlatOut 2, and on other versions of Death Rally and GTA2 than the one the mod is made for.
 - LAN/IP joins and hosting from the form for Generals before 0.9.8 (that version is not released yet), and Steam/IP
   joins for game versions older than the ones named in the table.
 - SWAT 4 and FlatOut 2: their LAN list, joining straight into a game and hosting from the form; the games have no

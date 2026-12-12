@@ -11,6 +11,7 @@
 #include <mutex>
 
 #include "gameupdate.h"
+#include "modfolder.h"
 #include "util.h"
 
 namespace games {
@@ -113,6 +114,14 @@ void AddExe(std::vector<Game>& out, const std::wstring& dir, const WIN32_FIND_DA
 // false: the folder is there but cannot be listed (or, for the top folder, is not there).
 bool ScanDir(std::vector<Game>& out, const std::wstring& dir, int depth, bool skipGames, std::vector<std::wstring>* busy) {
     WIN32_FIND_DATAW fd;
+    if (depth < 2) {  // an original SWAT 4 keeps its exe two folders down; deeper than the scan goes
+        const std::wstring system = dir + L"\\Content\\System";
+        HANDLE s = FindFirstFileW((system + L"\\Swat4.exe").c_str(), &fd);
+        if (s != INVALID_HANDLE_VALUE) {
+            FindClose(s);
+            AddExe(out, system, fd, busy);
+        }
+    }
     HANDLE h = FindFirstFileW((dir + L"\\*").c_str(), &fd);
     if (h == INVALID_HANDLE_VALUE) {
         DWORD e = GetLastError();
@@ -187,6 +196,11 @@ std::string ScanVersion(const Game& g) {
 std::mutex g_cacheLock;
 
 std::string LatestRelease(const std::string& repo) {
+    if (!gameupdate::TestSource().empty()) {
+        gameupdate::Release rel;
+        std::string why;
+        return gameupdate::NewestRelease(repo, &rel, &why) ? rel.version : std::string();
+    }
     std::lock_guard<std::mutex> lock(g_cacheLock);
     std::wstring path = util::DataDir() + L"\\cache\\releases.txt";
     std::string text = util::ReadFile(path);
@@ -229,11 +243,14 @@ std::string LatestRelease(const std::string& repo) {
 
 std::vector<Game> Scan(const std::wstring& folder, std::vector<std::wstring>* busy, bool* ok) {
     std::vector<Game> out;
+    std::vector<std::wstring> copying;
+    if (!busy) busy = &copying;
     // Layout: TwoFly.exe on top, the games in Games\ (also one folder deeper: Games\CoD4 MW Online\*.exe).
     // The old layout (games next to TwoFly.exe, or one folder down) keeps working.
     bool games = ScanDir(out, folder + L"\\Games", 2, false, busy);
     bool top = ScanDir(out, folder, 1, true, busy);
     if (ok) *ok = games && top;
+    modfolder::Recognize(&out, *busy, {folder, folder + L"\\Games"});
     std::stable_sort(out.begin(), out.end(), CardOrder);
     return out;
 }
@@ -254,6 +271,11 @@ bool LooksLikeVersion(const std::string& v) {
 }
 
 void ReadVersions(Game& g) {
+    if (g.plain != Plain::No) modfolder::Inspect(&g);
+    if (g.plain != Plain::No) {
+        if (g.profile && modfolder::Supported(g.profile->id)) g.latestVersion = LatestRelease(g.profile->repo);
+        return;
+    }
     DWORD attr = GetFileAttributesW(g.exe.c_str());  // OneDrive may have freed the space since the scan
     if (attr != INVALID_FILE_ATTRIBUTES && (attr & kNotHere)) g.cloudOnly = true;
     // Not FlatOut 2: an exe from before its first release says nothing about a version of the mod.
@@ -284,6 +306,36 @@ void ReadVersions(Game& g) {
     if (!exact.empty()) g.localVersion = exact;
     if (g.profile) g.updateBlock = gameupdate::Blocker(g);
     if (g.profile) g.latestVersion = LatestRelease(g.profile->repo);
+}
+
+bool CanPlayOnline(const Game& g) { return g.profile && (g.plain == Plain::No || g.plain == Plain::Modded); }
+
+const char* PlainName(Plain p) {
+    static const char* const n[] = {"no", "checking", "original", "unsupported", "not yet", "modded", "missing", "online"};
+    return n[(int)p];
+}
+
+std::wstring PlayArgs(const Game& g) {
+    if (!g.profile) return {};
+    if (g.plain == Plain::No) return g.profile->playArgs;
+    // The original exe knows no switches of ours; with the mod, Death Rally skips its settings window.
+    return g.plain == Plain::Modded && g.profile->id == std::string("deathrally") ? g.profile->playArgs : L"";
+}
+
+bool Second(const Game& g, std::wstring* exe, std::wstring* args, std::wstring* label) {
+    exe->clear();
+    args->clear();
+    *label = L"Settings";
+    if (g.plain == Plain::No) {
+        if (!g.profile) return false;
+        *args = g.profile->secondArgs;
+        *label = g.profile->secondLabel;
+        return true;
+    }
+    if (g.plain != Plain::Modded) return false;
+    // GTA2's settings are in GTA2 Manager; Death Rally shows the mod's own settings window without switches.
+    if (g.profile->id == std::string("gta2")) *exe = g.root + L"\\gta2 manager.exe";
+    return true;
 }
 
 int CompareVersions(const std::string& a, const std::string& b) {
@@ -575,8 +627,8 @@ HostForm HostFormFor(const Game& g) {
     return h;
 }
 
-int Gta2Protocol() {
-    std::string raw = util::ReadFile(MyGames() + L"\\GTA2\\gta2-settings.ini");
+int Gta2Protocol(const Game& g) {
+    std::string raw = util::ReadFile((g.plain == Plain::No ? MyGames() + L"\\GTA2" : g.root) + L"\\gta2-settings.ini");
     std::string text;
     if (raw.size() >= 2 && (unsigned char)raw[0] == 0xFF && (unsigned char)raw[1] == 0xFE) {  // UTF-16 LE (regedit 5)
         for (size_t i = 2; i + 1 < raw.size(); i += 2) text.push_back(raw[i + 1] ? '?' : raw[i]);
@@ -610,7 +662,7 @@ std::wstring HostNetNote(const Game& g, const std::wstring& net, const std::wstr
     if (id == "gta2" && !fresh) {
         static const wchar_t* names[] = {L"LAN", L"Steam (everyone)", L"Steam (friends only)"};
         int want = lan ? 0 : (who == L"friends" ? 2 : 1);
-        int cur = Gta2Protocol();
+        int cur = Gta2Protocol(g);
         if (cur < 0)
             return L"GTA2 hosts over the connection you last chose in GTA2 itself. " + update +
                    L" to choose it here.";

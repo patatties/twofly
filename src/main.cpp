@@ -1,11 +1,13 @@
 // TwoFly v2: a tool for LAN parties, and an extension for good old multiplayer games.
 // Opening screen as on the old TwoFly CD, then four tabs: GAMES, JOIN, HOST and SETTINGS.
-// The games themselves are not changed: TwoFly starts their exe with the right command line.
+// TwoFly starts the exe of a game with the right command line; it changes a game only for UPDATE (gameupdate.cpp)
+// and for INSTALL MOD / REMOVE MOD on a player's own game folder (modfolder.cpp).
 // TwoFly never closes or minimises itself: only the user closes it.
 #include <windows.h>
 #include <commctrl.h>
 #include <dwmapi.h>
 #include <shellapi.h>
+#include <shlwapi.h>
 #include <shobjidl.h>
 #include <uxtheme.h>
 
@@ -13,6 +15,7 @@
 #include <atomic>
 #include <cstdlib>
 #include <ctime>
+#include <functional>
 #include <memory>
 #include <map>
 #include <set>
@@ -24,6 +27,7 @@
 #include "gameupdate.h"
 #include "games.h"
 #include "join.h"
+#include "modfolder.h"
 #include "rescan.h"
 #include "resource.h"
 #include "servers.h"
@@ -58,7 +62,7 @@ enum Screen { kSplash, kGames, kJoin, kHost, kSettings };
 enum Action {
     kNone, kAccept, kTabGames, kTabJoin, kTabHost, kTabSettings, kPlay, kSettingsGame, kUpdateGame, kFilter, kSource,
     kRow, kJoinBtn, kRefresh, kFavBtn, kAddrBtn, kHostPick, kHostGo, kCheckUpdate, kDoUpdate, kLogPick, kLogDefault,
-    kLogOpen, kSend, kSortCol, kFilterMenu, kToggle, kClearFilters
+    kLogOpen, kSend, kSortCol, kFilterMenu, kToggle, kClearFilters, kModInstall, kModRemove
 };
 
 constexpr UINT WM_STEAMLINE = WM_APP + 1;    // LPARAM std::string*
@@ -73,9 +77,10 @@ constexpr UINT WM_GAMEUPDATED = WM_APP + 9;  // LPARAM GameUpd* (done)
 constexpr UINT WM_GAMEUPDPROG = WM_APP + 10; // LPARAM GameUpd* (percent)
 constexpr UINT WM_FOLDER = WM_APP + 11;      // something changed in the games folder
 constexpr UINT WM_SCANNED = WM_APP + 12;     // LPARAM Scanned*
+constexpr UINT WM_MODPLAN = WM_APP + 13;     // LPARAM ModPlan*
 
 // Timers: 1 screenshot, 2 the running time, 3 repaint after a burst of rows, and for the games folder:
-constexpr UINT_PTR kTimerHourly = 4, kTimerFolder = 5, kTimerApply = 6;
+constexpr UINT_PTR kTimerHourly = 4, kTimerFolder = 5, kTimerApply = 6, kTimerPlan = 7;
 
 enum ControlId {
     IDC_H_NAME = 200, IDC_H_MAP, IDC_H_TYPE, IDC_H_MAX, IDC_H_PASS, IDC_H_WHO, IDC_H_NET,
@@ -97,8 +102,7 @@ using join::Row;  // one line in the JOIN list
 
 // What ReadVersions found, by exe path: the list may have changed in the meantime.
 struct Versions {
-    std::wstring exe;
-    std::string local, latest, block;
+    games::Game g;
 };
 
 struct Hit {
@@ -120,6 +124,7 @@ std::wstring g_folder;
 std::vector<games::Game> g_games;
 std::map<int, int> g_gameUpdating;      // index into g_games -> percent of the update running for it
 std::map<int, std::string> g_gameUpdErr;  // index into g_games -> why its last update failed
+std::map<int, Action> g_gameOp;         // index into g_games -> what runs or failed: kUpdateGame, kModInstall, kModRemove
 // The scan of the games folder while TwoFly is open (rescan.h).
 struct Scanned {
     std::vector<games::Game> games;
@@ -406,7 +411,7 @@ void ReadVersionsAsync(const std::vector<int>& indices) {
     std::thread([copy, wnd]() mutable {
         for (auto& g : copy) {
             games::ReadVersions(g);
-            auto* v = new Versions{g.exe, g.localVersion, g.latestVersion, g.updateBlock};
+            auto* v = new Versions{g};
             if (!PostMessageW(wnd, WM_VERSIONS, 0, (LPARAM)v)) delete v;
         }
     }).detach();
@@ -461,17 +466,45 @@ void Rescan(bool full) {
     }).detach();
 }
 
+// The installed game that can host and join: one of our builds first, else a game folder with the mod in it.
 int FindInstalled(const std::string& id) {
-    for (size_t i = 0; i < g_games.size(); ++i)
-        if (g_games[i].profile && id == g_games[i].profile->id) return (int)i;
+    for (bool plain : {false, true})
+        for (size_t i = 0; i < g_games.size(); ++i)
+            if (games::CanPlayOnline(g_games[i]) && id == g_games[i].profile->id &&
+                (g_games[i].plain != games::Plain::No) == plain)
+                return (int)i;
     return -1;
+}
+
+// Any card of this game, also an original without the mod.
+int FindCard(const std::string& id) {
+    int i = FindInstalled(id);
+    for (size_t k = 0; i < 0 && k < g_games.size(); ++k)
+        if (g_games[k].profile && id == g_games[k].profile->id) i = (int)k;
+    return i;
+}
+
+// Why there is nothing to join with.
+std::string NotInstalled(const games::Profile* p) {
+    if (!p) return "This game is not in your games folder yet";
+    int i = FindCard(p->id);
+    if (i < 0) return util::N(p->name) + " is not in your games folder yet";
+    if (g_games[i].plain == games::Plain::Original)
+        return "Your " + util::N(g_games[i].name) + " has no online mod yet: press INSTALL MOD under GAMES first";
+    return "Your " + util::N(g_games[i].name) + " is the original game, and cannot play online from TwoFly";
 }
 
 // Starts a game and follows it (and every process it starts: stubs that hand over to the real game)
 // through a job object. TwoFly itself stays open and the Steam worker keeps running (see README).
-bool StartGame(int index, const std::wstring& args, const games::Env& env, const char* what) {
+// exe: another program of the game's folder ("" = the game's own exe).
+bool StartGame(int index, const std::wstring& args, const games::Env& env, const char* what, const std::wstring& exe = L"") {
     if (index < 0 || index >= (int)g_games.size()) return false;
-    const auto& g = g_games[index];
+    games::Game g = g_games[index];
+    if (!exe.empty()) g.exe = exe;
+    if (g.plain != games::Plain::No && g_gameUpdating.count(index)) {
+        g_status = util::N(g.name) + ": TwoFly is still working on its files";
+        return false;
+    }
     if (g_run.count > 0) {
         std::wstring q = g_run.name + L" is still running. Start " + g.name + L" as well?";
         if (!AskYesNo(q, L"TwoFly", MB_ICONQUESTION)) {
@@ -544,7 +577,7 @@ void JoinAddress(const std::string& game, const std::string& address, const std:
     const games::Profile* p = games::ById(game);
     int idx = p ? FindInstalled(p->id) : -1;
     if (idx < 0) {
-        g_status = (p ? util::N(p->name) : std::string("This game")) + " is not in your games folder yet";
+        g_status = NotInstalled(p);
         return;
     }
     std::wstring password;
@@ -575,7 +608,7 @@ void JoinSelected() {
         const games::Profile* p = games::ById(l.game);
         int idx = p ? FindInstalled(p->id) : -1;
         if (idx < 0) {
-            g_status = (p ? util::N(p->name) : std::string("This game")) + " is not in your games folder yet";
+            g_status = NotInstalled(p);
             return;
         }
         std::wstring args;
@@ -607,7 +640,7 @@ void JoinSelected() {
             env.push_back({L"GTA2_NET_JOIN", L"steam:" + W(l.owner)});
         } else if (!*p->joinArgs) {
             direct = false;  // no Steam join from the command line: open the game, join from its own list
-            args = p->playArgs;
+            args = games::PlayArgs(g_games[idx]);
         } else {
             unsigned long long owner = std::strtoull(l.owner.c_str(), nullptr, 10);
             args = Replace(p->joinArgs, L"{lobby}", W(l.lobby));
@@ -704,7 +737,7 @@ RECT Rc(int l, int t, int r, int b) { return RECT{l, t, r, b}; }
 // The game HOST shows when none is chosen (any more).
 int FirstHostable() {
     for (size_t i = 0; i < g_games.size(); ++i)
-        if (g_games[i].profile) return (int)i;
+        if (games::CanPlayOnline(g_games[i])) return (int)i;
     return -1;
 }
 
@@ -828,8 +861,123 @@ std::wstring SizeText(unsigned long long b) {
 }
 
 bool UpdateReady(const games::Game& g) {
-    return g.profile && !g.cloudOnly && !g.localVersion.empty() && !g.latestVersion.empty() &&
+    return games::CanPlayOnline(g) && !g.cloudOnly && !g.localVersion.empty() && !g.latestVersion.empty() &&
            games::CompareVersions(g.localVersion, g.latestVersion) < 0;
+}
+
+// How a running or failed job on a card is called.
+const wchar_t* OpText(int index, bool failed) {
+    auto it = g_gameOp.find(index);
+    Action a = it == g_gameOp.end() ? kUpdateGame : it->second;
+    if (a == kModInstall) return failed ? L"Not installed: " : L"Installing the mod... ";
+    if (a == kModRemove) return failed ? L"Not removed: " : L"Removing the mod... ";
+    return failed ? L"Update failed: " : L"Updating... ";
+}
+
+// A player's own game folder (games::Plain): the lines below the name, and the buttons. x..right: the inside.
+void PaintPlainCard(HDC dc, int i, int x, int y, int right, int by) {
+    using games::Plain;
+    const games::Game& g = g_games[i];
+    const bool mod = modfolder::Supported(g.profile->id), working = g_gameUpdating.count(i) > 0;
+    const bool running = g.running || (g_run.count > 0 && g_run.game == i);
+    const bool free = !working && !running;  // the files may be changed
+    auto failed = g_gameUpdErr.find(i);
+    std::wstring folder = g.root.substr(g.root.find_last_of(L'\\') + 1);
+    Text(dc, folder + L"\\" + g.file, Rc(x, y, right, y + S(18)), g_fSmall, kMuted);
+    y += S(20);
+    std::wstring ver = g.plain == Plain::Modded ? L"mod v" + W(g.localVersion) : L"original game";
+    if (mod && !g.latestVersion.empty())
+        ver += (g.plain == Plain::Modded ? L"  ·  newest v" : L"  ·  newest mod v") + W(g.latestVersion);
+    if (g.plain != Plain::Checking) Text(dc, ver, Rc(x, y, right, y + S(18)), g_fSmall, kMuted);
+    y += S(20);
+
+    std::wstring st, sub;  // the state, and a small line below it
+    COLORREF sc = kMuted;
+    HFONT sf = g_fBody;
+    bool install = false, update = false, remove = false, start = true;
+    switch (g.plain) {
+        case Plain::Original:
+            st = g.latestVersion.empty() && g.checked ? L"Online mod: no answer from GitHub" : L"Online mod available: press INSTALL MOD";
+            sc = kAmber;
+            sub = L"Adds LAN and Steam play, can be undone";
+            install = true;
+            break;
+        case Plain::Unsupported:
+            st = g.note.find("cannot be read") != std::string::npos ? L"Cannot look at your game now"
+                                                                    : L"The mod does not support this version";
+            sc = kAmber;
+            sub = W(g.note);
+            break;
+        case Plain::NotYet:
+            st = L"Original game: PLAY only";
+            sub = L"TwoFly cannot add its mod to a plain folder yet";
+            break;
+        case Plain::Missing:
+            st = L"Files missing";
+            sc = kRed;
+            sub = W(g.note);
+            start = g.file != L"gta2 manager.exe";
+            break;
+        case Plain::Online:
+            st = L"Only online in OneDrive";
+            sub = W(g.note) + L" must be on this PC first";
+            break;
+        case Plain::Modded:
+            remove = true;
+            update = UpdateReady(g) && g.updateBlock.empty();
+            if (!g.updateBlock.empty() && UpdateReady(g)) st = L"Mod installed; " + W(g.updateBlock), sc = kAmber, sf = g_fSmall;
+            else if (update) st = L"Mod update ready: press UPDATE", sc = kAmber;
+            else if (g.latestVersion.empty()) st = L"Mod installed";
+            else st = L"Mod installed, up to date", sc = kGreen;
+            break;
+        default:
+            st = L"Looking at your game...";
+    }
+    if (working) {
+        st = g_gameUpdating[i] < 0 ? std::wstring(L"Nothing changed yet: your choice first")
+                                   : OpText(i, false) + std::to_wstring(g_gameUpdating[i]) + L"%";
+        sc = kAmber;
+        sf = g_fBody;
+    } else if (running) {
+        st = L"The game is running";
+        sc = kGreen;
+        sf = g_fBody;
+        if (install || remove) sub = L"Close it to change the mod";
+    } else if (failed != g_gameUpdErr.end()) {
+        st = OpText(i, true) + W(failed->second);
+        sc = kRed;
+        sf = g_fSmall;
+    }
+    Text(dc, st, Rc(x, y, right, y + S(20)), sf, sc);
+    y += S(22);
+    if (remove) {
+        const std::wstring label = L"REMOVE MOD";
+        int w = TextWidth(dc, label, g_fSmall) + S(16);
+        Button(dc, Rc(right - w, y - S(2), right, y + S(19)), label, false, kModRemove, i, g_fSmall, free);
+        int open = 0;
+        for (const auto& l : g_lobbies) open += l.game == g.profile->id;
+        for (const auto& l : g_servers) open += l.game == g.profile->id && l.source == servers::kLan;
+        if (sub.empty() || !open) sub = !sub.empty() ? sub : open ? std::to_wstring(open) + (open == 1 ? L" game open" : L" games open") : L"No games open";
+        Text(dc, sub, Rc(x, y, right - w - S(6), y + S(18)), g_fSmall, open ? kGreen : kMuted);
+    } else {
+        Text(dc, sub, Rc(x, y, right, y + S(18)), g_fSmall, kMuted);
+    }
+
+    const int wAll = right - x, h = S(36);
+    std::wstring exe, args, label;
+    if (install) {
+        int w = wAll * 3 / 5;
+        Button(dc, Rc(x, by, x + w, by + h), L"INSTALL MOD", true, kModInstall, i, nullptr, free);
+        Button(dc, Rc(x + w + S(6), by, right, by + h), L"PLAY", false, kPlay, i, nullptr, !working);
+    } else if (games::Second(g, &exe, &args, &label)) {
+        int wPlay = update ? wAll * 2 / 5 : wAll * 3 / 5, wUpd = update ? wAll * 3 / 10 : 0;
+        Button(dc, Rc(x, by, x + wPlay, by + h), L"PLAY", true, kPlay, i, nullptr, !working);
+        int bx = x + wPlay + S(6);
+        if (update) Button(dc, Rc(bx, by, bx + wUpd - S(6), by + h), L"UPDATE", false, kUpdateGame, i, nullptr, free);
+        Button(dc, Rc(bx + wUpd, by, right, by + h), label, false, kSettingsGame, i, g_fBody, !working);
+    } else if (start) {
+        Button(dc, Rc(x, by, right, by + h), L"PLAY", true, kPlay, i, nullptr, !working);
+    }
 }
 
 void PaintGames(HDC dc, const RECT& cr) {
@@ -838,7 +986,7 @@ void PaintGames(HDC dc, const RECT& cr) {
     int cols = std::max(1, (avail + gap) / (S(300) + gap));
     int cw = (avail - (cols - 1) * gap) / cols, ch = S(176);
     int rows = ((int)g_games.size() + cols - 1) / cols;
-    g_scroll = std::max(0, std::min(g_scroll, Top() + rows * (ch + gap) + S(24) - (int)cr.bottom));
+    g_scroll = std::max(0, std::min(g_scroll, Top() + rows * (ch + gap) + S(32) - (int)cr.bottom));
     int top = Top() - g_scroll;
     if (g_games.empty()) {
         Text(dc, L"No games found in " + g_folder + L"\\Games. Put TwoFly.exe next to your Games folder.",
@@ -855,6 +1003,10 @@ void PaintGames(HDC dc, const RECT& cr) {
         int x = r.left + S(14), y = r.top + S(12), right = r.right - S(14);
         Text(dc, g.name, Rc(x, y, right, y + S(24)), g_fCard, kText);
         y += S(26);
+        if (g.plain != games::Plain::No) {
+            PaintPlainCard(dc, (int)i, x, y, right, r.bottom - S(12) - S(36));
+            continue;
+        }
         Text(dc, g.file + L"  ·  " + SizeText(g.size), Rc(x, y, right, y + S(18)), g_fSmall, kMuted);
         y += S(20);
         std::wstring ver;
@@ -1324,7 +1476,7 @@ void FillHostForm() {
     std::wstring net = ini(L"net", L"lan"), who = ini(L"who", L"all");
     // GTA2: older versions host over what was last chosen in GTA2 itself, so show that; newer ones start from it
     if (sec == L"gta2" && (!g_formFresh || ini(L"net", L"").empty())) {
-        int cur = games::Gta2Protocol();
+        int cur = games::Gta2Protocol(g_games[g_hostPick]);
         if (cur >= 0) net = cur == 0 ? L"lan" : L"steam", who = cur == 2 ? L"friends" : L"all";
     }
     if (!f->whoEnabled) who = L"all";
@@ -1387,7 +1539,7 @@ void PaintHost(HDC dc, const RECT& cr) {
     y += S(26);
     std::vector<int> list;
     for (size_t i = 0; i < g_games.size(); ++i)
-        if (g_games[i].profile) list.push_back((int)i);
+        if (games::CanPlayOnline(g_games[i])) list.push_back((int)i);
     for (int i : list) {
         RECT r = Rc(pad, y, pad + S(240), y + S(42));
         bool on = i == g_hostPick;
@@ -1447,7 +1599,7 @@ void PaintHost(HDC dc, const RECT& cr) {
 }
 
 void HostGo(int index) {
-    if (index < 0 || index >= (int)g_games.size() || !g_games[index].profile) return;
+    if (index < 0 || index >= (int)g_games.size() || !games::CanPlayOnline(g_games[index])) return;
     const auto& p = *g_games[index].profile;
     if (index != g_hostPick || g_formGame != g_hostPick) return;  // the form shows another game
     const games::HostForm& f = g_form;
@@ -1563,6 +1715,7 @@ void StartUpdate(bool userClick) {
 
 std::vector<std::wstring> GameLogFolders(int gameIndex) {
     std::vector<std::wstring> dirs = {util::LogDir()};  // TwoFly's own log always helps
+    if (gameIndex >= 0 && g_games[gameIndex].plain != games::Plain::No) dirs.push_back(g_games[gameIndex].root);
     if (gameIndex < 0 || !g_games[gameIndex].profile || !g_games[gameIndex].profile->logDirs) return dirs;
     for (const auto& part : Split(util::N(g_games[gameIndex].profile->logDirs), ';')) {
         if (part.empty()) continue;
@@ -1675,7 +1828,7 @@ LRESULT CALLBACK DlgProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             int id = LOWORD(wp);
             if (id == IDOK || id == IDCANCEL || id == 3) {
                 g_dlg->button = id;
-                g_dlg->text = GetText(g_dlg->edit);
+                if (g_dlg->edit) g_dlg->text = GetText(g_dlg->edit);
                 if (g_dlg->combo) {
                     int i = (int)SendMessageW(g_dlg->combo, CB_GETCURSEL, 0, 0);
                     if (i >= 0 && i < (int)g_dlg->gameIds.size()) g_dlg->game = g_dlg->gameIds[i];
@@ -1692,8 +1845,7 @@ LRESULT CALLBACK DlgProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     return DefWindowProcW(h, msg, wp, lp);
 }
 
-bool AskText(int mode, const std::wstring& title, const std::wstring& label, std::string* game, std::wstring* text,
-             int* button) {
+void RegisterDlg() {
     static bool registered = [] {
         WNDCLASSEXW wc{sizeof wc};
         wc.lpfnWndProc = DlgProc;
@@ -1704,6 +1856,11 @@ bool AskText(int mode, const std::wstring& title, const std::wstring& label, std
         return RegisterClassExW(&wc) != 0;
     }();
     (void)registered;
+}
+
+bool AskText(int mode, const std::wstring& title, const std::wstring& label, std::string* game, std::wstring* text,
+             int* button) {
+    RegisterDlg();
     DlgState st;
     st.mode = mode;
     g_dlg = &st;
@@ -1848,24 +2005,20 @@ int IndexOfExe(const std::wstring& exe) {
     return -1;
 }
 
-// UPDATE: TwoFly itself does what the game's own updater does (gameupdate.cpp), on a worker thread, with the
-// progress on the card. The game is never started; TwoFly stays open.
-void UpdateGame(int index) {
-    if (index < 0 || index >= (int)g_games.size() || !g_games[index].profile) return;
-    if (g_gameUpdating.count(index)) return;
-    const auto& g = g_games[index];
-    if (g_run.count > 0 && g_run.game == index) {
-        g_status = util::N(g.name) + " is still running: close it first, then it can be updated";
-        InvalidateRect(g_wnd, nullptr, FALSE);
-        return;
-    }
-    g_gameUpdErr.erase(index);
+// A dialog, a menu or an open list holds on to a game by its index: a new list waits until it is closed.
+bool ListInUse() {
+    if (!IsWindowEnabled(g_wnd)) return true;
+    GUITHREADINFO gui{sizeof gui};
+    if (GetGUIThreadInfo(GetCurrentThreadId(), &gui) && (gui.flags & (GUI_INMENUMODE | GUI_POPUPMENUMODE))) return true;
+    return SendMessageW(g_sGame, CB_GETDROPPEDSTATE, 0, 0) != 0;
+}
+
+// Changes the files of a game on a worker thread, with the progress on the card: WM_GAMEUPDPROG, WM_GAMEUPDATED.
+void RunOnCard(int index, std::function<bool(const games::Game&, const std::function<void(int)>&, std::string*)> job) {
     g_gameUpdating[index] = 0;
-    g_status = util::N(g.name) + ": updating";
-    util::Log("updating: " + util::N(g.exe));
-    games::Game copy = g;
+    const games::Game copy = g_games[index];
     HWND wnd = g_wnd;
-    std::thread([copy, wnd] {
+    std::thread([copy, wnd, job] {
         int last = -1;
         auto progress = [&](int pct) {
             pct = std::max(0, std::min(99, pct));
@@ -1875,21 +2028,178 @@ void UpdateGame(int index) {
             if (!PostMessageW(wnd, WM_GAMEUPDPROG, 0, (LPARAM)u)) delete u;
         };
         auto* u = new GameUpd{copy.exe, 100};
-        u->ok = gameupdate::Run(copy, progress, &u->msg);
+        u->ok = job(copy, progress, &u->msg);
         if (!PostMessageW(wnd, WM_GAMEUPDATED, 0, (LPARAM)u)) delete u;
     }).detach();
     InvalidateRect(g_wnd, nullptr, FALSE);
 }
 
-// ---------------------------------------------------------------- the games folder while TwoFly is open
-
-// A dialog, a menu or an open list holds on to a game by its index: the new list waits until it is closed.
-bool ListInUse() {
-    if (!IsWindowEnabled(g_wnd)) return true;
-    GUITHREADINFO gui{sizeof gui};
-    if (GetGUIThreadInfo(GetCurrentThreadId(), &gui) && (gui.flags & (GUI_INMENUMODE | GUI_POPUPMENUMODE))) return true;
-    return SendMessageW(g_sGame, CB_GETDROPPEDSTATE, 0, 0) != 0;
+// UPDATE: TwoFly itself does what the game's own updater does (gameupdate.cpp), on a worker thread, with the
+// progress on the card. The game is never started; TwoFly stays open.
+void UpdateGame(int index) {
+    if (index < 0 || index >= (int)g_games.size() || !games::CanPlayOnline(g_games[index])) return;
+    if (g_gameUpdating.count(index)) return;
+    const auto& g = g_games[index];
+    if (g_run.count > 0 && g_run.game == index) {
+        g_status = util::N(g.name) + " is still running: close it first, then it can be updated";
+        InvalidateRect(g_wnd, nullptr, FALSE);
+        return;
+    }
+    g_gameUpdErr.erase(index);
+    g_gameOp[index] = kUpdateGame;
+    g_status = util::N(g.name) + ": updating";
+    util::Log("updating: " + util::N(g.exe));
+    RunOnCard(index, gameupdate::Run);
 }
+
+// ---------------------------------------------------------------- INSTALL MOD and REMOVE MOD (modfolder.cpp)
+
+HWND g_readDlg;  // the open ReadDialog, for screenshots
+
+// A text to read before anything happens, perhaps with a checkbox. yes empty: only a Close button.
+bool ReadDialog(const std::wstring& title, const std::wstring& text, const std::wstring& yes, const std::wstring& check,
+                bool* checked) {
+    const bool test = Env(L"TWOFLY_TESTMODE") == L"1";
+    const std::wstring answer = test ? Env(L"TWOFLY_TEST_ANSWER") : L"";
+    if (!answer.empty()) {  // background tests: yes, yes+ (with the checkbox), no
+        util::Log("test: \"" + util::N(title) + "\" answered with " + util::N(answer));
+        if (checked) *checked = answer == L"yes+";
+        return !yes.empty() && answer != L"no";
+    }
+    RegisterDlg();
+    DlgState st;
+    g_dlg = &st;
+    RECT wr, cr;
+    GetWindowRect(g_wnd, &wr);
+    const int w = S(680), hgt = S(yes.empty() ? 270 : 570);
+    HWND d = CreateWindowExW(WS_EX_DLGMODALFRAME, L"TwoFlyDlg", title.c_str(), WS_POPUP | WS_CAPTION | WS_SYSMENU,
+                             (wr.left + wr.right - w) / 2, (wr.top + wr.bottom - hgt) / 2, w, hgt, g_wnd, nullptr,
+                             g_inst, nullptr);
+    GetClientRect(d, &cr);
+    auto make = [&](const wchar_t* cls, const wchar_t* t, DWORD style, int x, int y, int cw, int ch, int id) {
+        HWND c = CreateWindowExW(0, cls, t, WS_CHILD | WS_VISIBLE | style, x, y, cw, ch, d, (HMENU)(INT_PTR)id, g_inst,
+                                 nullptr);
+        SendMessageW(c, WM_SETFONT, (WPARAM)g_fBody, TRUE);
+        return c;
+    };
+    const int pad = S(14), bh = S(32), bw = S(150), by = cr.bottom - pad - bh, inner = cr.right - 2 * pad;
+    const int bottom = by - S(12) - (check.empty() ? 0 : S(30));
+    make(L"EDIT", text.c_str(), WS_BORDER | WS_TABSTOP | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL, pad,
+         pad, inner, bottom - pad, 12);
+    HWND box = check.empty() ? nullptr
+                             : make(L"BUTTON", check.c_str(), BS_AUTOCHECKBOX | WS_TABSTOP, pad, bottom + S(6), inner, S(22), 13);
+    if (!yes.empty()) make(L"BUTTON", yes.c_str(), WS_TABSTOP, pad, by, bw, bh, IDOK);
+    HWND no = make(L"BUTTON", yes.empty() ? L"Close" : L"Cancel", BS_DEFPUSHBUTTON | WS_TABSTOP, cr.right - pad - bw, by,
+                   bw, bh, IDCANCEL);
+    ShowWindow(d, test ? SW_SHOWNOACTIVATE : SW_SHOW);
+    if (test) SetWindowPos(d, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    else SetFocus(no);  // Enter and Esc change nothing
+    EnableWindow(g_wnd, FALSE);
+    g_readDlg = d;
+    MSG m;
+    bool quit = false;
+    while (!st.done) {
+        if (GetMessageW(&m, nullptr, 0, 0) <= 0) {  // TwoFly itself closes
+            quit = true;
+            break;
+        }
+        if (IsDialogMessageW(d, &m)) continue;  // Esc = Cancel
+        TranslateMessage(&m);
+        DispatchMessageW(&m);
+    }
+    g_readDlg = nullptr;
+    g_dlg = nullptr;
+    if (quit) {
+        PostQuitMessage(0);
+        return false;
+    }
+    if (checked) *checked = box && SendMessageW(box, BM_GETCHECK, 0, 0) == BST_CHECKED;
+    EnableWindow(g_wnd, TRUE);
+    DestroyWindow(d);
+    if (!test) SetForegroundWindow(g_wnd);
+    return st.button == IDOK;
+}
+
+// The reason in full: the card has room for one line only.
+void ModFailed(int index, const std::string& why) {
+    g_gameUpdErr[index] = why;
+    auto op = g_gameOp.find(index);
+    const Action a = op == g_gameOp.end() ? kUpdateGame : op->second;
+    const std::wstring title = a == kModInstall ? L"The mod is not installed"
+                               : a == kModRemove ? L"The mod is not removed" : L"The mod is not updated";
+    std::wstring t = W(why);
+    if (!t.empty()) t[0] = (wchar_t)towupper(t[0]);
+    if (!t.empty() && t.back() != L'.') t += L".";
+    g_status = util::N(g_games[index].name + L": " + title);
+    InvalidateRect(g_wnd, nullptr, FALSE);
+    if (!ListInUse()) ReadDialog(title, g_games[index].name + L"\r\n" + g_games[index].root + L"\r\n\r\n" + t + L"\r\n", L"", L"", nullptr);
+}
+
+// First a worker thread looks what would happen (GitHub, the files in the folder); WM_MODPLAN then asks.
+struct ModPlan {
+    std::wstring exe;
+    modfolder::Plan plan;
+};
+std::vector<std::unique_ptr<ModPlan>> g_modPlans;  // wait until no other dialog or menu is open
+
+void ModButton(int index, Action op) {
+    if (index < 0 || index >= (int)g_games.size() || g_gameUpdating.count(index)) return;
+    const games::Game copy = g_games[index];
+    if (copy.plain == games::Plain::No) return;
+    g_gameUpdErr.erase(index);
+    g_gameOp[index] = op;
+    g_gameUpdating[index] = -1;  // only looking and asking, but nothing else may touch the folder meanwhile
+    HWND wnd = g_wnd;
+    std::thread([copy, op, wnd] {
+        auto* p = new ModPlan{copy.exe, op == kModInstall ? modfolder::PrepareInstall(copy) : modfolder::PrepareRemove(copy)};
+        if (!PostMessageW(wnd, WM_MODPLAN, 0, (LPARAM)p)) delete p;
+    }).detach();
+}
+
+void AskModPlan() {
+    if (g_modPlans.empty()) return;
+    if (ListInUse()) {
+        SetTimer(g_wnd, kTimerPlan, 300, nullptr);
+        return;
+    }
+    const std::unique_ptr<ModPlan> mp = std::move(g_modPlans.front());
+    g_modPlans.erase(g_modPlans.begin());
+    if (!g_modPlans.empty()) SetTimer(g_wnd, kTimerPlan, 300, nullptr);
+    const modfolder::Plan& plan = mp->plan;
+    int i = IndexOfExe(mp->exe);
+    if (i < 0) return;
+    if (!plan.error.empty()) {
+        g_gameUpdating.erase(i);
+        ReadVersionsAsync({i});
+        ModFailed(i, plan.error);
+        return;
+    }
+    bool changedToo = false;
+    const bool yes = ReadDialog(plan.title, plan.text, plan.yes, plan.check, &changedToo);
+    i = IndexOfExe(mp->exe);
+    if (i < 0) return;
+    if (!yes) {
+        g_gameUpdating.erase(i);
+        g_gameOp.erase(i);
+        g_status = util::N(g_games[i].name) + ": nothing was changed";
+        InvalidateRect(g_wnd, nullptr, FALSE);
+        return;
+    }
+    g_status.clear();
+    RunOnCard(i, [plan, changedToo](const games::Game& g, const std::function<void(int)>& progress, std::string* msg) {
+        return plan.remove ? modfolder::Remove(g, changedToo, progress, msg) : modfolder::Install(g, plan, progress, msg);
+    });
+}
+
+// TwoFly is changing the files of a game folder: closing waits for that (a second click does not).
+bool ModBusy() {
+    for (const auto& u : g_gameUpdating)
+        if (g_games[u.first].plain != games::Plain::No) return true;
+    return false;
+}
+bool g_closeLater;
+
+// ---------------------------------------------------------------- the games folder while TwoFly is open
 
 void FillSettingsGames();
 
@@ -1927,6 +2237,7 @@ void ApplyScan() {
     const int settingsGame = IndexOfExe(settingsExe);
     movedMap(g_gameUpdating);
     movedMap(g_gameUpdErr);
+    movedMap(g_gameOp);
     g_run.game = moved(g_run.game);
     bool formMoved = g_formGame >= 0 && g_formGame == g_hostPick;
     g_hostPick = moved(g_hostPick);
@@ -1945,7 +2256,9 @@ void ApplyScan() {
         }
     }
     ReadVersionsAsync(s->full ? AllGames() : r.fresh);
-    if (r.again) SetTimer(g_wnd, kTimerFolder, 3000, nullptr);
+    // Nothing tells TwoFly that a game it did not start has closed: look again while one runs.
+    const bool running = std::any_of(g_games.begin(), g_games.end(), [](const games::Game& g) { return g.running; });
+    if (r.again || running) SetTimer(g_wnd, kTimerFolder, r.again ? 3000 : 6000, nullptr);
     InvalidateRect(g_wnd, nullptr, FALSE);
 }
 
@@ -1967,6 +2280,7 @@ void Paint(HDC dc, const RECT& cr) {
         if (g_startupUpdate) foot += L"  ·  updates...";
         else if (!g_updateMsg.empty()) foot += L"  ·  " + W(g_updateMsg);
         if (!g_status.empty()) foot = W(g_status);
+        if (g_screen == kGames) Fill(dc, Rc(0, cr.bottom - S(32), cr.right, cr.bottom), kBg);  // cards scroll under it
         Text(dc, foot, Rc(S(20), cr.bottom - S(28), cr.right - S(20), cr.bottom - S(6)), g_fSmall, kMuted,
              DT_LEFT | DT_VCENTER | DT_SINGLELINE);
     }
@@ -1996,13 +2310,17 @@ void DoAction(const Hit& h, bool dbl) {
             Go(kSettings);
             if (g_latest.empty() && !g_startupUpdate) StartCheck();
             break;
-        case kPlay: StartGame(h.arg, g_games[h.arg].profile->playArgs, {}, "Playing"); break;
+        case kPlay: StartGame(h.arg, games::PlayArgs(g_games[h.arg]), {}, "Playing"); break;
         case kSettingsGame: {  // the second button: the game's own pre-launcher, or SWAT 4's expansion
             const games::Profile* p = g_games[h.arg].profile;
-            StartGame(h.arg, p ? p->secondArgs : L"", {}, !p ? "Started" : *p->secondArgs ? "Playing" : "Settings");
+            std::wstring exe, args, label;
+            games::Second(g_games[h.arg], &exe, &args, &label);
+            StartGame(h.arg, args, {}, !p ? "Started" : !args.empty() ? "Playing" : "Settings", exe);
             break;
         }
         case kUpdateGame: UpdateGame(h.arg); break;
+        case kModInstall:
+        case kModRemove: ModButton(h.arg, h.action); break;
         case kFilter:
             g_filter = h.arg;
             g_scroll = 0;
@@ -2075,9 +2393,14 @@ void DoAction(const Hit& h, bool dbl) {
     InvalidateRect(g_wnd, nullptr, FALSE);
 }
 
-void SaveScreenshot(const std::wstring& path) {
+// dialog: that window as Windows draws it, instead of TwoFly's own.
+void SaveScreenshot(const std::wstring& path, HWND dialog = nullptr) {
     RECT cr;
     GetClientRect(g_wnd, &cr);
+    if (dialog) {
+        GetWindowRect(dialog, &cr);
+        cr = {0, 0, cr.right - cr.left, cr.bottom - cr.top};
+    }
     HDC wdc = GetDC(g_wnd);
     HDC m = CreateCompatibleDC(wdc);
     BITMAPINFO bi{};
@@ -2089,9 +2412,10 @@ void SaveScreenshot(const std::wstring& path) {
     void* bits = nullptr;
     HBITMAP bmp = CreateDIBSection(wdc, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
     HGDIOBJ old = SelectObject(m, bmp);
-    Paint(m, cr);
+    if (dialog) PrintWindow(dialog, m, 0);
+    else Paint(m, cr);
     // the native controls (host form, SETTINGS) on top, as on screen
-    for (HWND c = GetWindow(g_wnd, GW_CHILD); c; c = GetWindow(c, GW_HWNDNEXT)) {
+    for (HWND c = dialog ? nullptr : GetWindow(g_wnd, GW_CHILD); c; c = GetWindow(c, GW_HWNDNEXT)) {
         if (!IsWindowVisible(c)) continue;
         RECT r;
         GetWindowRect(c, &r);
@@ -2115,7 +2439,7 @@ void SaveScreenshot(const std::wstring& path) {
     out.append((const char*)&bi.bmiHeader, sizeof bi.bmiHeader);
     out.append((const char*)bits, stride * cr.bottom);
     util::WriteFile(path, out);
-    if (g_screen == kJoin) {  // the list as text, for checks: columns, "N of M", every row
+    if (g_screen == kJoin && !dialog) {  // the list as text, for checks: columns, "N of M", every row
         std::string list;
         for (const auto& c : JoinView().columns)
             if (!g_unsent.count(c.col)) list += std::string(join::ColKey(c.col)) + "\t";
@@ -2325,22 +2649,37 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         }
         case WM_VERSIONS: {
             std::unique_ptr<Versions> v((Versions*)lp);
-            int i = IndexOfExe(v->exe);
-            if (i >= 0) {
+            const games::Game& n = v->g;
+            int i = IndexOfExe(n.exe);
+            if (i >= 0 && n.epoch == g_games[i].epoch) {  // else TwoFly changed the files in the meantime
                 auto& g = g_games[i];
-                bool news = !g.checked || g.localVersion != v->local || g.latestVersion != v->latest || g.updateBlock != v->block;
-                g.localVersion = v->local;
-                g.latestVersion = v->latest;
-                g.updateBlock = v->block;
+                bool news = !g.checked || g.localVersion != n.localVersion || g.latestVersion != n.latestVersion ||
+                            g.updateBlock != n.updateBlock || g.plain != n.plain || g.note != n.note;
+                g.localVersion = n.localVersion;
+                g.latestVersion = n.latestVersion;
+                g.updateBlock = n.updateBlock;
+                g.name = n.name;
+                g.plain = n.plain;
+                g.note = n.note;
+                if (g.plain != games::Plain::No) g.running = n.running;
+                if (g.running) SetTimer(h, kTimerFolder, 6000, nullptr);
                 g.checked = true;
+                if (g_hostPick == i && !games::CanPlayOnline(g)) {  // it has no mod (any more)
+                    g_hostPick = -1;
+                    LayoutControls();
+                }
+                if (news && g_screen == kHost && g_hostPick < 0) LayoutControls();
                 // the HOST form depends on the installed version (old exes get the old command lines)
                 if (i == g_hostPick && g_formGame == g_hostPick && g_formFresh != FormKind(g)) {
                     g_formGame = -1;
                     LayoutControls();
                 }
                 if (news)
-                    util::Log("version " + util::N(g.file) + ": local '" + v->local + "', newest '" + v->latest + "'" +
-                              (v->block.empty() ? "" : ", cannot update: " + v->block));
+                    util::Log("version " + util::N(g.file) + ": local '" + n.localVersion + "', newest '" + n.latestVersion +
+                              "'" + (n.updateBlock.empty() ? "" : ", cannot update: " + n.updateBlock) +
+                              (n.plain == games::Plain::No ? ""
+                                                           : std::string(", game folder: ") + games::PlainName(n.plain) +
+                                                                 (n.note.empty() ? "" : " (" + n.note + ")")));
             }
             // Background tests: TWOFLY_TEST_UPDATEGAME=<game id> presses UPDATE once all versions are known.
             static bool pressed = false;
@@ -2348,10 +2687,25 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 pressed = true;
                 std::wstring id = Env(L"TWOFLY_TEST_UPDATEGAME");
                 if (!id.empty()) UpdateGame(FindInstalled(util::N(id)));
+                // TWOFLY_TEST_MOD=install:<game id> or remove:<game id> presses that button.
+                auto mod = Split(util::N(Env(L"TWOFLY_TEST_MOD")), ':');
+                if (mod.size() == 2) ModButton(FindCard(mod[1]), mod[0] == "remove" ? kModRemove : kModInstall);
             }
             InvalidateRect(h, nullptr, FALSE);
             return 0;
         }
+        case WM_MODPLAN:
+            g_modPlans.emplace_back((ModPlan*)lp);
+            AskModPlan();
+            return 0;
+        case WM_CLOSE:
+            if (ModBusy() && !g_closeLater && g_modPlans.empty()) {
+                g_closeLater = true;
+                g_status = "TwoFly is still working on your game files, and closes when that is done";
+                InvalidateRect(h, nullptr, FALSE);
+                return 0;
+            }
+            break;
         case WM_FOLDER:  // copies come as a burst: one scan a moment later
             if (!g_folderTimer) SetTimer(h, kTimerFolder, 1000, nullptr);
             g_folderTimer = true;  // not again for every change, or a long copy would put the scan off
@@ -2382,6 +2736,24 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             if (i >= 0) {
                 auto& g = g_games[i];
                 g_gameUpdating.erase(i);
+                if (g_closeLater && !ModBusy()) {
+                    DestroyWindow(h);
+                    return 0;
+                }
+                if (g.plain != games::Plain::No) {
+                    ++g.epoch;
+                    ReadVersionsAsync({i});
+                    if (!u->ok) {
+                        ModFailed(i, u->msg);
+                        return 0;
+                    }
+                    g.plain = games::Plain::Checking;
+                    g_gameUpdErr.erase(i);
+                    g_gameOp.erase(i);
+                    g_status = util::N(g.name) + ": " + u->msg;
+                    InvalidateRect(h, nullptr, FALSE);
+                    return 0;
+                }
                 if (u->ok) g_gameUpdErr.erase(i);
                 else g_gameUpdErr[i] = u->msg;
                 g_status = util::N(g.name) + (u->ok ? ": " : ": update failed, ") + u->msg;
@@ -2455,7 +2827,10 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             if (wp == 1) {
                 KillTimer(h, 1);
                 wchar_t buf[MAX_PATH];
-                if (GetEnvironmentVariableW(L"TWOFLY_SCREENSHOT", buf, MAX_PATH)) SaveScreenshot(buf);
+                if (GetEnvironmentVariableW(L"TWOFLY_SCREENSHOT", buf, MAX_PATH)) {
+                    SaveScreenshot(buf);
+                    if (g_readDlg) SaveScreenshot(buf + std::wstring(L".dialog.bmp"), g_readDlg);
+                }
                 DestroyWindow(h);
             }
             if (wp == 2) InvalidateRect(h, nullptr, FALSE);  // the running time in the bar
@@ -2464,6 +2839,10 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 KillTimer(h, kTimerFolder);
                 g_folderTimer = false;
                 Rescan(false);
+            }
+            if (wp == kTimerPlan) {
+                KillTimer(h, kTimerPlan);
+                AskModPlan();
             }
             if (wp == kTimerApply) {
                 KillTimer(h, kTimerApply);
@@ -2482,6 +2861,50 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     return DefWindowProcW(h, msg, wp, lp);
 }
 
+// Background tests without a window: TwoFly.exe --mod-test scan|prepare|install|remove|remove+|update [part of a game
+// folder's path], only with TWOFLY_TESTMODE=1 and TWOFLY_GAMES_DIR. Writes to the file TWOFLY_TEST_OUT. Starts no game:
+// for every card it only writes what the buttons would start.
+int ModTest(const std::string& what, const std::wstring& part) {
+    std::string out;
+    auto line = [&out](const std::wstring& s) { out += util::N(s) + "\n"; };
+    int code = 0;
+    for (games::Game& g : games::Scan(Env(L"TWOFLY_GAMES_DIR"))) {
+        if (!part.empty() && StrStrIW(g.exe.c_str(), part.c_str()) == nullptr) continue;
+        games::ReadVersions(g);
+        line(L"card\t" + g.name + L"\t" + W(games::PlainName(g.plain)) + L"\t" + g.exe.substr(Env(L"TWOFLY_GAMES_DIR").size()) +
+             L"\tlocal=" + W(g.localVersion) + L"\tnewest=" + W(g.latestVersion) + L"\tblock=" + W(g.updateBlock) + L"\tnote=" +
+             W(g.note) + (g.running ? L"\trunning" : L""));
+        if (what == "scan") {
+            std::wstring exe, args, label;
+            if (g.profile) line(L"  play\t\"" + g.file + L"\" " + games::PlayArgs(g));
+            if (games::Second(g, &exe, &args, &label)) line(L"  " + label + L"\t\"" + (exe.empty() ? g.exe : exe) + L"\" " + args);
+            if (games::CanPlayOnline(g)) {
+                games::Env env;
+                games::HostCommand(g, {{"net", L"steam"}, {"who", L"all"}, {"name", L"Test"}}, &args, &env);
+                for (const auto& e : env) args += L"  " + e.first + L"=" + e.second;
+                line(L"  host\t\"" + g.file + L"\" " + args);
+                line(L"  join\t\"" + g.file + L"\" " + Replace(g.profile->joinArgs, L"{lobby}", L"1234"));
+            }
+            continue;
+        }
+        std::string msg;
+        bool ok = true;
+        auto none = [](int) {};
+        if (what == "prepare" || what == "install" || what == "remove" || what == "remove+") {
+            modfolder::Plan p = what == "prepare" || what == "install" ? modfolder::PrepareInstall(g) : modfolder::PrepareRemove(g);
+            if (!p.error.empty()) ok = false, msg = p.error;
+            else if (what != "prepare") ok = p.remove ? modfolder::Remove(g, what == "remove+", none, &msg) : modfolder::Install(g, p, none, &msg);
+            if (what == "prepare" || p.remove) line(p.text + (p.check.empty() ? L"" : L"[ ] " + p.check));
+        } else if (what == "update") {
+            ok = gameupdate::Run(g, none, &msg);
+        }
+        out += std::string(ok ? "ok\t" : "FAILED\t") + msg + "\n";
+        if (!ok) code = 1;
+    }
+    util::WriteFile(Env(L"TWOFLY_TEST_OUT"), out);
+    return code;
+}
+
 }  // namespace
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
@@ -2495,6 +2918,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
         WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), v.data(), (DWORD)v.size(), &w, nullptr);
         return 0;
     }
+    if (argc >= 3 && std::wstring(argv[1]) == L"--mod-test" && Env(L"TWOFLY_TESTMODE") == L"1" && !Env(L"TWOFLY_GAMES_DIR").empty())
+        return ModTest(util::N(argv[2]), argc > 3 ? argv[3] : L"");
     // Test of the feedback request without UI and without sending: only with TWOFLY_FEEDBACK_DRYRUN=1.
     if (argc >= 2 && std::wstring(argv[1]) == L"--feedback-dryrun" && Env(L"TWOFLY_FEEDBACK_DRYRUN") == L"1") {
         auto files = feedback::CollectLogs({util::LogDir()});

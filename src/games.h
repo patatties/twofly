@@ -35,6 +35,18 @@ struct Profile {
 const std::vector<Profile>& Profiles();
 const Profile* ById(const std::string& id);
 
+// A player's own game folder (modfolder.h) next to our one-file builds and unknown exes, which are Plain::No.
+enum class Plain {
+    No,
+    Checking,     // looks like an original game; the worker still has to read its files
+    Original,     // the version the mod is made for, without the mod: INSTALL MOD
+    Unsupported,  // another version of the game than the mod is made for (note: which file)
+    NotYet,       // an original game whose mod TwoFly cannot put in a plain folder yet
+    Modded,       // the mod is in the folder
+    Missing,      // files of the game are missing (note: which)
+    Online,       // a file that TwoFly has to read is only online in OneDrive (note: which)
+};
+
 struct Game {
     const Profile* profile = nullptr;  // null for an exe TwoFly does not know
     std::wstring name;
@@ -47,13 +59,29 @@ struct Game {
     std::string localVersion;          // read from the exe ("" = unknown)
     std::string latestVersion;         // newest GitHub release ("" = unknown)
     std::string updateBlock;           // why UPDATE cannot work for this exe ("" = it can; gameupdate.cpp)
+    Plain plain = Plain::No;
+    std::wstring root;                 // plain: the game folder
+    std::string note;                  // plain: see Plain
+    unsigned long long stamp = 0;      // plain: changes when a file in the folder that matters changes
+    bool running = false;              // plain: a program of this folder runs (also when TwoFly did not start it)
+    unsigned epoch = 0;                // counts what TwoFly did to the files: older answers of the worker are dropped
 };
 
 // Every .exe in Games\ (two levels) and next to TwoFly (one level), known games first. TwoFly itself and
-// temporary or backup names are skipped. Reads the folder listing only, never the contents of a file.
+// temporary or backup names are skipped. One card per original game folder: its helper programs are left out
+// (modfolder::Recognize). Reads the folder listing only, never the contents of a file.
 // busy: exes that another program is still writing (being copied) are left out and returned here instead.
 // ok: false when the folder could not be listed (the result then says nothing).
 std::vector<Game> Scan(const std::wstring& folder, std::vector<std::wstring>* busy = nullptr, bool* ok = nullptr);
+
+// Can host and join: a known game that is not an original without the mod.
+bool CanPlayOnline(const Game& g);
+
+const char* PlainName(Plain p);  // for the log and tests
+
+// What PLAY and the second button start. Second: false = no second button. *exe stays empty for g.exe itself.
+std::wstring PlayArgs(const Game& g);
+bool Second(const Game& g, std::wstring* exe, std::wstring* args, std::wstring* label);
 
 // The order of the cards: known games first, then by name.
 bool CardOrder(const Game& a, const Game& b);
@@ -128,7 +156,8 @@ HostForm HostFormFor(const Game& g);
 
 // GTA2 hosts over the connection last chosen in GTA2 itself: protocol_selected in
 // My Games\GTA2\gta2-settings.ini (read only). 0 LAN, 1 Steam (everyone), 2 Steam (friends), -1 unknown.
-int Gta2Protocol();
+// g: a plain folder has the file in the game folder itself.
+int Gta2Protocol(const Game& g);
 
 // What the Network / Who can join choice means for this game right now ("" = nothing to say).
 std::wstring HostNetNote(const Game& g, const std::wstring& net, const std::wstring& who);

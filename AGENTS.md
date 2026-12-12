@@ -56,10 +56,21 @@
   `src/steamworker.cpp`). Mapcontrole testen: `TWOFLY_GAMES_DIR=<tijdelijke map>` met `TWOFLY_RESCAN_SECONDS=<n>` in
   plaats van een uur, en `TWOFLY_NOWATCH=1` om alleen die controle te testen. Een JOIN-screenshot schrijft de lijst ook als `<bestand.bmp>.txt`.
   Start bij een test nooit een game zonder dat de gebruiker erom vraagt.
+  INSTALL/REMOVE MOD testen: `--mod-test`, `TWOFLY_TEST_MODSOURCE`, `TWOFLY_TEST_FAILAT`, `TWOFLY_TEST_MOD` en
+  `TWOFLY_TEST_ANSWER` (zie README), altijd op een kopie van de gamemap in een tijdelijke map, nooit op de Steam-map.
   UPDATE testen: `TWOFLY_TEST_UPDATEGAME=<game id>` met `TWOFLY_TEST_PROFILE_ROOT=<tijdelijke map>` en
   `TWOFLY_TEST_LOCALAPPDATA=<tijdelijke map>`, altijd op een kopie van de game-exe in een tijdelijke map.
 - De games zelf worden niet aangepast vanuit dit repo: TwoFly start ze met de opdrachtregel die ze al kennen.
-  Alleen UPDATE schrijft in een game, en dan precies wat de eigen updater van die game zou schrijven (`src/gameupdate.cpp`).
+  Alleen UPDATE schrijft in een game, en dan precies wat de eigen updater van die game zou schrijven (`src/gameupdate.cpp`),
+  en INSTALL MOD / REMOVE MOD in een eigen, originele gamemap van de speler (`src/modfolder.cpp`).
+- Eigen games van spelers (Peter, 2026-12-12): `Signatures()` in `src/modfolder.cpp` herkent originele mappen (naam en
+  grootte bij de scan, SHA-256 op een thread, gecachet in `cache\hashes.txt`); een map is een kaart. INSTALL MOD kan nu
+  bij Death Rally en GTA2. TwoFly downloadt alleen modbestanden, nooit gamebestanden, en voert nooit een gedownload
+  script uit: verandert `install.ps1` of `uninstall.ps1` van die mods, neem de stappen dan hier over (ook het
+  dgVoodoo2-adres met zijn hash). Altijd eerst de dialoog, alles of niets met journaal, geen adminrechten, een bestand
+  dat een ander wijzigde blijft staan, savegames en instellingen nooit aanraken. Alleen paden uit `ModFiles` en
+  `Leftovers` mogen veranderen. Een nieuwe game pas een knop geven als zijn mod op een kale map werkt en het terugzetten
+  byte voor byte getest is.
 - Bouwen: `powershell -ExecutionPolicy Bypass -File tools\build.ps1` (llvm-mingw, 32-bit, statisch).
 
 ## Releasen
