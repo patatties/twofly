@@ -67,7 +67,7 @@ enum Action {
     kNone, kAccept, kTabGames, kTabJoin, kTabHost, kTabSettings, kPlay, kSettingsGame, kUpdateGame, kFilter, kSource,
     kRow, kJoinBtn, kRefresh, kFavBtn, kAddrBtn, kHostPick, kHostGo, kCheckUpdate, kDoUpdate, kLogPick, kLogDefault,
     kLogOpen, kSend, kSortCol, kFilterMenu, kToggle, kClearFilters, kModInstall, kModRemove, kHideRun, kOpenGames,
-    kCheckGames, kNotes
+    kCheckGames, kNotes, kOwnNotes
 };
 
 constexpr UINT WM_STEAMLINE = WM_APP + 1;    // LPARAM std::string*
@@ -86,7 +86,7 @@ constexpr UINT WM_MODPLAN = WM_APP + 13;     // LPARAM ModPlan*
 
 // Timers: 1 screenshot, 2 the running time, 3 repaint after a burst of rows, and for the games folder:
 constexpr UINT_PTR kTimerHourly = 4, kTimerFolder = 5, kTimerApply = 6, kTimerPlan = 7, kTimerTestPlay = 8,
-    kTimerCheck = 9;
+    kTimerCheck = 9, kTimerTestNotes = 10;
 
 enum ControlId {
     IDC_H_NAME = 200, IDC_H_MAP, IDC_H_TYPE, IDC_H_MAX, IDC_H_PASS, IDC_H_WHO, IDC_H_NET,
@@ -984,11 +984,8 @@ std::wstring SizeText(unsigned long long b) {
 // An update that the UPDATE button can do.
 bool UpdateReady(const games::Game& g) { return games::Outdated(g) && g.updateBlock.empty(); }
 
-// The What's new button: on a card with a newer release, or when TwoFly cannot tell whether it is newer.
-bool HasNotes(const games::Game& g) {
-    return games::CanPlayOnline(g) && !g.latestVersion.empty() &&
-           (g.localVersion.empty() ? g.checked : games::CompareVersions(g.localVersion, g.latestVersion) < 0);
-}
+// The What's new button: on every card whose repo has releases, up to date or not.
+bool HasNotes(const games::Game& g) { return g.profile && !g.latestVersion.empty(); }
 
 // The line with the versions, with What's new at the end of it.
 void VersionLine(HDC dc, int i, const std::wstring& ver, int x, int y, int right) {
@@ -1290,8 +1287,8 @@ void PaintGames(HDC dc, const RECT& cr) {
             bool upd = (UpdateReady(g) && !updating) || retry;
             int wAll = right - x;
             const bool second = g.profile->secondLabel != nullptr;
-            int wPlay = retry ? wAll / 3 : upd ? wAll * 2 / 5 : second ? wAll * 3 / 5 : wAll;
-            int wUpd = retry ? wAll * 2 / 5 : upd ? wAll * 3 / 10 : 0;
+            int wPlay = !upd ? (second ? wAll * 3 / 5 : wAll) : !second ? wAll * 3 / 5 : retry ? wAll / 3 : wAll * 2 / 5;
+            int wUpd = !upd ? 0 : !second ? wAll - wPlay : retry ? wAll * 2 / 5 : wAll * 3 / 10;  // no second button: up to the edge
             const wchar_t* play = g.profile->playLabel ? g.profile->playLabel : L"PLAY";
             if (g.profile->playShort && TextWidth(dc, play, g_fButton) > wPlay - S(12)) play = g.profile->playShort;
             Button(dc, Rc(x, by, x + wPlay, by + S(36)), play, true, kPlay, (int)i);
@@ -1878,6 +1875,19 @@ void HostGo(int index) {
 
 // ---------------------------------------------------------------- SETTINGS
 
+// TwoFly's own releases, for What's new on SETTINGS. Asked when that tab opens, as one of GitHub's requests per hour.
+constexpr char kOwnRepo[] = "twofly";
+bool OwnUpdateReady() { return !g_latest.empty() && games::CompareVersions(g_latest, TWOFLY_VERSION) > 0; }
+
+void AskOwnNotes() {
+    HWND wnd = g_wnd;
+    std::thread([wnd] {
+        releases::Query query = releases::Automatic();
+        releases::Ask(kOwnRepo, &query);
+        InvalidateRect(wnd, nullptr, FALSE);
+    }).detach();
+}
+
 void PaintSettings(HDC dc, const RECT& cr) {
     int pad = S(20), y = Top() + S(4), r = cr.right - pad;
     // TwoFly update
@@ -1886,12 +1896,13 @@ void PaintSettings(HDC dc, const RECT& cr) {
     if (g_checking || g_startupUpdate) line += L"checking...";
     else line += g_latest.empty() ? L"unknown" : L"v" + W(g_latest);
     Text(dc, line, Rc(pad, y + S(22), r, y + S(46)), g_fBody, kText);
-    bool newer = !g_latest.empty() && games::CompareVersions(g_latest, TWOFLY_VERSION) > 0;
     Button(dc, Rc(pad, y + S(52), pad + S(150), y + S(88)), L"Check now", false, kCheckUpdate, 0, g_fBody,
            !g_checking && !g_updating);
     Button(dc, Rc(pad + S(158), y + S(52), pad + S(308), y + S(88)), g_updating ? L"UPDATING..." : L"UPDATE", true,
-           kDoUpdate, 0, g_fButton, newer && !g_updating);
-    Text(dc, W(g_updateMsg), Rc(pad + S(324), y + S(52), r, y + S(88)), g_fSmall, kMuted,
+           kDoUpdate, 0, g_fButton, OwnUpdateReady() && !g_updating);
+    Button(dc, Rc(pad + S(316), y + S(52), pad + S(436), y + S(88)), L"What's new", false, kOwnNotes, 0, g_fBody,
+           !releases::Known(kOwnRepo).list.empty());
+    Text(dc, W(g_updateMsg), Rc(pad + S(452), y + S(52), r, y + S(88)), g_fSmall, kMuted,
          DT_LEFT | DT_VCENTER | DT_SINGLELINE);
     // Logs
     y += S(112);
@@ -2385,21 +2396,48 @@ void ModFailed(int index, const std::string& why) {
     if (!ListInUse()) ReadDialog(title, g_games[index].name + L"\r\n" + g_games[index].root + L"\r\n\r\n" + t + L"\r\n", L"", L"", nullptr);
 }
 
-// What's new: the notes of every release that is newer than the installed one. They come from the internet: shown as
-// plain text only (releases::PlainText).
+// What's new: the changelog, with what is newer than the installed version first. The notes come from the internet:
+// shown as plain text only (releases::PlainText).
 void ShowNotes(int index) {
     if (index < 0 || index >= (int)g_games.size() || !HasNotes(g_games[index])) return;
+    using games::Plain;
     const games::Game g = g_games[index];
     const bool can = UpdateReady(g) && !g_gameUpdating.count(index) && !IsOpen(index) && !g.running;
-    std::wstring text = g.localVersion.empty() || g.cloudOnly
-                            ? (g.cloudOnly ? L"The game is only online in OneDrive, so TwoFly cannot see" : L"TwoFly cannot see") +
-                                  std::wstring(L" which version you have. The newest release is ") + W(g.latestVersion) + L"."
-                            : L"You have version " + W(g.localVersion) + L". The newest release is " + W(g.latestVersion) + L".";
+    const std::wstring newest = W(g.latestVersion);
+    const std::string local = g.cloudOnly || !games::CanPlayOnline(g) ? "" : g.localVersion;
+    std::wstring text;
+    if (!games::CanPlayOnline(g))
+        text = L"This is the original game. These are the releases of its online mod; the newest is " + newest + L".\r\n" +
+               (g.plain == Plain::Original      ? L"INSTALL MOD on the card adds it."
+                : g.plain == Plain::Unsupported ? L"The mod does not support this version of the game."
+                : g.plain == Plain::NotYet      ? L"TwoFly cannot add this mod to a plain game folder yet."
+                                                : L"TwoFly cannot add it now: see the card.");
+    else if (local.empty())
+        text = (g.cloudOnly ? L"The game is only online in OneDrive, so TwoFly cannot see" : L"TwoFly cannot see") +
+               std::wstring(L" which version you have. The newest release is ") + newest + L".";
+    else if (const int c = games::CompareVersions(local, g.latestVersion); c < 0)
+        text = L"You have version " + W(local) + L". The newest release is " + newest + L".";
+    else
+        text = L"You have version " + W(local) + (c == 0 ? L", the newest release." : L", which is newer than the newest release, " + newest + L".");
     if (g_gameUpdating.count(index)) text += L"\r\nTwoFly is working on this game now.";
-    else if (games::Outdated(g) && !g.updateBlock.empty()) text += L"\r\nTwoFly cannot update it: " + W(g.updateBlock);
+    else if (games::Outdated(g) && !g.updateBlock.empty()) text += L"\r\nTwoFly cannot update it: " + W(g.updateBlock) + L".";
     else if (UpdateReady(g) && !can) text += L"\r\nClose the game to update it.";
-    text += L"\r\n\r\n\r\n" + releases::Notes(releases::Known(g.profile->repo), games::PreReleases(g), g.cloudOnly ? "" : g.localVersion) + L"\r\n";
+    text += L"\r\n\r\n\r\n" + releases::Notes(g.profile->repo, releases::Known(g.profile->repo), games::PreReleases(g), local) + L"\r\n";
     if (ReadDialog(L"What's new in " + g.name, text, can ? L"UPDATE" : L"", L"", nullptr, true)) UpdateGame(IndexOfExe(g.exe));
+}
+
+// The same for TwoFly itself, on SETTINGS.
+void ShowOwnNotes() {
+    const releases::Info info = releases::Known(kOwnRepo);
+    const std::string newest = releases::Newest(info, false);
+    if (newest.empty()) return;
+    const int c = games::CompareVersions(TWOFLY_VERSION, newest);
+    const bool can = c < 0 && !g_updating;
+    std::wstring text = L"You have version " + W(TWOFLY_VERSION) +
+                        (c < 0 ? L". The newest release is " + W(newest) + L"."
+                               : c == 0 ? std::wstring(L", the newest release.") : L", which is newer than the newest release, " + W(newest) + L".");
+    text += L"\r\n\r\n\r\n" + releases::Notes(kOwnRepo, info, false, TWOFLY_VERSION) + L"\r\n";
+    if (ReadDialog(L"What's new in TwoFly", text, can ? L"UPDATE" : L"", L"", nullptr, true)) StartUpdate(true);
 }
 
 // First a worker thread looks what would happen (GitHub, the files in the folder); WM_MODPLAN then asks.
@@ -2458,10 +2496,13 @@ void AskModPlan() {
     });
 }
 
-// TwoFly is changing the files of a game folder: closing waits for that (a second click does not).
+// TwoFly is changing the files of a game folder, or an exe in place (FlatOut 2): closing waits for that (a second click
+// does not). The other one-file builds are only replaced when the new exe is complete.
 bool ModBusy() {
-    for (const auto& u : g_gameUpdating)
-        if (g_games[u.first].plain != games::Plain::No) return true;
+    for (const auto& u : g_gameUpdating) {
+        const games::Game& g = g_games[u.first];
+        if (g.plain != games::Plain::No || (g.profile && g.profile->id == std::string("flatout2"))) return true;
+    }
     return false;
 }
 bool g_closeLater;
@@ -2590,6 +2631,7 @@ void DoAction(const Hit& h, bool dbl) {
         case kTabSettings:
             Go(kSettings);
             if (g_latest.empty() && !g_startupUpdate) StartCheck();
+            AskOwnNotes();
             break;
         case kPlay: {
             const games::Game& g = g_games[h.arg];
@@ -2608,6 +2650,7 @@ void DoAction(const Hit& h, bool dbl) {
         case kUpdateGame: UpdateGame(h.arg); break;
         case kCheckGames: CheckGames(); break;
         case kNotes: ShowNotes(h.arg); break;
+        case kOwnNotes: ShowOwnNotes(); break;
         case kOpenGames: {
             const std::wstring dir = g_folder + L"\\Games";
             const int e = SHCreateDirectoryExW(nullptr, dir.c_str(), nullptr);
@@ -2689,7 +2732,10 @@ void DoAction(const Hit& h, bool dbl) {
             LayoutControls();
             break;
         case kHostGo: HostGo(h.arg); break;
-        case kCheckUpdate: StartCheck(); break;
+        case kCheckUpdate:
+            StartCheck();
+            AskOwnNotes();
+            break;
         case kDoUpdate: StartUpdate(true); break;
         case kLogPick: PickLogFolder(); break;
         case kLogDefault:
@@ -3013,6 +3059,8 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 // TWOFLY_TEST_MOD=install:<game id> or remove:<game id> presses that button.
                 auto mod = Split(util::N(Env(L"TWOFLY_TEST_MOD")), ':');
                 if (mod.size() == 2) ModButton(FindCard(mod[1]), mod[0] == "remove" ? kModRemove : kModInstall);
+                // TWOFLY_TEST_NOTES=<part of a path|twofly> opens What's new of that card (or of TwoFly itself).
+                if (Env(L"TWOFLY_TESTMODE") == L"1" && !Env(L"TWOFLY_TEST_NOTES").empty()) SetTimer(h, kTimerTestNotes, 1500, nullptr);
             }
             InvalidateRect(h, nullptr, FALSE);
             return 0;
@@ -3161,7 +3209,10 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 wchar_t buf[MAX_PATH];
                 if (GetEnvironmentVariableW(L"TWOFLY_SCREENSHOT", buf, MAX_PATH)) {
                     SaveScreenshot(buf);
-                    if (g_readDlg) SaveScreenshot(buf + std::wstring(L".dialog.bmp"), g_readDlg);
+                    if (g_readDlg) {
+                        SaveScreenshot(buf + std::wstring(L".dialog.bmp"), g_readDlg);
+                        util::WriteFile(buf + std::wstring(L".dialog.txt"), util::N(GetText(GetDlgItem(g_readDlg, 12))));
+                    }
                 }
                 DestroyWindow(h);
             }
@@ -3187,6 +3238,16 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 for (size_t i = 0; i < g_games.size(); ++i)
                     if (StrStrIW(g_games[i].exe.c_str(), part.c_str())) {
                         DoAction(Hit{{}, g_games[i].profile ? kPlay : kSettingsGame, (int)i}, false);
+                        break;
+                    }
+            }
+            if (wp == kTimerTestNotes) {
+                KillTimer(h, kTimerTestNotes);
+                const std::wstring part = Env(L"TWOFLY_TEST_NOTES");
+                if (part == L"twofly") ShowOwnNotes();
+                else for (size_t i = 0; i < g_games.size(); ++i)
+                    if (StrStrIW(g_games[i].exe.c_str(), part.c_str())) {
+                        ShowNotes((int)i);
                         break;
                     }
             }
@@ -3374,8 +3435,12 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     if (tab == L"settings" || tab == L"instellingen") {  // 0.2.3 and older restart into "instellingen"
         Go(kSettings);
         if (!g_startupUpdate) StartCheck();
+        AskOwnNotes();
     }
     bool test = Env(L"TWOFLY_TESTMODE") == L"1";
+    int tw = 0, th = 0;  // TWOFLY_TEST_SIZE=<width>x<height>: never smaller than the minimum
+    if (test && swscanf(Env(L"TWOFLY_TEST_SIZE").c_str(), L"%dx%d", &tw, &th) == 2)
+        SetWindowPos(g_wnd, nullptr, 0, 0, S(tw), S(th), SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
     ShowWindow(g_wnd, test ? SW_SHOWNOACTIVATE : show);
     if (test) SetWindowPos(g_wnd, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     UpdateWindow(g_wnd);

@@ -43,8 +43,16 @@
   start `--swat4` de uitbreiding en alleen `--original` het basisspel. Alle starts (kaart, HOST, JOIN) gaan via
   `games::Swat4Command`, op de versie van de launcher (`gameupdate::Swat4Launcher`). 0.1.4 kent geen `--update-only` en zou
   dan het spel starten.
-- FlatOut 2: `FlatOut 2 Online.exe` is onze build (voet `FO2PACK1`, versie uit de meegepakte `hook.dll`), `FlatOut2.exe`
-  is het origineel. Komt er een release, vul dan UPDATE aan in `src/gameupdate.cpp`.
+- FlatOut 2: `FlatOut 2 Online.exe` is onze build (voet `FO2PACK1`), `FlatOut2.exe` is het origineel. De versie staat in
+  de starter vooraan (`\0x.y.z\0`, vanaf 0.1.2), bij 0.1.0 en 0.1.1 alleen in de meegepakte `hook.dll`. UPDATE (`Fo2Run` in
+  `src/gameupdate.cpp`) schrijft byte voor byte wat `spike/update.h` van dat project schrijft: `hook.dll` in de vrije plek
+  op 2 of 3 MB, daarna de starter (met het oude icoon) over de eerste 2 MB. Ter plekke, dus zonder de 3 GB te kopieren.
+  0.1.0 en 0.1.1 kunnen zichzelf niet bijwerken, maar hebben dezelfde lege 4 MB: TwoFly kan het dus wel. Eerst gaat een
+  kopie van de oude bytes naar `cache\flatout2-*.undo`; `Fo2Recover` zet die terug als een update werd afgebroken. Verandert
+  `update.h` of `pack.h` in een nieuwe release (ander kenmerk dan `FO2UPD01`, meer bestanden), neem dat dan hier over en
+  vergelijk het resultaat opnieuw met dat van de echte starter (`FO2_APPLY` met `--update-only` start het spel niet). Geen
+  `--update-only` op de exe zelf gebruiken: die is al klaar voordat het schrijven gebeurt. Tot en met 0.1.2 zijn er geen
+  schakelaars om te hosten of mee te doen, en de lobby stuurt alleen `game`, `proto` en `owner`.
 - Status alleen in `Documenten\My Games\TwoFly` (logs, cache, uitgepakte steam_api.dll, favorites.txt, host.ini,
   twofly.ini). Niets in het register, niets naast de exe. Sla taalneutrale ids op (`join::Id`), nooit de tekst op het
   scherm. De Nederlandse sleutels en waarden van 0.2.3 en ouder blijven leesbaar (`MigrateIni`, `FromOldValue` en
@@ -75,7 +83,9 @@
   Alleen UPDATE schrijft in een game, en dan precies wat de eigen updater van die game zou schrijven (`src/gameupdate.cpp`),
   en INSTALL MOD / REMOVE MOD in een eigen, originele gamemap van de speler (`src/modfolder.cpp`).
 - CHECK FOR UPDATES en What's new op GAMES (Peter, 2026-12-12): `src/releases.cpp` is de enige plek die voor de kaarten de
-  releases bij GitHub opvraagt, met één verzoek per repo (versies én notes). GitHub staat zonder login 60 verzoeken per uur
+  releases bij GitHub opvraagt, met één verzoek per repo (versies én notes, hooguit 100 releases). What's new staat op elke
+  kaart waarvan de repo releases heeft (Peter, 2026-12-12: "I want that for everything"), ook als de game actueel is, en op
+  SETTINGS voor TwoFly zelf (gevraagd als dat tabblad opent). Houdt de lijst eerder op, dan zegt de dialoog dat. GitHub staat zonder login 60 verzoeken per uur
   per IP toe en telt een 304 (ETag) gewoon mee (gemeten, 2026-12-12): de ETag spaart alleen de download. Vraag dus niets
   extra's op, laat de pauze van een minuut en de reserve voor UPDATE (`kReserve`) staan. Zonder antwoord blijft wat bekend was.
   Een repo zonder release is geen fout. "Everything is up to date" alleen als dat voor elke game vaststaat; een onbekende

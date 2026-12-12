@@ -19,12 +19,13 @@ namespace releases {
 
 namespace {
 
-constexpr int kPerPage = 20;                     // the same list as the updaters ask for
+constexpr int kPerPage = 100;                    // the most that GitHub gives for one request
 constexpr size_t kMaxAnswer = 4u << 20;          // bytes of one answer
 constexpr size_t kMaxNotes = 16 * 1024;          // bytes kept of the notes of one release
 constexpr size_t kMaxText = 60 * 1000;           // characters in the dialog
 constexpr int kReserve = 5;                      // requests left alone, for UPDATE
-constexpr char kHeader[] = "twofly-releases 1";  // first line of a cache file
+constexpr char kHeader[] = "twofly-releases 2";  // first line of a cache file
+constexpr char kHeader1[] = "twofly-releases 1"; //   up to 0.4.1: the newest 20 releases
 
 struct Entry {
     Info info;
@@ -97,12 +98,12 @@ std::vector<std::string> SplitAt(const std::string& s, char sep) {
 Entry ReadEntry(const std::string& repo) {
     Entry e;
     const auto lines = SplitAt(util::ReadFile(CachePath(repo)), '\n');
-    if (lines.size() < 2 || lines[0] != kHeader) return e;
+    if (lines.size() < 2 || (lines[0] != kHeader && lines[0] != kHeader1)) return e;
     auto f = SplitAt(lines[1], '\t');
     if (f.size() != 3) return e;
     e.info.time = std::atoll(f[0].c_str());
     if (e.info.time > Now()) e.info.time = 1;  // the clock was wrong then: ask again soon
-    e.etag = f[1];
+    if (lines[0] == kHeader) e.etag = f[1];  // else GitHub could say that a shorter list has not changed
     e.info.more = f[2] == "1";
     for (size_t i = 2; i < lines.size(); ++i) {
         f = SplitAt(lines[i], '\t');
@@ -502,38 +503,53 @@ std::wstring PlainText(const std::string& markdown, const std::string& version) 
     return TrimRight(out);
 }
 
-std::wstring Notes(const Info& info, bool pre, const std::string& local) {
-    std::wstring out;
-    bool reached = false;  // the installed version, or an older one, is in the list
-    int count = 0;
-    for (const auto& r : info.list) {
-        if (r.pre && !pre) continue;
-        if (local.empty() ? count > 0 : games::CompareVersions(r.version, local) <= 0) {
-            reached = true;
-            break;
-        }
-        ++count;
-        std::wstring when;
-        SYSTEMTIME utc{}, here{};
-        if (swscanf(util::W(r.time).c_str(), L"%4hu-%2hu-%2huT%2hu:%2hu", &utc.wYear, &utc.wMonth, &utc.wDay, &utc.wHour,
-                    &utc.wMinute) == 5 &&
-            SystemTimeToTzSpecificLocalTime(nullptr, &utc, &here)) {
-            static const wchar_t* const month[] = {L"January", L"February", L"March", L"April", L"May", L"June", L"July",
-                                                   L"August", L"September", L"October", L"November", L"December"};
-            if (here.wMonth >= 1 && here.wMonth <= 12)
-                when = L"  \x00B7  " + std::to_wstring(here.wDay) + L" " + month[here.wMonth - 1] + L" " + std::to_wstring(here.wYear);
-        }
-        std::wstring text = PlainText(r.notes, r.version);
-        if (text.empty()) text = L"No notes for this version.";
-        if (!out.empty()) out += L"\r\n\r\n\r\n";
-        out += L"VERSION " + util::W(r.version) + when + (r.pre ? L"  \x00B7  pre-release" : L"") + L"\r\n\r\n" + text;
-        if (out.size() > kMaxText) {
-            size_t n = kMaxText;
-            if (out[n - 1] >= 0xD800 && out[n - 1] < 0xDC00) --n;
-            return out.substr(0, n) + L"...\r\n\r\nThere is more: see the releases of this game on GitHub.";
-        }
+namespace {
+
+std::wstring Block(const Release& r, bool installed) {
+    std::wstring when;
+    SYSTEMTIME utc{}, here{};
+    if (swscanf(util::W(r.time).c_str(), L"%4hu-%2hu-%2huT%2hu:%2hu", &utc.wYear, &utc.wMonth, &utc.wDay, &utc.wHour,
+                &utc.wMinute) == 5 &&
+        SystemTimeToTzSpecificLocalTime(nullptr, &utc, &here)) {
+        static const wchar_t* const month[] = {L"January", L"February", L"March", L"April", L"May", L"June", L"July",
+                                               L"August", L"September", L"October", L"November", L"December"};
+        if (here.wMonth >= 1 && here.wMonth <= 12)
+            when = L"  \x00B7  " + std::to_wstring(here.wDay) + L" " + month[here.wMonth - 1] + L" " + std::to_wstring(here.wYear);
     }
-    if (!reached && info.more && !local.empty()) out += L"\r\n\r\n\r\nThere are older versions in between; their notes are on GitHub.";
+    std::wstring text = PlainText(r.notes, r.version);
+    if (text.empty()) text = L"No notes for this version.";
+    return L"VERSION " + util::W(r.version) + when + (r.pre ? L"  \x00B7  pre-release" : L"") +
+           (installed ? L"  \x00B7  INSTALLED" : L"") + L"\r\n\r\n" + text;
+}
+
+}  // namespace
+
+std::wstring Notes(const std::string& repo, const Info& info, bool pre, const std::string& local) {
+    const std::wstring gap = L"\r\n\r\n\r\n", rule(40, L'\x2500');
+    auto heading = [&](const std::wstring& t) { return rule + L"\r\n" + t + L"\r\n" + rule + L"\r\n\r\n"; };
+    std::vector<const Release*> list;
+    for (const auto& r : info.list)
+        if (pre || !r.pre) list.push_back(&r);
+    const bool news = !local.empty() && !list.empty() && games::CompareVersions(list[0]->version, local) > 0;
+    std::wstring out = news ? heading(L"NEW IN THIS UPDATE") : L"";
+    bool old = !news;
+    size_t shown = 0;
+    for (const Release* r : list) {
+        const int c = local.empty() ? 1 : games::CompareVersions(r->version, local);
+        std::wstring block = Block(*r, c == 0);
+        if (!old && c <= 0) block = heading(L"ALREADY INSTALLED") + block, old = true;
+        if (shown && out.size() + block.size() > kMaxText) break;
+        out += (shown ? gap : L"") + block;
+        ++shown;
+    }
+    const size_t left = list.size() - shown;
+    if (left || info.more)
+        out += gap + rule + L"\r\n" +
+               (left ? L"The list stops here: " + std::to_wstring(left) + (info.more ? L" (or more)" : L"") +
+                           (left == 1 && !info.more ? L" older release does not fit." : L" older releases do not fit.")
+                     : std::wstring(L"The list stops here: TwoFly asks GitHub for the newest ") + std::to_wstring(kPerPage) +
+                           L" releases only, so there may be older ones.") +
+               L" All of them are at github.com/patatties/" + util::W(repo) + L"/releases";
     return out;
 }
 

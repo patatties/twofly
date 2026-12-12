@@ -1,5 +1,5 @@
 #pragma once
-// What GitHub says about the releases of the games: their versions and release notes, from one request per game
+// What GitHub says about the releases of the games (and of TwoFly itself): their versions and release notes, from one request per game
 // (api.github.com/repos/patatties/<repo>/releases). Kept in My Games\TwoFly\cache\releases\<repo>.txt, so TwoFly
 // knows the last answer without a connection too.
 //
@@ -54,9 +54,9 @@ long long LimitedUntil();
 // The newest version ("" = none). pre: pre-releases count too.
 std::string Newest(const Info& info, bool pre);
 
-// The release notes of everything newer than local, or of only the newest when local is "", as plain text for a
-// Windows edit control.
-std::wstring Notes(const Info& info, bool pre, const std::string& local);
+// The whole changelog, newest first, as plain text for a Windows edit control. With an update: what is newer than local
+// first, and the rest in a part of its own. local "" = not known. Says so at the end when older releases are missing.
+std::wstring Notes(const std::string& repo, const Info& info, bool pre, const std::string& local);
 
 // Markdown to readable plain text: no markup, no control or direction characters. version: a first heading that only
 // repeats it is left out.

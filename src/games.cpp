@@ -43,9 +43,10 @@ const std::vector<Profile>& Profiles() {
         {"swat4", L"SWAT 4 Online", L"SWAT 4*.exe", "swat4-online", "game", "swat4online", L"--tss",
          L"", L"", L"Starts SWAT 4: host a game in its own menu.", L"SWAT 4\\logs", nullptr, nullptr,
          L"Original", L"PLAY EXPANSION", L"EXPANSION"},
-        // No release yet (December 2026). The one-file build is "FlatOut 2 Online.exe"; FlatOut2.exe is the original
-        // game (modfolder.cpp). It starts the game right away (no settings window) and passes its arguments on, but the
-        // original's -host and -join are not tried with the mod yet. LAN or Steam: FO2_STEAM (HostCommand).
+        // The one-file build is "FlatOut 2 Online.exe"; FlatOut2.exe is the original game (modfolder.cpp). It starts the
+        // game right away (no settings window) and passes its arguments on, but up to 0.1.2 it has no host or join
+        // switches, and the original's -host and -join are not tried with the mod yet. LAN or Steam: FO2_STEAM
+        // (HostCommand). From 0.1.2 it updates itself at start and writes update.log next to its other log.
         {"flatout2", L"FlatOut 2 Online", L"FlatOut 2 Online*.exe;FlatOut2Online*.exe;FlatOut2-Online*.exe", "flatout2-online",
          "game", "flatout2-online", L"", L"", L"", L"Starts FlatOut 2: create a LAN game in its own multiplayer menu.",
          L"FlatOut 2", nullptr, nullptr, nullptr},
@@ -230,7 +231,7 @@ void ReadLocal(Game& g) {
     if (g.plain != Plain::No) return;
     DWORD attr = GetFileAttributesW(g.exe.c_str());  // OneDrive may have freed the space since the scan
     if (attr != INVALID_FILE_ATTRIBUTES && (attr & kNotHere)) g.cloudOnly = true;
-    // Not FlatOut 2: its version is in the hook.dll it carries, far behind the first part (gameupdate::LocalVersion).
+    // Not FlatOut 2: its version is in its starter or the hook.dll it carries (gameupdate::LocalVersion).
     if (!g.cloudOnly && !(g.profile && g.profile->id == std::string("flatout2"))) g.localVersion = ScanVersion(g);
     if (g.profile && g.profile->versionFile) {
         std::string v = util::ReadFile(MyGames() + L"\\" + g.profile->versionFile);
@@ -260,7 +261,7 @@ void ReadLocal(Game& g) {
 }
 
 releases::Answer ReadLatest(Game& g, releases::Query* query) {
-    if (!g.profile || (g.plain != Plain::No && !modfolder::Supported(g.profile->id))) return releases::Answer::Cached;
+    if (!g.profile) return releases::Answer::Cached;
     const releases::Answer answer = releases::Ask(g.profile->repo, query);
     const releases::Info info = releases::Known(g.profile->repo);
     g.latestVersion = releases::Newest(info, PreReleases(g));
@@ -276,7 +277,7 @@ void ReadVersions(Game& g) {
 }
 
 bool PreReleases(const Game& g) {
-    if (!g.profile || g.plain != Plain::No) return false;
+    if (!g.profile || (g.plain != Plain::No && modfolder::Supported(g.profile->id))) return false;
     const std::string id = g.profile->id;
     return id == "gta2" || id == "deathrally" || id == "generals";
 }
@@ -503,7 +504,7 @@ const std::map<std::string, HostForm>& BaseForms() {
                     L"old GameSpy servers). A password there keeps others out.";
         f["swat4"] = swat;
 
-        // FlatOut 2 Online 0.1.0 (not released yet): Steam on or off. Its friends-only lobby (FO2_LOBBY=1) is in no
+        // FlatOut 2 Online (0.1.0 to 0.1.2): Steam on or off. Its friends-only lobby (FO2_LOBBY=1) is in no
         // list and the game takes no invitations, so nobody could join that one.
         HostForm fo2;
         fo2.netEnabled = true;

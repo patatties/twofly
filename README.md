@@ -8,9 +8,9 @@ exes when they are in your games folder:
 [cod4-online](https://github.com/patatties/cod4-online), [cod2-online](https://github.com/patatties/cod2-online),
 [death-rally-online](https://github.com/patatties/death-rally-online),
 [generals-zero-hour-online](https://github.com/patatties/generals-zero-hour-online),
-[gta2-online](https://github.com/patatties/gta2-online), [fifa98-online](https://github.com/patatties/fifa98-online)
-and [swat4-online](https://github.com/patatties/swat4-online). It is ready for
-[flatout2-online](https://github.com/patatties/flatout2-online) (`FlatOut 2 Online.exe`), which has no release yet. Any other exe shows up too,
+[gta2-online](https://github.com/patatties/gta2-online), [fifa98-online](https://github.com/patatties/fifa98-online),
+[swat4-online](https://github.com/patatties/swat4-online) and
+[flatout2-online](https://github.com/patatties/flatout2-online) (`FlatOut 2 Online.exe`). Any other exe shows up too,
 with only a START button.
 
 The opening screen is a tribute to the TwoFly CD-ROM from the nineties. After "I accept" there are four tabs:
@@ -24,8 +24,11 @@ The opening screen is a tribute to the TwoFly CD-ROM from the nineties. After "I
   newest release of every game. Next to it: how far it is, then for example "2 updates ready" and when GitHub was last
   asked. It never starts an update, and leaves a game that is being updated alone. A card with a newer release gets an
   amber border and stays where it is. A game whose version TwoFly cannot see (unknown, or only online in OneDrive) is
-  named as such, not called up to date. **What's new** on a card shows the release notes of every version newer than
-  yours, as plain text, with an UPDATE button when TwoFly can do that update.
+  named as such, not called up to date. **What's new** is on every card of a game with releases, up to date or not,
+  and on an original game folder for its online mod. It shows the changelog as plain text, newest first: with an update
+  the new versions come first (and an UPDATE button when TwoFly can do it) and the older ones below them under
+  "Already installed"; else all of them, with the installed one marked. When the list does not hold every release it
+  says so. It also works without a connection, with what GitHub last said.
   GitHub allows 60 questions per hour for one internet connection, and every game takes one, so the button works once a
   minute. Without a connection, or over that limit (TwoFly then says from when you can check again, and keeps the last
   few questions for UPDATE), the last known versions stay on the cards.
@@ -43,7 +46,7 @@ The opening screen is a tribute to the TwoFly CD-ROM from the nineties. After "I
   takes from the command line (name, map, game type, max players, password); HOST starts the game straight into
   hosting. The last choices are kept per game in `host.ini` (not the password). The switches below need the
   game version named; with an older exe TwoFly uses the old command line and says which version is needed.
-- **SETTINGS**: TwoFly's own update (check and install), the log folder, and "send debug logs" to the
+- **SETTINGS**: TwoFly's own update (check and install, and What's new in TwoFly), the log folder, and "send debug logs" to the
   makers' Discord channel (a dialog shows exactly what leaves the computer first).
 
 TwoFly never closes or minimises itself. While a game runs, a bar under the tabs shows which game, how it was
@@ -122,13 +125,13 @@ TwoFly updates itself at start from the latest GitHub release of this repo (see 
 |---|---|---|
 | Window | `src/main.cpp` | Win32, self-drawn, DPI aware. Opening screen, tabs, game cards, server list, host form, settings |
 | Games | `src/games.cpp` | Built-in profile per game (exe pattern, repo, Steam lobby tag, play/join/host command lines, log folders, version file), folder scan, version from the exe or My Games, host form fields and command lines, address joins |
-| Releases | `src/releases.cpp` | The newest versions and release notes from the GitHub API, one request per game (kept in `cache\releases`; asked again after 15 minutes, or by CHECK FOR UPDATES), GitHub's request limit, and release notes as plain text. `src/json.h` reads the JSON |
+| Releases | `src/releases.cpp` | The newest versions and release notes from the GitHub API, one request of at most 100 releases per game, and one for TwoFly itself when SETTINGS opens (kept in `cache\releases`; asked again after 15 minutes, or by CHECK FOR UPDATES), GitHub's request limit, and release notes as plain text. `src/json.h` reads the JSON |
 | Steam | `src/steamworker.cpp` | `TwoFly.exe --steam-worker` runs as a child process as Spacewar (AppID 480, like the games), lists the lobbies of every game tag plus friends' lobbies and their "connect" string, and prints them as lines. Read-only (no lobby, no rich presence, no networking), so it keeps running next to a game |
 | Games folder | `src/rescan.cpp` | What a new scan changes in the list (added, removed, renamed, changed, still being copied) and the watch on the folder |
 | JOIN list | `src/join.cpp` | The columns and filters per game (one table), cell texts, sorting, filtering, column widths, twofly.ini [join.<game>] |
 | LAN / internet | `src/servers.cpp` | CoD4 and CoD2 master servers and LAN (Quake 3 `getservers`/`getinfo`), GTA2 Online LAN query, Death Rally and Generals LAN announcements (listen only), favourites file |
 | Self-update | `src/update.cpp` | Incremental: `twofly-manifest.txt` of the latest release lists every file with SHA-256 and size; only what differs is downloaded, the exe is swapped via `.new`/`.old` and TwoFly restarts |
-| Game updates | `src/gameupdate.cpp` | UPDATE per game, the same downloads, checks and result as its own updater: GTA2 / Death Rally (release zip, mod DLLs kept in `My Games\<game>\update\<v>`, archive in the exe rewritten), Generals (`zh-online-<v>.pak` kept in `update\`, exe pak rewritten), CoD4 (`mod-manifest.txt`: launcher, mod files appended to the `.dat`, CoD4x in My Games), CoD2 (`manifest.json`: launcher stub rebuilt into the exe, mod in `%LOCALAPPDATA%\CoD2-Online\mod\<v>`), FIFA 98 (`FIFA98.exe --update-only` hidden: patch build from 0.3.0, full build from 0.4.0; older patch builds get the exe from the release; an older full build must be replaced once by hand, the release exe is only the patch build and never overwrites it), SWAT 4 (`mod-manifest.txt`: launcher with the game's icon into the first 4 MB of the exe, mod files appended to the archive behind it, or both next to each other as exe and `.bin`). All or nothing; a running game is never touched |
+| Game updates | `src/gameupdate.cpp` | UPDATE per game, the same downloads, checks and result as its own updater: GTA2 / Death Rally (release zip, mod DLLs kept in `My Games\<game>\update\<v>`, archive in the exe rewritten), Generals (`zh-online-<v>.pak` kept in `update\`, exe pak rewritten), CoD4 (`mod-manifest.txt`: launcher, mod files appended to the `.dat`, CoD4x in My Games), CoD2 (`manifest.json`: launcher stub rebuilt into the exe, mod in `%LOCALAPPDATA%\CoD2-Online\mod\<v>`), FIFA 98 (`FIFA98.exe --update-only` hidden: patch build from 0.3.0, full build from 0.4.0; older patch builds get the exe from the release; an older full build must be replaced once by hand, the release exe is only the patch build and never overwrites it), SWAT 4 (`mod-manifest.txt`: launcher with the game's icon into the first 4 MB of the exe, mod files appended to the archive behind it, or both next to each other as exe and `.bin`), FlatOut 2 (`FlatOut2Online-update.txt` and `.bin`: the new online part into a free slot and the new starter over the first 2 MB, all inside the first 4 MB of the exe, which 0.1.0 and 0.1.1 have too although they cannot update themselves; the game files behind it are not copied or touched, and a copy of the old bytes in `cache\flatout2-*.undo` puts them back when it fails or the PC stops halfway). All or nothing; a running game is never touched |
 | Own game folders | `src/modfolder.cpp` | Table of the original games (exe, size, SHA-256, files that must be there, helper programs that get no card), and INSTALL MOD, UPDATE and REMOVE MOD on a plain Death Rally or GTA2 folder: staging folder, SHA-256 and file name checks, backups and `manifest.txt` with the old and new hash per file in `My Games\TwoFly\mods\<game>-<id>`, `.twofly-new`/`.twofly-old` swap with a journal for roll back |
 | Feedback | `src/feedback.cpp` | Message plus zipped logs (last 1 MB per file, Windows `tar.exe`) to a Discord webhook |
 
@@ -182,6 +185,14 @@ check, no folder watch), `TWOFLY_TEST_UPDATEGAME=<game id>` (presses UPDATE on t
 Tests of CHECK FOR UPDATES: `tools\test-github.ps1` stands in for the GitHub API on this PC (answers, delays, the request
 limit, errors, and a list of what was asked); `TWOFLY_TEST_API=http://127.0.0.1:<port>` with `TWOFLY_TESTMODE=1` makes
 TwoFly ask it. A port where nothing listens is a PC without a connection. UPDATE itself still goes to GitHub.
+`TWOFLY_TEST_NOTES=<part of a path|twofly>` opens What's new of that card (or of TwoFly itself), and the screenshot then
+also saves the dialog (`<file.bmp>.dialog.bmp`) and its text (`.dialog.txt`). `TWOFLY_TEST_SIZE=<width>x<height>` sets the
+window size (not below the minimum).
+
+Tests of UPDATE for FlatOut 2 (on an exe with made-up game files, packed as `spike\pack.ps1` of that repo does it):
+`--mod-test update` with `TWOFLY_TEST_MODSOURCE=<folder>` that holds `flatout2-online-releases.json` and the two files of the
+release. `TWOFLY_TEST_FAILAT=<step>` fails at a step, `!<step>` ends TwoFly there, `~<step>` waits 6 seconds there (steps:
+`Fo2Step` in `src/gameupdate.cpp`).
 
 Tests of the running bar, with dummy programs only and `TWOFLY_TESTMODE=1`: `TWOFLY_TEST_PLAY=<part of a path>;...`
 presses PLAY on those cards, `TWOFLY_TEST_ANSWER=yes` agrees to a second game, `TWOFLY_TEST_NOJOB=1` starts without a job
@@ -214,8 +225,8 @@ redistributable, as in the game repos.
   FlatOut 2, and on other versions of Death Rally and GTA2 than the one the mod is made for.
 - LAN/IP joins and hosting from the form for Generals before 0.9.8 (that version is not released yet), and Steam/IP
   joins for game versions older than the ones named in the table.
-- SWAT 4 and FlatOut 2: their LAN list, joining straight into a game and hosting from the form; the games have no
-  switches for them yet. FlatOut 2 also has no UPDATE yet, as it has no release.
+- SWAT 4 and FlatOut 2 (up to 0.1.2): their LAN list, joining straight into a game and hosting from the form; the games
+  have no switches for them yet.
 - Invite-only for CoD2, GTA2 and Generals (CoD4, Death Rally and FIFA 98 0.4.0 have it).
 - Internet server lists for the games without a master server (they use Steam lobbies), and FIFA 98's LAN list.
 - UPDATE for a full FIFA98.exe older than 0.4.0: replace it once by a new full build, which then updates itself.

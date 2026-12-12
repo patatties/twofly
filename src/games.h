@@ -105,7 +105,7 @@ releases::Answer ReadLatest(Game& g, releases::Query* query);
 void ReadVersions(Game& g);
 
 // Whether pre-releases count for this game: the same rule as its UPDATE (gameupdate.cpp). GTA2, Death Rally and
-// Generals take the highest version, the others GitHub's "latest" release, and a plain folder never a pre-release.
+// Generals take the highest version, the others GitHub's "latest" release, and INSTALL MOD never a pre-release.
 bool PreReleases(const Game& g);
 
 // Both versions are known and the installed one is older. False for an exe that is only online in OneDrive.
