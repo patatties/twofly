@@ -24,6 +24,7 @@
 #include "gameupdate.h"
 #include "games.h"
 #include "join.h"
+#include "rescan.h"
 #include "resource.h"
 #include "servers.h"
 #include "update.h"
@@ -61,7 +62,7 @@ enum Action {
 };
 
 constexpr UINT WM_STEAMLINE = WM_APP + 1;    // LPARAM std::string*
-constexpr UINT WM_VERSIONS = WM_APP + 2;     // WPARAM index, LPARAM Versions*
+constexpr UINT WM_VERSIONS = WM_APP + 2;     // LPARAM Versions*
 constexpr UINT WM_GAMEEXIT = WM_APP + 3;     // WPARAM generation
 constexpr UINT WM_SERVERROW = WM_APP + 4;    // WPARAM scan id, LPARAM servers::Server*
 constexpr UINT WM_SERVERDONE = WM_APP + 5;   // WPARAM scan id, LPARAM std::string*
@@ -70,6 +71,11 @@ constexpr UINT WM_CHECKED = WM_APP + 7;      // WPARAM ok, LPARAM std::string* (
 constexpr UINT WM_FEEDBACK = WM_APP + 8;     // WPARAM ok, LPARAM std::string* (error)
 constexpr UINT WM_GAMEUPDATED = WM_APP + 9;  // LPARAM GameUpd* (done)
 constexpr UINT WM_GAMEUPDPROG = WM_APP + 10; // LPARAM GameUpd* (percent)
+constexpr UINT WM_FOLDER = WM_APP + 11;      // something changed in the games folder
+constexpr UINT WM_SCANNED = WM_APP + 12;     // LPARAM Scanned*
+
+// Timers: 1 screenshot, 2 the running time, 3 repaint after a burst of rows, and for the games folder:
+constexpr UINT_PTR kTimerHourly = 4, kTimerFolder = 5, kTimerApply = 6;
 
 enum ControlId {
     IDC_H_NAME = 200, IDC_H_MAP, IDC_H_TYPE, IDC_H_MAX, IDC_H_PASS, IDC_H_WHO, IDC_H_NET,
@@ -89,9 +95,10 @@ const COLORREF kBg = RGB(14, 31, 29), kPanel = RGB(22, 48, 44), kAccent = RGB(72
 
 using join::Row;  // one line in the JOIN list
 
+// What ReadVersions found, by exe path: the list may have changed in the meantime.
 struct Versions {
+    std::wstring exe;
     std::string local, latest, block;
-    bool initial = false;
 };
 
 struct Hit {
@@ -113,7 +120,16 @@ std::wstring g_folder;
 std::vector<games::Game> g_games;
 std::map<int, int> g_gameUpdating;      // index into g_games -> percent of the update running for it
 std::map<int, std::string> g_gameUpdErr;  // index into g_games -> why its last update failed
-int g_versionsPending = 0;
+// The scan of the games folder while TwoFly is open (rescan.h).
+struct Scanned {
+    std::vector<games::Game> games;
+    std::vector<std::wstring> busy;
+    bool ok = true, full = false;
+};
+rescan::Memory g_scanMemory;
+std::unique_ptr<Scanned> g_scanned;  // a result that waits for an open dialog or menu
+bool g_rescanning = false, g_rescanAgain = false, g_rescanFull = false, g_folderTimer = false;
+ULONGLONG g_lastRescan = 0;
 std::vector<Row> g_lobbies;     // Steam
 std::vector<Row> g_servers;     // LAN and internet
 std::vector<servers::Favorite> g_favs;
@@ -313,6 +329,7 @@ void OnSteamLine(const std::string& line) {
             if (k == "weapons") l.weapons = std::atoi(v.c_str()) != 0;
             if (k == "money") l.money = std::atoi(v.c_str());
             if (k == "status") l.status = v;
+            if (k == "edition") l.edition = v;
         }
         g_lobbies.push_back(l);
     } else if (f[0] == "E") {
@@ -372,22 +389,36 @@ void ToggleFav(const Row& r) {
 
 // ---------------------------------------------------------------- games
 
+void LayoutControls();
+
 const char* ShortName(const games::Profile* p) { return p ? join::ShortName(p->id) : "?"; }
 
-void ReadVersionsAsync(int index, bool initial) {
-    if (index < 0 || index >= (int)g_games.size()) return;
-    games::Game copy = g_games[index];
+// Reads the versions of these games on a worker thread, one after the other.
+void ReadVersionsAsync(const std::vector<int>& indices) {
+    std::vector<games::Game> copy;
+    for (int i : indices)
+        if (i >= 0 && i < (int)g_games.size() && !g_gameUpdating.count(i)) copy.push_back(g_games[i]);
+    if (copy.empty()) return;
     HWND wnd = g_wnd;
-    std::thread([copy, wnd, index, initial]() mutable {
-        games::ReadVersions(copy);
-        auto* v = new Versions{copy.localVersion, copy.latestVersion, copy.updateBlock, initial};
-        if (!PostMessageW(wnd, WM_VERSIONS, index, (LPARAM)v)) delete v;
+    std::thread([copy, wnd]() mutable {
+        for (auto& g : copy) {
+            games::ReadVersions(g);
+            auto* v = new Versions{g.exe, g.localVersion, g.latestVersion, g.updateBlock};
+            if (!PostMessageW(wnd, WM_VERSIONS, 0, (LPARAM)v)) delete v;
+        }
     }).detach();
 }
 
+std::vector<int> AllGames() {
+    std::vector<int> all;
+    for (size_t i = 0; i < g_games.size(); ++i) all.push_back((int)i);
+    return all;
+}
+
 void LoadGames() {
-    g_games = games::Scan(g_folder);
-    if (g_games.empty()) {
+    std::vector<std::wstring> busy;
+    g_games = games::Scan(g_folder, &busy);
+    if (g_games.empty() && busy.empty() && Env(L"TWOFLY_GAMES_DIR").empty()) {
         // Started from somewhere else (a build folder): fall back to OneDrive\games.
         wchar_t buf[MAX_PATH];
         DWORD n = GetEnvironmentVariableW(L"OneDrive", buf, MAX_PATH);
@@ -401,15 +432,29 @@ void LoadGames() {
         }
     }
     util::Log("games folder " + util::N(g_folder) + ": " + std::to_string(g_games.size()) + " exe(s)");
-    g_versionsPending = (int)g_games.size();
-    std::vector<games::Game> copy = g_games;
+    ReadVersionsAsync(AllGames());
+    if (!busy.empty()) SetTimer(g_wnd, kTimerFolder, 3000, nullptr);  // an exe is being copied: look again
+}
+
+// Looks at the games folder again, on a worker thread (WM_SCANNED). full: the hourly one, which also reads every
+// version and the newest releases again (GitHub's answers are kept 15 minutes, games::ReadVersions).
+void Rescan(bool full) {
+    g_rescanFull |= full;
+    if (g_rescanning) {
+        g_rescanAgain = true;
+        return;
+    }
+    g_rescanning = true;
+    full = g_rescanFull;
+    g_rescanFull = false;
+    g_lastRescan = GetTickCount64();
+    std::wstring folder = g_folder;
     HWND wnd = g_wnd;
-    std::thread([copy, wnd]() mutable {
-        for (size_t i = 0; i < copy.size(); ++i) {
-            games::ReadVersions(copy[i]);
-            auto* v = new Versions{copy[i].localVersion, copy[i].latestVersion, copy[i].updateBlock, true};
-            if (!PostMessageW(wnd, WM_VERSIONS, i, (LPARAM)v)) delete v;
-        }
+    std::thread([folder, wnd, full] {
+        auto* s = new Scanned;
+        s->full = full;
+        s->games = games::Scan(folder, &s->busy, &s->ok);
+        if (!PostMessageW(wnd, WM_SCANNED, 0, (LPARAM)s)) delete s;
     }).detach();
 }
 
@@ -453,6 +498,7 @@ bool StartGame(int index, const std::wstring& args, const games::Env& env, const
     g_run.what = what;
     g_run.start = GetTickCount();
     g_gameRunning = true;
+    LayoutControls();  // the bar under the tabs moves everything down
     SetTimer(g_wnd, 2, 1000, nullptr);
     HWND wnd = g_wnd;
     unsigned gen = g_run.gen;
@@ -544,6 +590,12 @@ void JoinSelected() {
         std::wstring special = games::SteamJoinArgs(g_games[idx], l.lobby, password);
         if (!special.empty()) {
             args = special;  // CoD4 --join-lobby, FIFA 98 -join steam:, Death Rally with -password
+        } else if (p->id == std::string("swat4")) {
+            // Its launcher does not know "+connect_lobby" (0.1.2): open the right one of the two games. Before the
+            // friend's connect string below, which is for a game that already runs.
+            if (StartGame(idx, games::Swat4Args(l.edition), {}, "Joining"))
+                g_status = "SWAT 4 started: choose Join Game, \"" + l.name + "\" is in the list there";
+            return;
         } else if (!l.connect.empty()) {
             args = W(l.connect);  // exactly what the host's game hands out for a Steam "Join game"
         } else if (p->id == std::string("gta2")) {
@@ -645,6 +697,13 @@ void Button(HDC dc, RECT r, const std::wstring& label, bool filled, Action a, in
 }
 
 RECT Rc(int l, int t, int r, int b) { return RECT{l, t, r, b}; }
+
+// The game HOST shows when none is chosen (any more).
+int FirstHostable() {
+    for (size_t i = 0; i < g_games.size(); ++i)
+        if (g_games[i].profile) return (int)i;
+    return -1;
+}
 
 // Content starts below the band, and below the "is running" bar while a game runs.
 int Top() { return S(82) + (g_run.count > 0 ? S(40) : 0); }
@@ -771,10 +830,13 @@ bool UpdateReady(const games::Game& g) {
 }
 
 void PaintGames(HDC dc, const RECT& cr) {
-    int top = Top() - g_scroll, pad = S(20), gap = S(14);
+    int pad = S(20), gap = S(14);
     int avail = cr.right - 2 * pad;
     int cols = std::max(1, (avail + gap) / (S(300) + gap));
     int cw = (avail - (cols - 1) * gap) / cols, ch = S(176);
+    int rows = ((int)g_games.size() + cols - 1) / cols;
+    g_scroll = std::max(0, std::min(g_scroll, Top() + rows * (ch + gap) + S(24) - (int)cr.bottom));
+    int top = Top() - g_scroll;
     if (g_games.empty()) {
         Text(dc, L"No games found in " + g_folder + L"\\Games. Put TwoFly.exe next to your Games folder.",
              Rc(pad, top, cr.right - pad, top + S(30)), g_fBody, kMuted);
@@ -799,7 +861,7 @@ void PaintGames(HDC dc, const RECT& cr) {
         y += S(20);
         std::wstring st;
         COLORREF sc = kMuted;
-        bool pending = g.localVersion.empty() && g.latestVersion.empty() && g_versionsPending > 0;
+        bool pending = g.localVersion.empty() && g.latestVersion.empty() && !g.checked;
         bool updating = g_gameUpdating.count((int)i) > 0;
         auto failed = g_gameUpdErr.find((int)i);
         HFONT stFont = g_fBody;
@@ -854,16 +916,16 @@ void PaintGames(HDC dc, const RECT& cr) {
                        kUpdateGame, (int)i, retry ? g_fBody : g_fButton);
                 bx += wUpd;
             }
-            Button(dc, Rc(bx, by, right, by + S(36)), L"Settings", false, kSettingsGame, (int)i, g_fBody);
+            Button(dc, Rc(bx, by, right, by + S(36)), g.profile->secondLabel, false, kSettingsGame, (int)i, g_fBody);
         } else {
             Button(dc, Rc(x, by, right, by + S(36)), L"START", true, kSettingsGame, (int)i);
         }
     }
 }
 
-void Chip(HDC dc, int& x, int y, const std::wstring& label, bool on, Action a, int arg, HFONT f = nullptr) {
+void Chip(HDC dc, int& x, int y, const std::wstring& label, bool on, Action a, int arg, HFONT f = nullptr, int pad = 26) {
     if (!f) f = g_fButton;
-    int w = TextWidth(dc, label, f) + S(26);
+    int w = TextWidth(dc, label, f) + S(pad);
     RECT r = Rc(x, y, x + w, y + S(30));
     Round(dc, r, on ? kAccent : kPanel, on ? kAccent : kLine, 16);
     Text(dc, label, r, f, on ? kDarkText : kText, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
@@ -974,9 +1036,11 @@ void PaintJoin(HDC dc, const RECT& cr) {
     const join::State& st = JoinState();
     Text(dc, L"Game", Rc(x, y, x + S(50), y + S(30)), g_fSmall, kMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
     x += S(50);
-    Chip(dc, x, y, L"All", g_filter < 0, kFilter, -1);
+    const int chipPad = cr.right < S(1000) ? 16 : 26;  // a narrow window keeps room for "N of M" and Clear filters
+    Chip(dc, x, y, L"All", g_filter < 0, kFilter, -1, nullptr, chipPad);
     const auto& ps = games::Profiles();
-    for (size_t i = 0; i < ps.size(); ++i) Chip(dc, x, y, W(ShortName(&ps[i])), g_filter == (int)i, kFilter, (int)i);
+    for (size_t i = 0; i < ps.size(); ++i)
+        Chip(dc, x, y, W(ShortName(&ps[i])), g_filter == (int)i, kFilter, (int)i, nullptr, chipPad);
     if (join::Active(view, st)) {  // at the right, so the rows below stay where they are
         const std::wstring clear = L"\x2715 Clear filters";
         int w = TextWidth(dc, clear, g_fBody) + S(26), cx = cr.right - pad - w;
@@ -1284,6 +1348,7 @@ void LayoutControls() {
     RECT cr;
     GetClientRect(g_wnd, &cr);
     bool host = g_screen == kHost;
+    if (host && g_hostPick < 0) g_hostPick = FirstHostable();
     if (host && g_formGame != g_hostPick) FillHostForm();
     HostLayout l = HostGeometry(cr);
     int y = l.firstRow, pitch = RowPitch();
@@ -1316,7 +1381,6 @@ void PaintHost(HDC dc, const RECT& cr) {
     std::vector<int> list;
     for (size_t i = 0; i < g_games.size(); ++i)
         if (g_games[i].profile) list.push_back((int)i);
-    if (g_hostPick < 0 && !list.empty()) g_hostPick = list[0];
     for (int i : list) {
         RECT r = Rc(pad, y, pad + S(240), y + S(42));
         bool on = i == g_hostPick;
@@ -1359,7 +1423,9 @@ void PaintHost(HDC dc, const RECT& cr) {
     ry += S(2);
     note(games::HostNetNote(g, net, who), kText);
     note(form ? form->note : L"", kMuted);
-    note(!form || !form->netEnabled ? L"You play too. As soon as your game is open, others see it in TwoFly under JOIN. "
+    note(id == "swat4" ? L"You play too. While Steam runs, others see your game in TwoFly under JOIN; everyone else on "
+                         L"your network finds it in SWAT 4's own Join Game list. TwoFly stays open while you play."
+         : !form || !form->netEnabled ? L"You play too. As soon as your game is open, others see it in TwoFly under JOIN. "
                                        L"TwoFly stays open while you play."
          : net == L"lan" && (id != "cod4" || games::HostSwitches(g)) ? L"You play too. Players on your network see your game in TwoFly under JOIN (LAN). "
                          L"TwoFly stays open while you play."
@@ -1807,6 +1873,74 @@ void UpdateGame(int index) {
     InvalidateRect(g_wnd, nullptr, FALSE);
 }
 
+// ---------------------------------------------------------------- the games folder while TwoFly is open
+
+// A dialog, a menu or an open list holds on to a game by its index: the new list waits until it is closed.
+bool ListInUse() {
+    if (!IsWindowEnabled(g_wnd)) return true;
+    GUITHREADINFO gui{sizeof gui};
+    if (GetGUIThreadInfo(GetCurrentThreadId(), &gui) && (gui.flags & (GUI_INMENUMODE | GUI_POPUPMENUMODE))) return true;
+    return SendMessageW(g_sGame, CB_GETDROPPEDSTATE, 0, 0) != 0;
+}
+
+void FillSettingsGames();
+
+void ApplyScan() {
+    if (!g_scanned) return;
+    if (ListInUse()) {
+        SetTimer(g_wnd, kTimerApply, 1000, nullptr);
+        return;
+    }
+    std::unique_ptr<Scanned> s = std::move(g_scanned);
+    if (!s->ok) {
+        util::Log("games folder " + util::N(g_folder) + ": cannot be read now, the list stays as it is");
+        return;
+    }
+    std::set<int> pinned;
+    for (const auto& u : g_gameUpdating) pinned.insert(u.first);
+    rescan::Result r = rescan::Merge(g_games, s->games, s->busy, pinned, &g_scanMemory, GetTickCount64());
+    for (const auto& l : r.log) util::Log("games folder: " + l);
+    if (s->full)
+        util::Log("games folder: checked, " + std::to_string(r.games.size()) + " exe(s)" + (r.log.empty() ? ", no changes" : ""));
+
+    // Everything that points into the list moves along.
+    auto moved = [&r](int i) { return i >= 0 && i < (int)r.where.size() ? r.where[i] : -1; };
+    auto movedMap = [&moved](auto& m) {
+        auto old = std::move(m);
+        m.clear();
+        for (auto& kv : old)
+            if (moved(kv.first) >= 0) m[moved(kv.first)] = std::move(kv.second);
+    };
+    const std::wstring settingsExe = [] {
+        int c = (int)SendMessageW(g_sGame, CB_GETCURSEL, 0, 0);
+        int i = c >= 0 && c < (int)g_sGameIndex.size() ? g_sGameIndex[c] : -1;
+        return i >= 0 ? g_games[i].exe : std::wstring();
+    }();
+    const int settingsGame = IndexOfExe(settingsExe);
+    movedMap(g_gameUpdating);
+    movedMap(g_gameUpdErr);
+    g_run.game = moved(g_run.game);
+    bool formMoved = g_formGame >= 0 && g_formGame == g_hostPick;
+    g_hostPick = moved(g_hostPick);
+    g_formGame = formMoved ? g_hostPick : -1;  // the same form: what was typed there stays
+    g_games = std::move(r.games);
+    if (r.changed) {
+        g_hits.clear();  // they hold old indices; the repaint below makes new ones
+        FillSettingsGames();
+        for (size_t c = 0; c < g_sGameIndex.size(); ++c)
+            if (g_sGameIndex[c] >= 0 && g_sGameIndex[c] == moved(settingsGame)) SendMessageW(g_sGame, CB_SETCURSEL, c, 0);
+        if (g_screen == kHost) LayoutControls();
+        if (!r.added.empty()) {
+            std::wstring names;
+            for (const auto& n : r.added) names += (names.empty() ? L"" : L", ") + n;
+            g_status = "New in your games folder: " + util::N(names);
+        }
+    }
+    ReadVersionsAsync(s->full ? AllGames() : r.fresh);
+    if (r.again) SetTimer(g_wnd, kTimerFolder, 3000, nullptr);
+    InvalidateRect(g_wnd, nullptr, FALSE);
+}
+
 void Paint(HDC dc, const RECT& cr) {
     g_hits.clear();
     SetBkMode(dc, TRANSPARENT);
@@ -1855,7 +1989,11 @@ void DoAction(const Hit& h, bool dbl) {
             if (g_latest.empty() && !g_startupUpdate) StartCheck();
             break;
         case kPlay: StartGame(h.arg, g_games[h.arg].profile->playArgs, {}, "Playing"); break;
-        case kSettingsGame: StartGame(h.arg, L"", {}, g_games[h.arg].profile ? "Settings" : "Started"); break;
+        case kSettingsGame: {  // the second button: the game's own pre-launcher, or SWAT 4's expansion
+            const games::Profile* p = g_games[h.arg].profile;
+            StartGame(h.arg, p ? p->secondArgs : L"", {}, !p ? "Started" : *p->secondArgs ? "Playing" : "Settings");
+            break;
+        }
         case kUpdateGame: UpdateGame(h.arg); break;
         case kFilter:
             g_filter = h.arg;
@@ -2177,27 +2315,50 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         }
         case WM_VERSIONS: {
             std::unique_ptr<Versions> v((Versions*)lp);
-            if (wp < g_games.size()) {
-                g_games[wp].localVersion = v->local;
-                g_games[wp].latestVersion = v->latest;
-                g_games[wp].updateBlock = v->block;
+            int i = IndexOfExe(v->exe);
+            if (i >= 0) {
+                auto& g = g_games[i];
+                bool news = !g.checked || g.localVersion != v->local || g.latestVersion != v->latest || g.updateBlock != v->block;
+                g.localVersion = v->local;
+                g.latestVersion = v->latest;
+                g.updateBlock = v->block;
+                g.checked = true;
                 // the HOST form depends on the installed version (old exes get the old command lines)
-                if ((int)wp == g_hostPick && g_formGame == g_hostPick && g_formFresh != FormKind(g_games[wp])) {
+                if (i == g_hostPick && g_formGame == g_hostPick && g_formFresh != FormKind(g)) {
                     g_formGame = -1;
                     LayoutControls();
                 }
-                util::Log("version " + util::N(g_games[wp].file) + ": local '" + v->local + "', newest '" +
-                          v->latest + "'" + (v->block.empty() ? "" : ", cannot update: " + v->block));
+                if (news)
+                    util::Log("version " + util::N(g.file) + ": local '" + v->local + "', newest '" + v->latest + "'" +
+                              (v->block.empty() ? "" : ", cannot update: " + v->block));
             }
-            if (v->initial && --g_versionsPending == 0) {
-                // Background tests: TWOFLY_TEST_UPDATEGAME=<game id> presses UPDATE once all versions are known.
-                wchar_t id[32];
-                DWORD n = GetEnvironmentVariableW(L"TWOFLY_TEST_UPDATEGAME", id, 32);
-                if (n && n < 32) UpdateGame(FindInstalled(util::N(std::wstring(id, n))));
+            // Background tests: TWOFLY_TEST_UPDATEGAME=<game id> presses UPDATE once all versions are known.
+            static bool pressed = false;
+            if (!pressed && std::all_of(g_games.begin(), g_games.end(), [](const games::Game& g) { return g.checked; })) {
+                pressed = true;
+                std::wstring id = Env(L"TWOFLY_TEST_UPDATEGAME");
+                if (!id.empty()) UpdateGame(FindInstalled(util::N(id)));
             }
             InvalidateRect(h, nullptr, FALSE);
             return 0;
         }
+        case WM_FOLDER:  // copies come as a burst: one scan a moment later
+            if (!g_folderTimer) SetTimer(h, kTimerFolder, 1000, nullptr);
+            g_folderTimer = true;  // not again for every change, or a long copy would put the scan off
+            return 0;
+        case WM_SCANNED:
+            g_rescanning = false;
+            if (g_scanned) ((Scanned*)lp)->full |= g_scanned->full;  // the one that still waits
+            g_scanned.reset((Scanned*)lp);
+            ApplyScan();
+            if (g_rescanAgain) {
+                g_rescanAgain = false;
+                Rescan(false);
+            }
+            return 0;
+        case WM_ACTIVATEAPP:  // back in TwoFly: look at once, the folder watch may have missed something
+            if (wp && g_lastRescan && GetTickCount64() - g_lastRescan > 10000) Rescan(false);
+            break;
         case WM_GAMEUPDPROG: {
             std::unique_ptr<GameUpd> u((GameUpd*)lp);
             int i = IndexOfExe(u->exe);
@@ -2217,7 +2378,7 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 WIN32_FILE_ATTRIBUTE_DATA fa;
                 if (GetFileAttributesExW(g.exe.c_str(), GetFileExInfoStandard, &fa))
                     g.size = ((unsigned long long)fa.nFileSizeHigh << 32) | fa.nFileSizeLow;
-                ReadVersionsAsync(i, false);  // the card turns "Up to date" from the version the game now has
+                ReadVersionsAsync({i});  // the card turns "Up to date" from the version the game now has
             }
             InvalidateRect(h, nullptr, FALSE);
             return 0;
@@ -2230,7 +2391,7 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 g_status = "Done with " + util::N(g_run.name) + ". Welcome back!";
                 if (!g_steamProc) StartSteam();
             }
-            ReadVersionsAsync(g_run.game, false);  // it may have updated itself
+            ReadVersionsAsync({g_run.game});  // it may have updated itself
             LayoutControls();
             InvalidateRect(h, nullptr, FALSE);
             return 0;
@@ -2288,6 +2449,16 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 DestroyWindow(h);
             }
             if (wp == 2) InvalidateRect(h, nullptr, FALSE);  // the running time in the bar
+            if (wp == kTimerHourly) Rescan(true);
+            if (wp == kTimerFolder) {
+                KillTimer(h, kTimerFolder);
+                g_folderTimer = false;
+                Rescan(false);
+            }
+            if (wp == kTimerApply) {
+                KillTimer(h, kTimerApply);
+                ApplyScan();
+            }
             if (wp == 3) {
                 KillTimer(h, 3);
                 InvalidateRect(h, nullptr, FALSE);
@@ -2365,6 +2536,14 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
 
     LoadGames();
     FillSettingsGames();
+    // New games appear by themselves: a watch on the folder, a look when TwoFly gets the focus, and every hour
+    // also the versions. Tests: TWOFLY_RESCAN_SECONDS=<n> instead of an hour, TWOFLY_NOWATCH=1 for only that.
+    int every = _wtoi(Env(L"TWOFLY_RESCAN_SECONDS").c_str());
+    SetTimer(g_wnd, kTimerHourly, (every > 0 ? every : 3600) * 1000, nullptr);
+    if (Env(L"TWOFLY_NOWATCH") != L"1") {
+        g_lastRescan = GetTickCount64();
+        rescan::Watch(g_folder, g_wnd, WM_FOLDER);
+    }
     StartSteam();
     StartUpdate(false);  // on a thread: the splash shows at once
 

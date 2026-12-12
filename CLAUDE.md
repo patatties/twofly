@@ -26,6 +26,12 @@
 - Auto-update bij starten: `src/update.cpp`, incrementeel via `twofly-manifest.txt` in de laatste release (zie Releasen).
 - Mappen bij Peter: `OneDrive\games\TwoFly.exe` bovenaan, de games in `OneDrive\games\Games\` (CoD4 in
   `Games\CoD4 MW Online\`). TwoFly zoekt in `Games\` (twee niveaus) en naast zichzelf (een niveau).
+- Games die erbij komen of weggaan terwijl TwoFly open is (Peter, 2026-12-12): `src/rescan.cpp`. Een map-watch, een
+  blik als TwoFly weer de focus krijgt, en elk uur ook de versies en nieuwste releases. Altijd op een thread; de lijst
+  wordt pas vervangen als er geen dialoog, menu of keuzelijst open is. Alles wat een index in `g_games` bewaart moet
+  in `ApplyScan` (`src/main.cpp`) mee verhuizen; berichten van threads dragen het exe-pad, geen index. Een exe die
+  alleen online in OneDrive staat nooit openen. Een exe die nog gekopieerd wordt wacht; tijdelijke namen en
+  back-ups staan in `games::TemporaryName`. Een exe zonder profiel blijft gewoon zichtbaar met START.
 - TwoFly sluit of minimaliseert nooit door een actie; alleen de gebruiker sluit het venster. Een draaiende game
   staat in een balk onder de tabs (gevolgd via een job object). De Steam-worker blijft draaien naast een game.
 - Status alleen in `Documenten\My Games\TwoFly` (logs, cache, uitgepakte steam_api.dll, favorites.txt, host.ini,
@@ -45,7 +51,8 @@
   een update).
   Altijd met `TWOFLY_TEST_DATA=<tijdelijke map>` (in plaats van `My Games\TwoFly`), zodat een test Peters
   favorites.txt en twofly.ini niet raakt. Nep-Steam-lobby's: `TWOFLY_TEST_LOBBIES=<bestand>` (formaat in
-  `src/steamworker.cpp`). Een JOIN-screenshot schrijft de lijst ook als `<bestand.bmp>.txt`.
+  `src/steamworker.cpp`). Mapcontrole testen: `TWOFLY_GAMES_DIR=<tijdelijke map>` met `TWOFLY_RESCAN_SECONDS=<n>` in
+  plaats van een uur, en `TWOFLY_NOWATCH=1` om alleen die controle te testen. Een JOIN-screenshot schrijft de lijst ook als `<bestand.bmp>.txt`.
   Start bij een test nooit een game zonder dat de gebruiker erom vraagt.
   UPDATE testen: `TWOFLY_TEST_UPDATEGAME=<game id>` met `TWOFLY_TEST_PROFILE_ROOT=<tijdelijke map>` en
   `TWOFLY_TEST_LOCALAPPDATA=<tijdelijke map>`, altijd op een kopie van de game-exe in een tijdelijke map.

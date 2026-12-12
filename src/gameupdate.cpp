@@ -7,6 +7,8 @@
 //               brand.cpp, common/dat.cpp
 //   CoD2        cod2-online launcher/selfupdate.h (LauncherSelfUpdate, RebuildExe), launcher/update.h (UpdateCheck)
 //   FIFA 98     fifa98-online mod/launcher/launcher.c (self_update)
+//   SWAT 4      swat4-online src/launcher/update.cpp (SelfUpdate, ApplyMod, StageSingle, ApplySingle), pack.cpp
+//               (AppendToDat, ReplaceHead), brand.cpp, common/dat.cpp
 #include "gameupdate.h"
 
 #include <windows.h>
@@ -1388,6 +1390,7 @@ bool GeneralsRun(const games::Game& g, const Progress& progress, std::string* ms
 
 // ================================================================ CoD4 (cod4-online launcher + .dat)
 
+// The archive of CoD4 (.dat, tag "C4OD") and of SWAT 4 (.bin or behind the launcher in the exe, tag "SW4O").
 namespace dat {
 
 constexpr uint64_t kAlign = 4096;
@@ -1410,15 +1413,35 @@ std::string NormalisePath(const std::string& p) {
     return out;
 }
 
-bool Load(const std::wstring& path, std::vector<Entry>* entries) {
+// The 32 bytes that end at `end`: is that a whole trailer, and where is its index?
+bool Trailer(const File& f, uint64_t end, const std::string& tag, uint64_t* io, uint64_t* is) {
+    char t[32];
+    if (end < 32 || !f.Read(end - 32, t, 32) || memcmp(t, (tag + "IDX1").c_str(), 8) ||
+        memcmp(t + 24, (tag + "END1").c_str(), 8))
+        return false;
+    memcpy(io, t + 8, 8);
+    memcpy(is, t + 16, 8);
+    return *io < end && *is < end && *io + *is + 32 == end;
+}
+
+bool Load(const std::wstring& path, std::vector<Entry>* entries, const std::string& tag = "C4OD") {
     File f;
     if (!f.Open(path) || f.size < 32) return false;
-    char t[32];
-    if (!f.Read(f.size - 32, t, 32) || memcmp(t, "C4ODIDX1", 8) || memcmp(t + 24, "C4ODEND1", 8)) return false;
-    uint64_t io, is;
-    memcpy(&io, t + 8, 8);
-    memcpy(&is, t + 16, 8);
-    if (io + is + 32 != f.size || is > (256u << 20)) return false;
+    uint64_t io = 0, is = 0;
+    bool found = Trailer(f, f.size, tag, &io, &is);
+    if (!found && tag == "SW4O") {  // dat.cpp FindEnd: an interrupted update leaves loose bytes behind the trailer
+        const uint64_t chunk = 1u << 20, stop = f.size > 64 * chunk ? f.size - 64 * chunk : 0;
+        const std::string mark = tag + "END1";
+        std::string buf;
+        for (uint64_t hi = f.size; hi > stop && !found;) {
+            uint64_t lo = hi - stop > chunk ? hi - chunk : stop;
+            if (!f.ReadStr(lo, (size_t)(std::min<uint64_t>(hi + 7, f.size) - lo), &buf)) return false;
+            for (size_t p = buf.rfind(mark); p != std::string::npos && !found; p = p ? buf.rfind(mark, p - 1) : std::string::npos)
+                found = Trailer(f, lo + p + 8, tag, &io, &is);
+            hi = lo;
+        }
+    }
+    if (!found || is > (256u << 20)) return false;
     std::string b;
     if (!f.ReadStr(io, (size_t)is, &b) || b.size() < 4) return false;
     const char *p = b.data(), *e = p + b.size();
@@ -1443,7 +1466,7 @@ bool Load(const std::wstring& path, std::vector<Entry>* entries) {
     return true;
 }
 
-std::string Serialise(const std::vector<Entry>& entries, uint64_t indexOffset) {
+std::string Serialise(const std::vector<Entry>& entries, uint64_t indexOffset, const std::string& tag) {
     std::string out;
     auto put = [&](const void* v, size_t n) { out.append((const char*)v, n); };
     uint32_t c = (uint32_t)entries.size();
@@ -1456,17 +1479,18 @@ std::string Serialise(const std::vector<Entry>& entries, uint64_t indexOffset) {
         put(&e.size, 8);
     }
     uint64_t is = out.size();
-    out += "C4ODIDX1";
+    out += tag + "IDX1";
     put(&indexOffset, 8);
     put(&is, 8);
-    out += "C4ODEND1";
+    out += tag + "END1";
     return out;
 }
 
 // pack.cpp AppendToDat: new data blocks plus a whole new index at the end (the old index stays valid until then)
-int Append(const std::wstring& datPath, const std::vector<std::pair<std::string, std::wstring>>& files) {
+int Append(const std::wstring& datPath, const std::vector<std::pair<std::string, std::wstring>>& files,
+           const std::string& tag = "C4OD") {
     std::vector<Entry> entries;
-    if (!Load(datPath, &entries)) return 1;
+    if (!Load(datPath, &entries, tag)) return 1;
     HANDLE out = CreateFileW(datPath.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
                              FILE_ATTRIBUTE_NORMAL, nullptr);
     if (out == INVALID_HANDLE_VALUE) return 2;
@@ -1502,7 +1526,7 @@ int Append(const std::wstring& datPath, const std::vector<std::pair<std::string,
         pos += size;
     }
     pad();
-    std::string idx = Serialise(entries, pos);
+    std::string idx = Serialise(entries, pos, tag);
     DWORD written = 0;
     BOOL ok = ::WriteFile(out, idx.data(), (DWORD)idx.size(), &written, nullptr);
     FlushFileBuffers(out);
@@ -1777,6 +1801,198 @@ bool Cod4Run(const games::Game& g, const Progress& progress, std::string* msg) {
             }
     }
     WriteWhole(myGames + L"\\mod-version.txt", m.version);
+    *msg = "updated to " + m.version;
+    return true;
+}
+
+// ================================================================ SWAT 4 (swat4-online: one exe, or exe + .bin)
+
+constexpr uint64_t kSwatHead = 4u << 20;  // dat.h kHeadSize: the launcher's part of a one-file exe, zero padded
+
+std::wstring Swat4Profile() { return ProfileRoot() + L"\\SWAT 4"; }
+
+bool Swat4Single(const std::wstring& exe) {
+    std::vector<dat::Entry> e;
+    return dat::Load(exe, &e, "SW4O");
+}
+// The file that holds the game: the exe itself, or "<exe name>.bin" next to it.
+std::wstring Swat4Container(const std::wstring& exe) {
+    return Swat4Single(exe) ? exe : exe.substr(0, exe.find_last_of(L'.')) + L".bin";
+}
+
+// SWAT4ONLINE_VERSION in the launcher and in swat4online.dll: the only "<n>.<n>.<n>" that is a text of its own (zero
+// bytes on both sides). More than one different: not sure, so "".
+std::string Swat4VersionIn(const std::string& b) {
+    auto digit = [](char c) { return c >= '0' && c <= '9'; };
+    std::string found;
+    for (size_t i = 1; i + 5 < b.size(); ++i) {
+        if (b[i - 1] != 0 || !digit(b[i])) continue;
+        size_t j = i;
+        while (j < b.size() && j - i < 12 && (digit(b[j]) || b[j] == '.')) ++j;
+        if (j >= b.size() || b[j] != 0) continue;
+        std::string v = b.substr(i, j - i);
+        int dots = (int)std::count(v.begin(), v.end(), '.');
+        if (dots == 2 && digit(v.back()) && v.find("..") == std::string::npos && v != found) {
+            if (!found.empty()) return {};
+            found = v;
+        }
+        i = j;
+    }
+    return found;
+}
+
+std::string Swat4LauncherVersion(const std::wstring& exe) {
+    File f;
+    std::string head;
+    if (!f.Open(exe) || !f.ReadStr(0, (size_t)std::min(f.size, kSwatHead), &head)) return {};
+    return Swat4VersionIn(head);
+}
+
+// The launcher and the mod each have a version; an update is due when either is behind, so the older one counts.
+std::string Swat4LocalVersion(const std::wstring& exe) {
+    std::string own = Swat4LauncherVersion(exe);
+    std::wstring bin = Swat4Container(exe);
+    std::vector<dat::Entry> index;
+    if (own.empty() || !Exists(bin) || CloudOnly(bin) || !dat::Load(bin, &index, "SW4O")) return own;
+    File f;
+    f.Open(bin);
+    std::string dll;
+    for (const auto& e : index)
+        if (e.path == "__mod__\\swat4online.dll" && e.size < (64u << 20) && f.ReadStr(e.offset, (size_t)e.size, &dll)) {
+            std::string mod = Swat4VersionIn(dll);
+            if (!mod.empty() && games::CompareVersions(mod, own) < 0) return mod;
+        }
+    return own;
+}
+
+// pack.cpp ReplaceHead, through a handle nobody else shares. The old bytes go back when writing fails.
+bool Swat4WriteHead(HANDLE h, const std::string& head, const std::string& before) {
+    auto put = [h](const std::string& d) {
+        LARGE_INTEGER zero{};
+        DWORD w = 0;
+        return SetFilePointerEx(h, zero, nullptr, FILE_BEGIN) && ::WriteFile(h, d.data(), (DWORD)d.size(), &w, nullptr) &&
+               w == d.size() && FlushFileBuffers(h);
+    };
+    if (put(head)) return true;
+    put(before);
+    return false;
+}
+
+bool Swat4Run(const games::Game& g, const Progress& progress, std::string* msg) {
+    const std::wstring home = Swat4Profile(), stage = home + L"\\update-staging", bin = Swat4Container(g.exe);
+    const bool single = bin == g.exe;
+    // The launcher has ended by then: the game itself runs from its cache.
+    for (const wchar_t* p : {L"\\cache\\Content\\System\\Swat4.exe", L"\\cache\\ContentExpansion\\System\\Swat4X.exe"})
+        if (RunningFrom(home + p)) return *msg = "the game is still running: close it first", false;
+    std::vector<dat::Entry> index;
+    if (!dat::Load(bin, &index, "SW4O")) return *msg = "the game data cannot be read", false;
+    if (single)
+        for (const auto& e : index)
+            if (e.offset < kSwatHead) return *msg = "not a one-file SWAT 4 exe", false;
+
+    std::string text;
+    Cod4Manifest m;  // the same lines as CoD4's: version, file, launcher
+    const std::string kAsset = "https://github.com/patatties/swat4-online/releases/latest/download/";
+    if (!HttpGet(kAsset + "mod-manifest.txt", &text, 64 * 1024, nullptr) || !Cod4Parse(text, &m))
+        return *msg = "no update information from GitHub", false;
+    progress(5);
+    const std::string local = Swat4LauncherVersion(g.exe);
+    if (local.empty()) return *msg = "the version of this exe is unknown", false;
+    Log("SWAT 4: launcher " + local + ", release " + m.lVersion + ", mod " + m.version + (single ? ", one exe" : ", exe + .bin"));
+    if (games::CompareVersions(m.version, local) < 0) return *msg = "already newer than the newest release", true;
+
+    // 1. Download and check everything that differs.
+    std::string launcher;
+    const bool needLauncher = !m.lVersion.empty() && games::CompareVersions(local, m.lVersion) < 0;
+    if (needLauncher && (!HttpGet(kAsset + m.lAsset, &launcher, 64u << 20, nullptr, Span(progress, 5, 45, m.lSize)) ||
+                         launcher.size() != m.lSize || ShaHex(launcher) != m.lSha))
+        return *msg = "launcher download failed or its hash is wrong", false;
+    File data;
+    if (!data.Open(bin)) return *msg = "the game data cannot be read", false;
+    MkDirs(stage);
+    struct Cleanup {
+        std::wstring dir;
+        ~Cleanup() { RemoveTree(dir); }
+    } cleanup{stage};
+    std::vector<std::pair<std::string, std::wstring>> files;
+    for (const auto& f : m.files) {
+        std::string body;
+        bool same = false;
+        for (const auto& e : index)
+            if (e.path == f.path && e.size == f.size && e.size <= (256u << 20) &&
+                data.ReadStr(e.offset, (size_t)e.size, &body) && ShaHex(body) == f.sha)
+                same = true;
+        if (same) continue;
+        if (!HttpGet(kAsset + f.asset, &body, 64u << 20, nullptr, Span(progress, 45, 75, f.size)) ||
+            body.size() != f.size || ShaHex(body) != f.sha)
+            return *msg = "download failed or its hash is wrong: " + f.asset, false;
+        std::wstring to = stage + L"\\" + util::W(f.asset);
+        if (!WriteWhole(to, body)) return *msg = "cannot write to " + util::N(stage), false;
+        files.emplace_back(f.path, to);
+    }
+    // 2. The launcher gets the icon of the user's own game.
+    std::string head;
+    if (needLauncher) {
+        const std::wstring fresh = stage + L"\\launcher.exe", icon = stage + L"\\icon.exe";
+        if (!WriteWhole(fresh, launcher)) return *msg = "cannot write to " + util::N(stage), false;
+        std::string game;
+        for (const auto& e : index)
+            if (e.path == "content\\system\\swat4.exe" && e.size <= (256u << 20) &&
+                data.ReadStr(e.offset, (size_t)e.size, &game) && WriteWhole(icon, game) && BrandWithIcon(icon, fresh) != 0)
+                Log("setting the icon failed, the launcher works without the game's icon");
+        head = ReadWhole(fresh);
+        if (head.size() < 2 || head.compare(0, 2, "MZ") || (single && head.size() > kSwatHead))
+            return *msg = "the new launcher cannot be used", false;
+        if (single) head.resize((size_t)kSwatHead, '\0');
+    }
+    data.Close();
+    if (!needLauncher && files.empty()) return *msg = "already up to date", true;
+    progress(80);
+
+    // 3. Apply. Nobody else may have the file open (OneDrive or a virus scanner can hold it for a moment).
+    HANDLE h = INVALID_HANDLE_VALUE;
+    for (int i = 0; i < 20 && h == INVALID_HANDLE_VALUE; ++i) {
+        if (i) Sleep(250);
+        h = CreateFileW(bin.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+    }
+    if (h == INVALID_HANDLE_VALUE) return *msg = "the game file is in use: close the game and try again", false;
+    LARGE_INTEGER was{};
+    GetFileSizeEx(h, &was);
+    CloseHandle(h);
+    auto undo = [&] {  // everything new is behind the old end of the file
+        HANDLE u = CreateFileW(bin.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+        bool ok = u != INVALID_HANDLE_VALUE && SetFilePointerEx(u, was, nullptr, FILE_BEGIN) && SetEndOfFile(u);
+        if (u != INVALID_HANDLE_VALUE) CloseHandle(u);
+        if (!ok) Log("could not take back the added files (SWAT 4 reads past them)");
+    };
+    if (!files.empty())
+        if (int rc = dat::Append(bin, files, "SW4O")) {
+            undo();
+            return *msg = "updating the game data failed (code " + std::to_string(rc) + ")", false;
+        }
+    progress(90);
+    if (needLauncher && single) {
+        std::string before;
+        File f;
+        bool ok = f.Open(bin) && f.ReadStr(0, (size_t)kSwatHead, &before);
+        f.Close();
+        h = ok ? CreateFileW(bin.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr) : INVALID_HANDLE_VALUE;
+        ok = h != INVALID_HANDLE_VALUE && Swat4WriteHead(h, head, before);
+        if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+        if (!ok) {
+            undo();
+            return *msg = "cannot put the new launcher in place", false;
+        }
+    } else if (needLauncher) {
+        const std::wstring fresh = g.exe + L".new";
+        std::string why = "cannot write the new launcher next to the old one";
+        if (!WriteWhole(fresh, head) || !SwapIn(g.exe, fresh, g.exe + L".old", MOVEFILE_REPLACE_EXISTING, &why)) {
+            undo();
+            return *msg = why, false;
+        }
+    }
+    if (!single) WriteWhole(home + L"\\mod-version.txt", m.version);  // as ApplyMod does
+    Log("SWAT 4: launcher " + std::string(needLauncher ? "replaced, " : "kept, ") + std::to_string(files.size()) + " mod file(s) added");
     *msg = "updated to " + m.version;
     return true;
 }
@@ -2550,6 +2766,10 @@ std::string Blocker(const games::Game& g) {
     } else if (id == "cod2") {
         C2Payload p;
         if (!C2Open(g.exe, p)) return "not a one-file exe";
+    } else if (id == "swat4") {
+        std::wstring bin = Swat4Container(g.exe);
+        if (!Exists(bin)) return "the .bin next to the exe is missing";
+        if (CloudOnly(bin)) return "the .bin is only online in OneDrive";
     }
     return {};
 }
@@ -2576,6 +2796,7 @@ std::string LocalVersion(const games::Game& g) {
         return own;
     }
     if (id == "cod2") return Cod2LocalVersion(g);
+    if (id == "swat4") return Swat4LocalVersion(g.exe);
     if (id == "fifa98") return FifaExeVersion(g.exe);
     return {};
 }
@@ -2594,6 +2815,7 @@ bool Run(const games::Game& g, const std::function<void(int)>& progress, std::st
         else if (id == "cod4") ok = Cod4Run(g, progress, msg);
         else if (id == "cod2") ok = Cod2Run(g, progress, msg);
         else if (id == "fifa98") ok = FifaRun(g, progress, msg);
+        else if (id == "swat4") ok = Swat4Run(g, progress, msg);
         else *msg = "no updater for this game";
     } catch (const std::exception& e) {
         *msg = std::string("internal error: ") + e.what();

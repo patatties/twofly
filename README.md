@@ -7,12 +7,14 @@ TwoFly does not contain or ship any games: you bring your own. It knows these ex
 [cod4-online](https://github.com/patatties/cod4-online), [cod2-online](https://github.com/patatties/cod2-online),
 [death-rally-online](https://github.com/patatties/death-rally-online),
 [generals-zero-hour-online](https://github.com/patatties/generals-zero-hour-online),
-[gta2-online](https://github.com/patatties/gta2-online) and [fifa98-online](https://github.com/patatties/fifa98-online).
+[gta2-online](https://github.com/patatties/gta2-online), [fifa98-online](https://github.com/patatties/fifa98-online)
+and [swat4-online](https://github.com/patatties/swat4-online). Any other exe shows up too, with only a START button.
 
 The opening screen is a tribute to the TwoFly CD-ROM from the nineties. After "I accept" there are four tabs:
 
 - **GAMES**: every game in the folder, its version against the newest GitHub release, PLAY (start without the
-  game's own pre-launcher), Settings (open the game's own pre-launcher) and UPDATE when an update is ready:
+  game's own pre-launcher), Settings (open the game's own pre-launcher; for SWAT 4: Expansion, which starts The
+  Stetchkov Syndicate) and UPDATE when an update is ready:
   TwoFly then updates the game itself (progress on the card, the game is never started), exactly like the game's
   own updater would (`src/gameupdate.cpp`).
 - **JOIN**: one list of Steam lobbies, LAN games and internet servers of all games, with a game filter and a
@@ -36,6 +38,11 @@ TwoFly never closes or minimises itself. While a game runs, a bar under the tabs
 started and for how long; the lists stay live. TwoFly follows the whole process tree of a game (a job object), so
 stub exes that hand over to the real game (CoD4 launcher -> iw3mp.exe, Generals launcher) are tracked correctly.
 
+Games that you add to the games folder while TwoFly is open appear by themselves, and removed ones disappear:
+TwoFly watches the folder, looks again when you come back to it, and every hour checks the folder and the newest
+releases. An exe that is still being copied waits until it is complete, temporary and backup copies (`.old`, `.new`,
+`.bak`, `-old`, ...) are skipped, and a game that is only online in OneDrive is listed without downloading it.
+
 TwoFly does not change the games. It starts their exe with the command line each game already understands.
 
 ## Use
@@ -44,7 +51,7 @@ Folder layout (as in `OneDrive\games`):
 
 ```
 TwoFly.exe
-Games\CoD2Online.exe, DeathRally.exe, FIFA98.exe, generals.exe, GTA2.exe
+Games\CoD2Online.exe, DeathRally.exe, FIFA98.exe, generals.exe, GTA2.exe, SWAT 4.exe
 Games\CoD4 MW Online\CoD4 MW 1.7.exe
 ```
 
@@ -63,10 +70,11 @@ TwoFly updates itself at start from the latest GitHub release of this repo (see 
 | Window | `src/main.cpp` | Win32, self-drawn, DPI aware. Opening screen, tabs, game cards, server list, host form, settings |
 | Games | `src/games.cpp` | Built-in profile per game (exe pattern, repo, Steam lobby tag, play/join/host command lines, log folders, version file), folder scan, version from the exe or My Games, newest release from the GitHub API (cached 15 min), host form fields and command lines, address joins |
 | Steam | `src/steamworker.cpp` | `TwoFly.exe --steam-worker` runs as a child process as Spacewar (AppID 480, like the games), lists the lobbies of every game tag plus friends' lobbies and their "connect" string, and prints them as lines. Read-only (no lobby, no rich presence, no networking), so it keeps running next to a game |
+| Games folder | `src/rescan.cpp` | What a new scan changes in the list (added, removed, renamed, changed, still being copied) and the watch on the folder |
 | JOIN list | `src/join.cpp` | The columns and filters per game (one table), cell texts, sorting, filtering, column widths, twofly.ini [join.<game>] |
 | LAN / internet | `src/servers.cpp` | CoD4 and CoD2 master servers and LAN (Quake 3 `getservers`/`getinfo`), GTA2 Online LAN query, Death Rally and Generals LAN announcements (listen only), favourites file |
 | Self-update | `src/update.cpp` | Incremental: `twofly-manifest.txt` of the latest release lists every file with SHA-256 and size; only what differs is downloaded, the exe is swapped via `.new`/`.old` and TwoFly restarts |
-| Game updates | `src/gameupdate.cpp` | UPDATE per game, the same downloads, checks and result as its own updater: GTA2 / Death Rally (release zip, mod DLLs kept in `My Games\<game>\update\<v>`, archive in the exe rewritten), Generals (`zh-online-<v>.pak` kept in `update\`, exe pak rewritten), CoD4 (`mod-manifest.txt`: launcher, mod files appended to the `.dat`, CoD4x in My Games), CoD2 (`manifest.json`: launcher stub rebuilt into the exe, mod in `%LOCALAPPDATA%\CoD2-Online\mod\<v>`), FIFA 98 (`FIFA98.exe --update-only` hidden: patch build from 0.3.0, full build from 0.4.0; older patch builds get the exe from the release; an older full build must be replaced once by hand, the release exe is only the patch build and never overwrites it). All or nothing; a running game is never touched |
+| Game updates | `src/gameupdate.cpp` | UPDATE per game, the same downloads, checks and result as its own updater: GTA2 / Death Rally (release zip, mod DLLs kept in `My Games\<game>\update\<v>`, archive in the exe rewritten), Generals (`zh-online-<v>.pak` kept in `update\`, exe pak rewritten), CoD4 (`mod-manifest.txt`: launcher, mod files appended to the `.dat`, CoD4x in My Games), CoD2 (`manifest.json`: launcher stub rebuilt into the exe, mod in `%LOCALAPPDATA%\CoD2-Online\mod\<v>`), FIFA 98 (`FIFA98.exe --update-only` hidden: patch build from 0.3.0, full build from 0.4.0; older patch builds get the exe from the release; an older full build must be replaced once by hand, the release exe is only the patch build and never overwrites it), SWAT 4 (`mod-manifest.txt`: launcher with the game's icon into the first 4 MB of the exe, mod files appended to the archive behind it, or both next to each other as exe and `.bin`). All or nothing; a running game is never touched |
 | Feedback | `src/feedback.cpp` | Message plus zipped logs (last 1 MB per file, Windows `tar.exe`) to a Discord webhook |
 
 JOIN columns and filters per game (`src/join.cpp`, only what the game really sends):
@@ -80,11 +88,12 @@ JOIN columns and filters per game (`src/join.cpp`, only what the game really sen
 | Generals | name, map, cash, superweapons, players, bots, status, pw, friend, source | Map, Starting cash, Superweapons, Status, Not full, No password | LAN announce and its options string (name and password from 0.9.8); over Steam only the online lobby and hosting friends, without details |
 | GTA2 | name, map, game type, players, started, pw, version, friend, source | Map, Game type, Started, Version, Not full, No password | LAN answer (no game type), Steam lobby |
 | FIFA 98 | host, match type, players, version, friend, source | Match type, Version, Not full | Steam lobby |
+| SWAT 4 | host, game (SWAT 4 or Stetchkov Syndicate), version, friend, source | Game, Version | Steam lobby, which says no name, map or players; LAN games are not listed |
 
 An empty cell means the game did not say. Ping and the on/off filters never hide a row that does not know the value.
 
 Steam lobby tags: `game=cod4online`, `game=cod2online`, `game=death-rally-online`, `game=gta2-online`,
-`game=fifa98-online`, and `gzh_room=1` for Generals (friends' rich presence `-steamJoin <account>`).
+`game=fifa98-online`, `game=swat4online`, and `gzh_room=1` for Generals (friends' rich presence `-steamJoin <account>`).
 
 What each game can do from TwoFly today:
 
@@ -94,8 +103,9 @@ What each game can do from TwoFly today:
 | CoD2 | yes | yes (Activision master) | `+connect ip:port` | `+connect_lobby` | LAN (`--lan`, `steam_host 0`) or Steam (`--steam`, `steam_host 1`, `steam_friendsonly`), all fields, no invite-only |
 | GTA2 | yes (G2D1 query) | no | `-N` + `GTA2_NET_JOIN=lan:ip` | `-N` + `GTA2_NET_JOIN=steam:id` | `-N` + `GTA2_NET_AUTO=host`, `GTA2_NET_PROTO`, `_WHO`, `_NAME`, `_PASS`, `_MAP`, `_TYPE`, `_LIMIT`, `_TIME`, `_SPEED`, `_COPS`, `_BOTS` (0.4.88+; older: password only, network as last chosen in GTA2) |
 | Death Rally | yes (listens to adverts) | no | `+connect ip[:port] [-password]` (0.6.0+) | `+connect_lobby` (`-password` for locked lobbies) | `-host lan\|steam -who all\|friends\|private -name -password -races -money -weapons -tracks` (0.6.0+) |
-| Generals | yes (listens to announces, 11 s) | no | no (opens the game) | `-steamJoin` | no |
+| Generals | yes (listens to announces, 11 s) | no | `-join ip [-password]` (0.9.8+; older: opens the game) | `-steamJoin` | `-host lan\|online -who all\|friends -gameName -hostMap -players -startingCash -superweapons -password` (0.9.8+, not released yet; older: no) |
 | FIFA 98 | no | no | `-join lan:ip` (0.3.0+) | `-join steam:<lobby>` (0.3.0+) | `-host lan\|steam -who all\|friends -name` (0.3.0+), `-who private` (0.4.0+) |
+| SWAT 4 | no | no | no | opens the right game (`--swat4`, `--tss`); pick the lobby under Join Game there | no: opens the chosen game, host in its own menu |
 
 Test switches: `TWOFLY_GAMES_DIR=<folder>`, `TWOFLY_TAB=games|join|host|settings`,
 `TWOFLY_SOURCE=all|steam|lan|internet|favorites`, `TWOFLY_HOSTGAME=<game id>`, `TWOFLY_TESTMODE=1` (no focus),
@@ -106,7 +116,9 @@ Test switches: `TWOFLY_GAMES_DIR=<folder>`, `TWOFLY_TAB=games|join|host|settings
 `TWOFLY_JOIN_GAME=<game id|all>`, `TWOFLY_SORT=<column>[:d]` and `TWOFLY_JOIN_FILTER=<key>=<value>;...` (JOIN game,
 sort and filters for a test; keys as in `ColKey` and `Toggles` in `src/join.cpp`, plus `search`; the Dutch names of 0.2.3 still work), `TWOFLY_TEST_DATA=<folder>` (replaces
 `Documents\My Games\TwoFly`, so a test never touches the real favourites and settings), `TWOFLY_TEST_LOBBIES=<file>`
-(made-up Steam lobbies instead of Steam, format in `src/steamworker.cpp`), `TWOFLY_TEST_UPDATEGAME=<game id>` (presses UPDATE on that card once the versions are known),
+(made-up Steam lobbies instead of Steam, format in `src/steamworker.cpp`),
+`TWOFLY_RESCAN_SECONDS=<n>` (the hourly check of the games folder every n seconds), `TWOFLY_NOWATCH=1` (only that
+check, no folder watch), `TWOFLY_TEST_UPDATEGAME=<game id>` (presses UPDATE on that card once the versions are known),
 `TWOFLY_TEST_PROFILE_ROOT=<folder>` (replaces `Documents\My Games` for the games' profiles) and
 `TWOFLY_TEST_LOCALAPPDATA=<folder>` (replaces `%LOCALAPPDATA%` for CoD2) keep update tests away from real profiles.
 
@@ -124,9 +136,9 @@ redistributable, as in the game repos.
 
 ## Not yet
 
-- LAN/IP joins for Generals (TwoFly opens the game and you pick the game in its own list), and Steam/IP joins
-  for game versions older than the ones named in the table.
-- Hosting from the form for Generals: chosen in the game.
-- Invite-only for CoD2 and GTA2 (CoD4, Death Rally and FIFA 98 0.4.0 have it).
+- LAN/IP joins and hosting from the form for Generals before 0.9.8 (that version is not released yet), and Steam/IP
+  joins for game versions older than the ones named in the table.
+- SWAT 4: its LAN list, joining straight into a game and hosting from the form; the game has no switches for them yet.
+- Invite-only for CoD2, GTA2 and Generals (CoD4, Death Rally and FIFA 98 0.4.0 have it).
 - Internet server lists for the games without a master server (they use Steam lobbies), and FIFA 98's LAN list.
 - UPDATE for a full FIFA98.exe older than 0.4.0: replace it once by a new full build, which then updates itself.

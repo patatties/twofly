@@ -13,6 +13,8 @@
 //   FIFA 98            "FIFA98.exe --update-only", hidden, exit code: patch build from 0.3.0, full build from 0.4.0.
 //                      Older patch builds: FIFA98.exe from the latest release (.new/.old). Older full builds are
 //                      refused: the release asset is the patch build and cannot replace them
+//   SWAT 4             launcher and mod files from mod-manifest.txt into the one-file exe (its first 4 MB and its
+//                      archive), or into the exe and the .bin next to it
 // All or nothing: everything is downloaded and checked first; a failure leaves the game as it was.
 //
 // Test overrides: TWOFLY_TEST_PROFILE_ROOT (instead of Documents\My Games, also for Death Rally's

@@ -20,7 +20,7 @@ struct Row : servers::Server {
 
 enum Col {
     kGame, kName, kMap, kMode, kMod, kPlayers, kBots, kPing, kPass, kRaces, kMoney, kWeapons, kSuper, kStatus,
-    kVersion, kFriend, kSource, kColCount, kNoCol = -1
+    kVersion, kFriend, kSource, kEdition, kColCount, kNoCol = -1
 };
 
 enum FilterKind {

@@ -8,6 +8,7 @@
 //   only listens, on the highest free port of that range.
 // - Generals Zero Hour: hosts in the LAN lobby broadcast MSG_GAME_ANNOUNCE (XOR-coded) every 10 s to UDP 8086;
 //   TwoFly listens there (SO_REUSEADDR) for 11 s.
+// - SWAT 4: answers only the LAN search of the game itself, in a form its project does not describe: not listed.
 // - FIFA 98: IPX-over-UDP SAP only says "a game exists" (no name, no join switch): not listed.
 #include <windows.h>
 
@@ -33,6 +34,7 @@ struct Server {
     int races = -1, weapons = -1;  // Death Rally: number of races, weapons on (1) or off (0)
     int money = -1;              // Death Rally and Generals: starting money
     int superLimit = -1;         // Generals: superweapons limited (1) or not (0)
+    std::string edition;         // SWAT 4: "swat4" or "tss" (its expansion), as the lobby's title
     std::string status;          // id: "open", "full", "busy", "lobby"; GTA2: started "yes" / "no" (join.cpp shows it)
 };
 

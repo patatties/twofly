@@ -39,6 +39,10 @@ const std::vector<Profile>& Profiles() {
         {"fifa98", L"FIFA 98 Online", L"FIFA98*.exe", "fifa98-online", "game", "fifa98-online", L"",
          L"", L"", L"Starts FIFA 98 right in the lobby of your own match.",  // join: SteamJoinArgs (0.3.0)
          L"FIFA 98\\logs;FIFA 98;@", L"FIFA 98\\version.txt"},
+        // No join or host switches yet (0.1.2): TwoFly opens the game, the rest happens in its own menu.
+        {"swat4", L"SWAT 4 Online", L"SWAT 4*.exe", "swat4-online", "game", "swat4online", L"--swat4",
+         L"", L"--swat4", L"Starts SWAT 4: host a game in its own menu.", L"SWAT 4\\logs", nullptr, nullptr,
+         L"Expansion", L"--tss"},
     };
     return p;
 }
@@ -49,19 +53,50 @@ const Profile* ById(const std::string& id) {
     return nullptr;
 }
 
-namespace {
-
-void AddExe(std::vector<Game>& out, const std::wstring& dir, const WIN32_FIND_DATAW& fd) {
-    std::wstring file = fd.cFileName;
+bool TemporaryName(const std::wstring& file) {
     std::wstring lower = file;
     std::transform(lower.begin(), lower.end(), lower.begin(), ::towlower);
-    if (lower.rfind(L"twofly", 0) == 0) return;
-    if (lower.find(L".old") != std::wstring::npos || lower.find(L".new") != std::wstring::npos) return;
+    if (lower.rfind(L"~", 0) == 0 || lower.rfind(L".", 0) == 0) return true;
+    for (const wchar_t* k : {L".old", L".new", L".bak", L".tmp", L".temp", L".part", L".backup", L"-old.", L"_old.",
+                             L"-new.", L"_new.", L"-bak.", L"_bak.", L"-backup.", L"_backup.", L" backup."})
+        if (lower.find(k) != std::wstring::npos) return true;
+    return false;
+}
+
+bool CardOrder(const Game& a, const Game& b) {
+    if (!!a.profile != !!b.profile) return a.profile != nullptr;
+    return _wcsicmp(a.name.c_str(), b.name.c_str()) < 0;
+}
+
+namespace {
+
+constexpr DWORD kNotHere = FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS | FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_OFFLINE;
+
+// Another program has the file open for writing: it is still being copied (Windows sets the full size of a
+// copy at once, so the size says nothing). Never asked of a cloud-only file. Opening reads nothing.
+bool BeingWritten(const std::wstring& exe) {
+    HANDLE h = CreateFileW(exe.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                           FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h != INVALID_HANDLE_VALUE) {
+        CloseHandle(h);
+        return false;
+    }
+    return GetLastError() == ERROR_SHARING_VIOLATION;
+}
+
+void AddExe(std::vector<Game>& out, const std::wstring& dir, const WIN32_FIND_DATAW& fd, std::vector<std::wstring>* busy) {
+    std::wstring file = fd.cFileName;
+    if (_wcsnicmp(file.c_str(), L"twofly", 6) == 0 || TemporaryName(file)) return;
     Game g;
     g.exe = dir + L"\\" + file;
     g.file = file;
     g.size = (static_cast<unsigned long long>(fd.nFileSizeHigh) << 32) | fd.nFileSizeLow;
-    g.cloudOnly = (fd.dwFileAttributes & (FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS | FILE_ATTRIBUTE_OFFLINE)) != 0;
+    g.time = (static_cast<unsigned long long>(fd.ftLastWriteTime.dwHighDateTime) << 32) | fd.ftLastWriteTime.dwLowDateTime;
+    g.cloudOnly = (fd.dwFileAttributes & kNotHere) != 0;
+    if (!g.cloudOnly && (g.size == 0 || BeingWritten(g.exe))) {
+        if (busy) busy->push_back(g.exe);
+        return;
+    }
     for (const auto& p : Profiles())
         if (PathMatchSpecW(file.c_str(), p.pattern)) {
             g.profile = &p;
@@ -71,21 +106,27 @@ void AddExe(std::vector<Game>& out, const std::wstring& dir, const WIN32_FIND_DA
     out.push_back(g);
 }
 
-void ScanDir(std::vector<Game>& out, const std::wstring& dir, int depth, bool skipGames) {
+// false: the folder is there but cannot be listed (or, for the top folder, is not there).
+bool ScanDir(std::vector<Game>& out, const std::wstring& dir, int depth, bool skipGames, std::vector<std::wstring>* busy) {
     WIN32_FIND_DATAW fd;
     HANDLE h = FindFirstFileW((dir + L"\\*").c_str(), &fd);
-    if (h == INVALID_HANDLE_VALUE) return;
+    if (h == INVALID_HANDLE_VALUE) {
+        DWORD e = GetLastError();
+        return !skipGames && (e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND);
+    }
+    bool ok = true;
     do {
         std::wstring n = fd.cFileName;
         if (n == L"." || n == L"..") continue;
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
             if (skipGames && _wcsicmp(n.c_str(), L"Games") == 0) continue;  // scanned on its own, deeper
-            if (depth > 0) ScanDir(out, dir + L"\\" + n, depth - 1, false);
+            if (depth > 0) ok = ScanDir(out, dir + L"\\" + n, depth - 1, false, busy) && ok;
         } else if (n.size() > 4 && _wcsicmp(n.c_str() + n.size() - 4, L".exe") == 0) {
-            AddExe(out, dir, fd);
+            AddExe(out, dir, fd, busy);
         }
     } while (FindNextFileW(h, &fd));
     FindClose(h);
+    return ok;
 }
 
 std::string ToLower(std::string s) {
@@ -147,7 +188,7 @@ std::string LatestRelease(const std::string& repo) {
     std::string text = util::ReadFile(path);
     long long now = (long long)std::time(nullptr);
     // lines: repo<TAB>unix time<TAB>tag
-    std::string out, keep;
+    std::string out, keep, last;
     size_t pos = 0;
     while (pos < text.size()) {
         size_t e = text.find('\n', pos);
@@ -158,7 +199,8 @@ std::string LatestRelease(const std::string& repo) {
         if (t1 == std::string::npos || t2 == std::string::npos) continue;
         if (line.substr(0, t1) == repo) {
             long long when = std::atoll(line.substr(t1 + 1, t2 - t1 - 1).c_str());
-            if (now - when < 15 * 60) return line.substr(t2 + 1);
+            last = line.substr(t2 + 1);
+            if (now - when < 15 * 60) return last;
             continue;
         }
         keep += line + "\n";
@@ -166,7 +208,7 @@ std::string LatestRelease(const std::string& repo) {
     std::string body;
     if (!util::HttpsGet(L"api.github.com", L"/repos/patatties/" + util::W(repo) + L"/releases?per_page=5", body)) {
         util::Log("github: no answer for " + repo);
-        return {};
+        return last;  // offline or over GitHub's limit: what it was last time
     }
     size_t k = body.find("\"tag_name\"");
     if (k != std::string::npos) {
@@ -181,16 +223,14 @@ std::string LatestRelease(const std::string& repo) {
 
 }  // namespace
 
-std::vector<Game> Scan(const std::wstring& folder) {
+std::vector<Game> Scan(const std::wstring& folder, std::vector<std::wstring>* busy, bool* ok) {
     std::vector<Game> out;
     // Layout: TwoFly.exe on top, the games in Games\ (also one folder deeper: Games\CoD4 MW Online\*.exe).
     // The old layout (games next to TwoFly.exe, or one folder down) keeps working.
-    ScanDir(out, folder + L"\\Games", 2, false);
-    ScanDir(out, folder, 1, true);
-    std::stable_sort(out.begin(), out.end(), [](const Game& a, const Game& b) {
-        if (!!a.profile != !!b.profile) return a.profile != nullptr;
-        return _wcsicmp(a.name.c_str(), b.name.c_str()) < 0;
-    });
+    bool games = ScanDir(out, folder + L"\\Games", 2, false, busy);
+    bool top = ScanDir(out, folder, 1, true, busy);
+    if (ok) *ok = games && top;
+    std::stable_sort(out.begin(), out.end(), CardOrder);
     return out;
 }
 
@@ -210,6 +250,8 @@ bool LooksLikeVersion(const std::string& v) {
 }
 
 void ReadVersions(Game& g) {
+    DWORD attr = GetFileAttributesW(g.exe.c_str());  // OneDrive may have freed the space since the scan
+    if (attr != INVALID_FILE_ATTRIBUTES && (attr & kNotHere)) g.cloudOnly = true;
     if (!g.cloudOnly) g.localVersion = ScanVersion(g);
     if (g.profile && g.profile->versionFile) {
         std::string v = util::ReadFile(MyGames() + L"\\" + g.profile->versionFile);
@@ -250,6 +292,20 @@ int CompareVersions(const std::string& a, const std::string& b) {
     return 0;
 }
 
+std::wstring HidePasswords(const std::wstring& cmd) {
+    std::wstring out = cmd;
+    const std::wstring key = L"password ";  // -password x, --password "x y", +set g_password "x"
+    for (size_t p = 0; (p = out.find(key, p)) != std::wstring::npos;) {
+        size_t a = p + key.size();
+        bool quoted = a < out.size() && out[a] == L'"';
+        size_t b = out.find(quoted ? L'"' : L' ', a + (quoted ? 1 : 0));
+        b = b == std::wstring::npos ? out.size() : quoted ? b + 1 : b;
+        out.replace(a, b - a, L"***");
+        p = a + 3;
+    }
+    return out;
+}
+
 HANDLE Launch(const Game& g, const std::wstring& args, const std::vector<std::pair<std::wstring, std::wstring>>& env,
               HANDLE job) {
     std::wstring dir = g.exe.substr(0, g.exe.find_last_of(L'\\'));
@@ -274,16 +330,7 @@ HANDLE Launch(const Game& g, const std::wstring& args, const std::vector<std::pa
     ResumeThread(pi.hThread);
     std::string envText;
     for (const auto& e : env) envText += " " + util::N(e.first) + "=" + (e.first.find(L"PASS") != std::wstring::npos ? "***" : util::N(e.second));
-    std::string shown = util::N(cmd);  // no passwords in the log (it can be sent as feedback)
-    for (const char* key : {"password ", "password \""}) {
-        size_t p = 0;
-        while ((p = shown.find(key, p)) != std::string::npos) {
-            size_t a = p + std::strlen(key), b = shown.find_first_of(" \"", a);
-            shown.replace(a, (b == std::string::npos ? shown.size() : b) - a, "***");
-            p = a;
-        }
-    }
-    util::Log("started: " + shown + envText);
+    util::Log("started: " + util::N(HidePasswords(cmd)) + envText);  // the log can be sent as feedback
     CloseHandle(pi.hThread);
     return pi.hProcess;
 }
@@ -394,9 +441,31 @@ const std::map<std::string, HostForm>& BaseForms() {
         dr.note = L"Death Rally goes straight to the waiting room; Enter starts the race.";
         f["deathrally"] = dr;
 
+        // Generals 0.9.8: -host lan|online -gameName -hostMap -players -startingCash -superweapons -who -password
         HostForm gen;
-        gen.note = L"For now: choose Multiplayer in the game and create a game there.";
+        gen.name = gen.max = gen.pass = true;
+        gen.netEnabled = gen.whoEnabled = true;
+        gen.nameLabel = L"Game name";
+        gen.nameMax = 32;
+        gen.maxes = {2, 3, 4, 5, 6, 7, 8};
+        gen.defaultMax = 8;
+        gen.extras = {
+            {"hostmap", L"Map (optional)", {}, L"", L"e.g. Tournament Desert; empty = the last map", 60},
+            {"money", L"Starting cash",
+             {{L"", L"As set in the game"}, {L"5000", L"$5,000"}, {L"10000", L"$10,000"}, {L"20000", L"$20,000"},
+              {L"50000", L"$50,000"}}, L""},
+            {"super", L"Superweapons",
+             {{L"", L"As set in the game"}, {L"on", L"Unlimited"}, {L"off", L"Limited"}}, L""},
+        };
+        gen.note = L"Generals opens the setup screen of your game right away; press Start there.";
         f["generals"] = gen;
+
+        // SWAT 4 Online 0.1.2: no host switches, only which of the two games to start (--swat4, --tss)
+        HostForm swat;
+        swat.extras = {{"edition", L"Game", {{L"swat4", L"SWAT 4"}, {L"tss", L"The Stetchkov Syndicate"}}, L"swat4"}};
+        swat.note = L"HOST opens the game: host in its own multiplayer menu and choose LAN there (Internet needs the "
+                    L"old GameSpy servers). A password there keeps others out.";
+        f["swat4"] = swat;
 
         // FIFA 98 Online 0.3.0: -host lan|steam -who all|friends -name; 0.4.0: also -who private
         HostForm fifa;
@@ -426,6 +495,7 @@ const char* SwitchVersion(const std::string& id) {
     if (id == "gta2") return "0.4.88";
     if (id == "deathrally") return "0.6.0";
     if (id == "fifa98") return "0.3.0";
+    if (id == "generals") return "0.9.8";
     return nullptr;
 }
 
@@ -435,6 +505,7 @@ std::wstring ShortName(const std::string& id) {
     if (id == "deathrally") return L"Death Rally";
     if (id == "generals") return L"Generals";
     if (id == "fifa98") return L"FIFA 98";
+    if (id == "swat4") return L"SWAT 4";
     return L"GTA2";
 }
 
@@ -453,7 +524,9 @@ bool HostSwitches(const Game& g) {
     const char* need = SwitchVersion(g.profile->id);
     if (!need) return true;
     std::string v = Version(g);
-    return v.empty() || CompareVersions(v, need) >= 0;
+    // An unknown Generals does not count as new: most are older, and those ignore the switches.
+    if (v.empty()) return g.profile->id != std::string("generals");
+    return CompareVersions(v, need) >= 0;
 }
 
 bool InviteOnly(const Game& g) {
@@ -481,10 +554,11 @@ HostForm HostFormFor(const Game& g) {
         h.extras.clear();
         h.note = L"GTA2 opens its host lobby right away. Choose map, game type, police, time and bots there "
                  L"(or beforehand in GTA2 Manager); your player name is the server name.";
-    } else {  // Death Rally, FIFA 98 before their switches: the game opens, host in its own menu
+    } else {  // Death Rally, FIFA 98, Generals before their switches: the game opens, host in its own menu
         h.name = h.map = h.type = h.max = h.pass = h.netEnabled = h.whoEnabled = false;
         h.extras.clear();
         h.note = id == "deathrally" ? L"For now: choose Multiplayer and \"Initialize A New Game\" in the game."
+                 : id == "generals" ? L"For now: choose Multiplayer in the game and create a game there."
                                     : L"For now: choose a network match in the game.";
     }
     return h;
@@ -533,8 +607,12 @@ std::wstring HostNetNote(const Game& g, const std::wstring& net, const std::wstr
         return std::wstring(L"GTA2 still hosts over ") + names[cur] + L". Choose " + names[want] +
                L" once in GTA2 itself (Network game), or u" + update.substr(1) + L".";
     }
-    if ((id == "deathrally" || id == "fifa98") && !fresh) return update + L" to host from TwoFly.";
-    if (id == "generals") return L"Coming as soon as Generals supports hosting from TwoFly.";
+    if (id == "generals" && !fresh && !g.latestVersion.empty() && CompareVersions(g.latestVersion, need) < 0)
+        return L"Hosting from TwoFly comes with Generals " + util::W(need) + L", which is not released yet.";
+    if ((id == "deathrally" || id == "fifa98" || id == "generals") && !fresh) return update + L" to host from TwoFly.";
+    if (id == "swat4")
+        return L"SWAT 4 cannot take these choices from TwoFly yet. While Steam runs, a LAN game you host is always a "
+               L"public Steam game too.";
     if (lan) return L"LAN only: your game is not on Steam.";
     if (id == "fifa98")
         return InviteOnly(g) ? L"" : L"Invite only works from FIFA 98 0.4.0.";
@@ -614,13 +692,29 @@ void HostCommand(const Game& g, const HostValues& v, std::wstring* args, Env* en
         if (!name.empty()) *args += L" -name " + Q(name);
         return;
     }
+    if (id == "generals" && fresh) {  // 0.9.8
+        *args = std::wstring(L"-host ") + (lan ? L"lan" : L"online");
+        if (!lan) *args += std::wstring(L" -who ") + (who == L"all" ? L"all" : L"friends");
+        if (!name.empty()) *args += L" -gameName " + Q(name.substr(0, 32));
+        for (auto kv : {std::make_pair("hostmap", L" -hostMap "), std::make_pair("max", L" -players "),
+                        std::make_pair("money", L" -startingCash "), std::make_pair("super", L" -superweapons "),
+                        std::make_pair("pass", L" -password ")})
+            if (!Clean(Val(v, kv.first)).empty()) *args += kv.second + Q(Val(v, kv.first));
+        return;
+    }
+    if (id == "swat4") {
+        *args = Swat4Args(util::N(Val(v, "edition")));
+        return;
+    }
     *args = p.hostArgs ? p.hostArgs : L"";
 }
+
+const wchar_t* Swat4Args(const std::string& edition) { return edition == "tss" ? L"--tss" : L"--swat4"; }
 
 bool AddressJoinPassword(const Game& g) {
     if (!g.profile) return false;
     std::string id = g.profile->id;
-    return id == "cod4" || id == "cod2" || (id == "deathrally" && HostSwitches(g));
+    return id == "cod4" || id == "cod2" || ((id == "deathrally" || id == "generals") && HostSwitches(g));
 }
 
 bool AddressJoin(const Game& g, const std::string& address, const std::wstring& password, std::wstring* args,
@@ -647,6 +741,11 @@ bool AddressJoin(const Game& g, const std::string& address, const std::wstring& 
     }
     if (id == "deathrally" && HostSwitches(g)) {  // 0.6.0: +connect <ip>[:port] (default 20480)
         *args = L"+connect " + Clean(addr);
+        if (!pass.empty()) *args += L" -password " + Q(pass);
+        return true;
+    }
+    if (id == "generals" && HostSwitches(g)) {  // 0.9.8
+        *args = L"-join " + Clean(addr.substr(0, addr.find(L':')));
         if (!pass.empty()) *args += L" -password " + Q(pass);
         return true;
     }

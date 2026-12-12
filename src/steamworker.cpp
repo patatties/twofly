@@ -2,7 +2,7 @@
 // A separate process that reads Steam (as Spacewar, AppID 480, like all the games) and prints the
 // lobbies of every known game to stdout, one per line, tab separated:
 //   L <game id> <lobby> <owner> <name> <map> <players> <max> <version> <friend> <connect> <pw> [<key>=<value>...]
-//                          (keys: mode modded races weapons money status; only what the lobby says)
+//                          (keys: mode modded races weapons money status edition; only what the lobby says)
 //   S <status text>
 //   E                      (end of one refresh)
 // A line "R" on stdin asks for a new refresh; end of stdin stops the worker (SteamAPI_Shutdown).
@@ -244,6 +244,10 @@ std::string LobbyLine(const std::string& id, const Getter& get, const std::strin
         name = hosting ? friendName + "'s game" : "Online lobby" + (ownerName.empty() ? "" : " (" + ownerName + ")");
         if (hosting) players.clear();
         add("status", hosting ? "open" : "lobby");
+    } else if (id == "swat4") {
+        // The lobby says which game and version, nothing else. Its members are not the players: who joins leaves it.
+        add("edition", get("title"));
+        players.clear();
     } else {
         std::string mode = get("gt");
         if (mode.empty()) mode = get("mode");
@@ -271,6 +275,7 @@ void PrintLobby(const games::Profile& p, u64 lobby, const std::string& friendNam
     }
     if (owner == g_self) return;
     std::string ownerName = Clean(a.GetFriendPersonaName(g_friends, owner));
+    if (ownerName == "[unknown]") ownerName.clear();  // Steam does not know this player's name yet
     std::string fname = friendName;
     if (fname.empty() && a.HasFriend(g_friends, owner, kFriendFlagImmediate)) fname = ownerName;
     Out(LobbyLine(p.id, [lobby](const char* k) { return D(lobby, k); }, std::to_string(lobby), std::to_string(owner),

@@ -26,6 +26,8 @@ namespace join {
 //          a checksum only, and only over Steam: no column.
 // - GTA2:  LAN answer: name people max started map password version; Steam also mode. The score limit is not sent.
 // - FIFA 98: Steam: name mode players ver. No password, no map; LAN games send no details and are not listed.
+// - SWAT 4 (0.1.2): Steam: title (swat4 or tss, the expansion) and ver only, so the name is the host's Steam name.
+//          Not the players either: joiners do not stay in the lobby. LAN games are not listed.
 const View& ViewOf(const std::string& game) {
     static const std::vector<View> views = {
         {"all",
@@ -106,6 +108,13 @@ const View& ViewOf(const std::string& game) {
           {kFriend, L"FRIEND", 140, 66, 1, 3},
           {kSource, L"SOURCE", 70, 56, 0, 5}},
          kNotFull, L"name"},
+        {"swat4",
+         {{kName, L"HOST", 260, 140, 2, 9},
+          {kEdition, L"GAME", 190, 150, 1, 8, kMenu, L"Game"},
+          {kVersion, L"VERSION", 90, 64, 0, 5, kMenu, L"Version"},
+          {kFriend, L"FRIEND", 160, 66, 1, 3},
+          {kSource, L"SOURCE", 70, 56, 0, 5}},
+         0, L"name"},
     };
     for (const auto& v : views)
         if (game == v.id) return v;
@@ -131,7 +140,7 @@ const Column* View::Find(Col c) const {
 const char* ColKey(Col c) {
     static const char* const keys[kColCount] = {"game",         "name",   "map",     "mode",   "mod",   "players",
                                                 "bots",         "ping",   "password", "races", "money", "weapons",
-                                                "superweapons", "status", "version", "friend", "source"};
+                                                "superweapons", "status", "version", "friend", "source", "edition"};
     return c >= 0 && c < kColCount ? keys[c] : "";
 }
 
@@ -139,7 +148,7 @@ const char* ColKey(Col c) {
 static const char* OldColKey(Col c) {
     static const char* const keys[kColCount] = {"game",        "naam",   "map",    "mode",   "mod",       "spelers",
                                                 "bots",        "ping",   "ww",     "races",  "startgeld", "wapens",
-                                                "superwapens", "status", "versie", "vriend", "bron"};
+                                                "superwapens", "status", "versie", "vriend", "bron", "edition"};
     return c >= 0 && c < kColCount ? keys[c] : "";
 }
 
@@ -152,7 +161,7 @@ Col ColFromKey(const std::string& key) {
 const char* ShortName(const std::string& id) {
     static const std::pair<const char*, const char*> names[] = {
         {"cod4", "CoD4"}, {"cod2", "CoD2"}, {"deathrally", "Death Rally"},
-        {"generals", "Generals"}, {"gta2", "GTA2"}, {"fifa98", "FIFA 98"}};
+        {"generals", "Generals"}, {"gta2", "GTA2"}, {"fifa98", "FIFA 98"}, {"swat4", "SWAT 4"}};
     for (const auto& n : names)
         if (id == n.first) return n.second;
     return "?";
@@ -228,6 +237,7 @@ std::wstring Lower(std::wstring s) {
 std::string Label(Col c, const std::string& id) {
     if (id.empty()) return {};
     if (c == kMoney) return "$" + util::Thousands(std::strtoull(id.c_str(), nullptr, 10));  // as in the HOST form
+    if (c == kEdition) return id == "swat4" ? "SWAT 4" : id == "tss" ? "Stetchkov Syndicate" : id;
     if (c == kWeapons || c == kSuper || c == kStatus || c == kPass || (c == kMod && (id == "yes" || id == "no"))) {
         std::string s = id;
         s[0] = (char)std::toupper((unsigned char)s[0]);
@@ -255,6 +265,7 @@ std::string Id(const Row& r, Col c) {
         case kWeapons: return r.weapons < 0 ? "" : r.weapons ? "on" : "off";
         case kSuper: return r.superLimit < 0 ? "" : r.superLimit ? "limited" : "unlimited";
         case kStatus: return r.status;
+        case kEdition: return r.edition;
         case kVersion: return r.ver;
         case kFriend: return r.friendName;
         case kSource:

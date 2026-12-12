@@ -26,6 +26,10 @@ struct Profile {
     // Version as the game itself reports it (preferred over scanning the exe), all under Documents\My Games:
     const wchar_t* versionFile = nullptr;  // a file holding just the version (CoD4: mod-version.txt)
     const wchar_t* updateDir = nullptr;    // folder with one sub folder per downloaded version (highest wins)
+    // The second button of the card: the game's own pre-launcher ("Settings", no arguments), unless the game has
+    // something else to start (SWAT 4: its expansion).
+    const wchar_t* secondLabel = L"Settings";
+    const wchar_t* secondArgs = L"";
 };
 
 const std::vector<Profile>& Profiles();
@@ -37,14 +41,25 @@ struct Game {
     std::wstring exe;                  // full path
     std::wstring file;                 // file name only
     unsigned long long size = 0;
+    unsigned long long time = 0;       // last write time (FILETIME): with the size it shows that the exe changed
+    bool checked = false;              // ReadVersions has answered at least once
     bool cloudOnly = false;            // OneDrive placeholder: starting it downloads it first
     std::string localVersion;          // read from the exe ("" = unknown)
     std::string latestVersion;         // newest GitHub release ("" = unknown)
     std::string updateBlock;           // why UPDATE cannot work for this exe ("" = it can; gameupdate.cpp)
 };
 
-// Every .exe in the folder and one level of subfolders, known games first. TwoFly itself is skipped.
-std::vector<Game> Scan(const std::wstring& folder);
+// Every .exe in Games\ (two levels) and next to TwoFly (one level), known games first. TwoFly itself and
+// temporary or backup names are skipped. Reads the folder listing only, never the contents of a file.
+// busy: exes that another program is still writing (being copied) are left out and returned here instead.
+// ok: false when the folder could not be listed (the result then says nothing).
+std::vector<Game> Scan(const std::wstring& folder, std::vector<std::wstring>* busy = nullptr, bool* ok = nullptr);
+
+// The order of the cards: known games first, then by name.
+bool CardOrder(const Game& a, const Game& b);
+
+// "~x.exe", "x.old.exe", "x.exe.40412.dronline-old", "x - backup.exe": left behind by updaters and copies.
+bool TemporaryName(const std::wstring& file);
 
 // Slow part, for a worker thread: local version from the exe (only when it is on disk) and the
 // newest release from GitHub (cached for 15 minutes in My Games\TwoFly\cache\releases.txt).
@@ -100,7 +115,8 @@ struct HostForm {
 };
 
 // True when the installed version takes TwoFly's host/join switches (CoD4 0.5.0, GTA2 0.4.88, Death Rally
-// 0.6.0, FIFA 98 0.3.0; an unknown version counts as new). Older exes get the old command lines.
+// 0.6.0, FIFA 98 0.3.0, Generals 0.9.8; an unknown version counts as new, except for Generals). Older exes get the
+// old command lines.
 bool HostSwitches(const Game& g);
 
 // True when the installed version can host a Steam game that is open by invitation only (CoD4 0.5.0, Death Rally
@@ -133,5 +149,11 @@ bool AddressJoinPassword(const Game& g);
 
 // Joins a Steam lobby where the game takes it from the command line beyond Profile::joinArgs ("" = use joinArgs).
 std::wstring SteamJoinArgs(const Game& g, const std::string& lobby, const std::wstring& password);
+
+// SWAT 4: the switch that starts the game ("swat4") or its expansion ("tss"), as the Steam lobby names them.
+const wchar_t* Swat4Args(const std::string& edition);
+
+// A command line as it may be logged: the values of password switches and variables become ***.
+std::wstring HidePasswords(const std::wstring& cmd);
 
 }  // namespace games
