@@ -125,6 +125,11 @@ Alleen de release-agent doet dit (nooit iets starten of testen vanaf `W:`).
    OneDrive hem heeft gesynchroniseerd: `powershell -ExecutionPolicy Bypass -File tools\check-onedrive-sync.ps1 <pad>`
    (pollt tot 10 minuten; attribuut 0x420 bewijst na het overschrijven van een bestand niets, het script kijkt naar
    de IN_SYNC-bit van de placeholder-status).
+   Kopieer ook `dist-extra\README.html` (de uitleg voor spelers, Nederlands met een Engels deel; door de coordinator als
+   `uitleg.html` aangeleverd, in `OneDrive\games` nu `README.html` genoemd) naar `OneDrive\games\README.html` en
+   `W:\games\README.html`, en controleer ook die met het sync-script. Houd daarin de lijst met games en hun groottes en
+   het totaal ("ongeveer 20 GB", ook in het Engelse deel) gelijk met wat er in `Games\` staat als er games bijkomen of
+   weggaan; verander verder niets aan de tekst.
 
 Hoe de update werkt: bij elke start (op een thread, splash meteen zichtbaar, 3 s time-outs, offline = gewoon
 doorgaan) vergelijkt TwoFly elk bestand uit het manifest op grootte en SHA-256 en downloadt alleen wat verschilt
@@ -133,3 +138,14 @@ release niet ouder is: `<exe>.new` -> exe, exe -> `<exe>.old` (bij fouten terug)
 en `TWOFLY_SELFUPDATED=1` op hetzelfde tabblad; de volgende start ruimt `.old` op. Nooit bij `-dev`,
 `TWOFLY_SELFUPDATED=1` of `TWOFLY_NOUPDATE=1`. Lokaal testen: `TWOFLY_UPDATE_URL=<map met manifest en assets>` op
 een kopie van de exe in een tijdelijke map.
+
+OneDrive op meerdere pc's (0.4.3, `src/cloud.cpp`): schrijven twee pc's elk een nieuwe versie van hetzelfde bestand
+voordat de sync de andere versie heeft gebracht, dan houdt OneDrive beide en hernoemt de lokale naar
+`<naam>-<pc-naam>.<ext>` (zo ontstond `TwoFly-Gaming-Pc.exe`, gelijk aan 0.4.1). Daarom schrijft de update niets als de
+exe op schijf de release al is (dan alleen herstarten), krijgt de sync in een gesynchroniseerde map eerst 5 s, en wordt
+een TwoFly.exe waar de sync nog mee bezig is niet geschreven (hooguit 3 starts uitgesteld, `cache\update-postponed.txt`).
+UPDATE van een game kijkt vlak voor het schrijven opnieuw naar de versie op schijf. Bij de start gaan
+`TwoFly-<iets>.exe` naast TwoFly naar de Prullenbak (nooit hard wissen), alleen als grootte en SHA-256 precies die van
+een uitgebrachte TwoFly.exe zijn die niet nieuwer is dan de draaiende (`kReleased` in `src/update.cpp` plus
+`cache\twofly-releases.txt` uit de manifests). Al het andere blijft staan en komt in de log. Testen:
+`TWOFLY_TEST_SYNCPENDING=1`, en `%OneDrive%` op een tijdelijke map zetten.
