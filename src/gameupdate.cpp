@@ -28,6 +28,7 @@
 #include <sstream>
 #include <vector>
 
+#include "cloud.h"
 #include "json.h"
 #include "modfolder.h"
 #include "running.h"
@@ -3081,6 +3082,41 @@ bool Run(const games::Game& g, const std::function<void(int)>& progress, std::st
         if (!game.empty()) return *msg = game + " is still open, perhaps without a window: close it first", false;
     }
     Log("start for " + util::N(g.exe) + " (local " + g.localVersion + ", newest " + g.latestVersion + ")");
+    // The sync (OneDrive on another PC) may have brought the new version since the scan: then write nothing, so the
+    // sync never sees two edits of one exe (it would keep both, as "<name>-<PC name>.exe").
+    if (g.plain == games::Plain::No && !g.latestVersion.empty()) {
+        auto current = [&] {
+            std::string v = LocalVersion(g);
+            return !v.empty() && games::CompareVersions(v, g.latestVersion) >= 0 ? v : std::string();
+        };
+        std::string have = current();
+        if (have.empty() && cloud::Synced(g.exe)) {
+            Log(util::N(g.file) + " is in a synced folder: waiting up to 5 s for v" + g.latestVersion + " to arrive");
+            // the version is only read again when size or time of the exe change (cheap: no hashing)
+            WIN32_FILE_ATTRIBUTE_DATA last{};
+            GetFileAttributesExW(g.exe.c_str(), GetFileExInfoStandard, &last);
+            cloud::WaitFor([&] {
+                WIN32_FILE_ATTRIBUTE_DATA now{};
+                if (!GetFileAttributesExW(g.exe.c_str(), GetFileExInfoStandard, &now) || CloudOnly(g.exe)) return false;
+                if (now.nFileSizeLow == last.nFileSizeLow && now.nFileSizeHigh == last.nFileSizeHigh &&
+                    CompareFileTime(&now.ftLastWriteTime, &last.ftLastWriteTime) == 0)
+                    return false;
+                last = now;
+                have = current();
+                return !have.empty();
+            }, 5000);
+            if (have.empty() && cloud::SyncPending(g.exe)) {
+                Log(util::N(g.file) + ": the sync of this exe is still busy, nothing written");
+                *msg = "OneDrive is still syncing this game: try again in a moment";
+                return false;
+            }
+        }
+        if (!have.empty()) {
+            Log(util::N(g.file) + " already is v" + have + " on disk (brought by the sync?): nothing written");
+            *msg = "already up to date (v" + have + ")";
+            return true;
+        }
+    }
     bool ok = false;
     try {
         if (g.plain != games::Plain::No) ok = modfolder::Update(g, progress, msg);

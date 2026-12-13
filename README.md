@@ -119,6 +119,12 @@ read and renamed at start.
 TwoFly updates itself at start from the latest GitHub release of this repo (see `src/update.h`). Off with
 `TWOFLY_NOUPDATE=1`; never for versions containing `-dev`.
 
+**One folder synced to several PCs (OneDrive)?** Fine: TwoFly first looks whether the sync already brought the new
+TwoFly.exe or game, and then writes nothing. While OneDrive is still busy with TwoFly.exe it waits a few seconds, and
+otherwise updates at a later start. If you still find a `TwoFly-<PC name>.exe` next to TwoFly.exe (OneDrive's copy
+when two PCs changed the file at the same time), TwoFly moves it to the Recycle Bin at the next start, but only when it
+is exactly a released TwoFly.exe that is not newer than the one running. Anything else stays where it is.
+
 ## How it works
 
 | Part | File | What |
@@ -171,6 +177,8 @@ Test switches: `TWOFLY_GAMES_DIR=<folder>`, `TWOFLY_TAB=games|join|host|settings
 `TWOFLY_SOURCE=all|steam|lan|internet|favorites`, `TWOFLY_HOSTGAME=<game id>`, `TWOFLY_TESTMODE=1` (no focus),
 `TWOFLY_SCREENSHOT=<file.bmp>` with `TWOFLY_SCREENSHOT_SECONDS=<n>` (saves the window and exits; on JOIN also the list as `<file.bmp>.txt`),
 `TWOFLY_NOUPDATE=1`, `TWOFLY_UPDATE_URL=<folder or URL>` (release folder for update tests),
+`TWOFLY_TEST_SYNCPENDING=1` (acts as if OneDrive never finishes syncing TwoFly.exe; a test folder counts as synced
+when `%OneDrive%` points above it),
 `TWOFLY_FEEDBACK_DRYRUN=1` (writes the request to `My Games\TwoFly\feedback-dryrun.txt` instead of sending;
 `TwoFly.exe --feedback-dryrun` builds one without UI).
 `TWOFLY_JOIN_GAME=<game id|all>`, `TWOFLY_SORT=<column>[:d]` and `TWOFLY_JOIN_FILTER=<key>=<value>;...` (JOIN game,

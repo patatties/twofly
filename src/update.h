@@ -11,7 +11,12 @@
 // My Games\TwoFly\update-staging, and applied all-or-nothing. The exe is swapped (.new -> exe, exe -> .old)
 // only when its hash differs and the release is not older; then TwoFly restarts with TWOFLY_SELFUPDATED=1.
 // Never for "-dev" builds, TWOFLY_SELFUPDATED=1 or TWOFLY_NOUPDATE=1.
-// TWOFLY_UPDATE_URL=<folder or http(s) URL> replaces the release download folder (for tests).
+// Synced folders (OneDrive on several PCs, src/cloud.h): nothing is written when the exe on disk already is the release
+// (then TwoFly just restarts into it); in a synced folder the sync first gets 5 s to bring it, and a TwoFly.exe whose
+// sync is still busy is not written (postponed for at most 3 starts, cache\update-postponed.txt).
+// At start (not on a SETTINGS click) OneDrive conflict copies "TwoFly-<PC name>.exe" next to the exe go to the Recycle
+// Bin, but only when size and SHA-256 are exactly those of a released TwoFly.exe not newer than the running one
+// (table in update.cpp plus cache\twofly-releases.txt from manifests). Anything else stays and is logged.// TWOFLY_UPDATE_URL=<folder or http(s) URL> replaces the release download folder (for tests).
 #include <functional>
 #include <string>
 

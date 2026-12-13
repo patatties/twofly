@@ -6,10 +6,14 @@
 #include <winhttp.h>
 
 #include <cstdio>
+#include <cwctype>
+#include <iterator>
 #include <mutex>
 #include <sstream>
 #include <vector>
 
+#include "cloud.h"
+#include "gameupdate.h"
 #include "games.h"
 #include "util.h"
 
@@ -179,6 +183,117 @@ bool HasHash(const std::wstring& path, unsigned long long size, const std::strin
     return Sha256Hex(util::ReadFile(path)) == sha;
 }
 
+// Every released TwoFly.exe (GitHub asset digests). A OneDrive conflict copy is only recycled when it is exactly one
+// of these (or the launcher of a manifest seen later, kept in cache\twofly-releases.txt) and not newer than the
+// running TwoFly. New releases need no line here: they arrive through the manifest.
+struct Known {
+    std::string version, sha;
+    unsigned long long size = 0;
+};
+const Known kReleased[] = {
+    {"0.4.2", "242bf2c74d372ea9dbf9d28a133a44049eb2fd14475108a3e4c6c11eab28afc0", 3039744},
+    {"0.4.1", "be30fff7329d15db6596bb255d41bb2d0c0887c2b7a563683285095a6e1a9c49", 2997248},
+    {"0.4.0", "f7de7fa46e06f13c6fd2d3c8adaaab8d2c3eea6671aea8faa6fa0b432443f0d0", 2909184},
+    {"0.3.1", "b1d9dd294a3cef928f97ea91ea3e90ed1dad145942f4518e07b4fd9fd2383616", 2567680},
+    {"0.3.0", "1962e37b48a0e069b4a47af5f7cce2298484ffcaa4b7eb255a285ce4516b7ab7", 2482688},
+    {"0.2.3", "4d19836bd78766de300d8068f584096516b964428c329107763673386cb8c6cd", 2477056},
+    {"0.2.2", "c4349deccb7e649d1cdaac0e59790ff57590833efb737d764a18da4104e36c17", 2396160},
+    {"0.2.1", "df3cf07241b05f675396253d98e7c4cf8a128c53d23bd6650a6a7ad831080196", 2338816},
+    {"0.2.0", "2caab4b526130bae8cc9532c3b7a516939ed8f206f2e995b3d7f6bb745902b81", 2058240},
+    {"0.1.0", "ee2bf1bdf56d3a1ea36926a0bbfe971bee84ab101c499d8f1e379789ef9207c4", 1354752},
+};
+
+std::wstring KnownCache() { return util::DataDir() + L"\\cache\\twofly-releases.txt"; }
+
+std::vector<Known> KnownReleases() {
+    std::vector<Known> all(std::begin(kReleased), std::end(kReleased));
+    std::istringstream in(util::ReadFile(KnownCache()));
+    std::string line;
+    while (std::getline(in, line)) {
+        std::istringstream ls(line);
+        Known k;
+        ls >> k.version >> k.sha >> k.size;
+        if (!k.version.empty() && k.sha.size() == 64 && k.size) all.push_back(k);
+    }
+    return all;
+}
+
+// Keeps the launcher line of a manifest, so later builds still know that release's exe.
+void RememberRelease(const std::string& version, const std::string& sha, unsigned long long size) {
+    if (version.empty() || sha.size() != 64 || !size) return;
+    for (const auto& k : KnownReleases())
+        if (k.sha == sha) return;
+    std::string text = util::ReadFile(KnownCache());
+    if (text.size() > 64 * 1024) return;
+    util::WriteFile(KnownCache(), text + version + " " + sha + " " + std::to_string(size) + "\n");
+}
+
+std::wstring Lower(std::wstring s) {
+    for (auto& c : s) c = (wchar_t)towlower(c);
+    return s;
+}
+
+// "TwoFly-Gaming-Pc.exe" next to "TwoFly.exe": the name OneDrive gives the losing side of a sync conflict.
+bool ConflictName(const std::wstring& name, const std::wstring& stem) {
+    std::wstring n = Lower(name), s = Lower(stem) + L"-";
+    return n.size() > s.size() + 4 && n.compare(0, s.size(), s) == 0 && n.compare(n.size() - 4, 4, L".exe") == 0;
+}
+
+// Recycles OneDrive conflict copies of TwoFly next to it: only "<stem>-<anything>.exe" whose size and SHA-256 are
+// exactly those of a released TwoFly.exe not newer than the running one. Everything else stays, and is logged.
+void CleanupConflictCopies(const std::string& current) {
+    std::wstring exe = util::ExePath();
+    size_t slash = exe.find_last_of(L'\\');
+    std::wstring dir = exe.substr(0, slash), name = exe.substr(slash + 1);
+    size_t dot = name.find_last_of(L'.');
+    std::wstring stem = dot == std::wstring::npos ? name : name.substr(0, dot);
+    std::vector<Known> known;
+    for (const auto& k : KnownReleases())
+        if (games::CompareVersions(k.version, current) <= 0) known.push_back(k);
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW((dir + L"\\" + stem + L"-*.exe").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        std::wstring file = fd.cFileName;
+        if (!ConflictName(file, stem) || Lower(file) == Lower(name)) continue;
+        std::wstring path = dir + L"\\" + file;
+        std::string label = util::N(file);
+        if (fd.dwFileAttributes & (FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS | FILE_ATTRIBUTE_OFFLINE)) {
+            util::Log("update: " + label + " left alone (only online in OneDrive, not opened)");
+            continue;
+        }
+        unsigned long long size = ((unsigned long long)fd.nFileSizeHigh << 32) | fd.nFileSizeLow;
+        const Known* match = nullptr;
+        bool sizeFits = false;
+        for (const auto& k : known) sizeFits |= k.size == size;
+        if (sizeFits) {
+            std::string sha = Sha256Hex(util::ReadFile(path));
+            for (const auto& k : known)
+                if (k.size == size && k.sha == sha) match = &k;
+        }
+        if (!match) {
+            util::Log("update: " + label + " left alone (not a released TwoFly.exe up to v" + current + ")");
+            continue;
+        }
+        if (gameupdate::RunningFrom(path)) {
+            util::Log("update: " + label + " (TwoFly v" + match->version + ") left alone: it is running");
+            continue;
+        }
+        if (cloud::Recycle(path))
+            util::Log("update: " + label + " is a OneDrive conflict copy of TwoFly v" + match->version +
+                      ", moved to the Recycle Bin");
+        else
+            util::Log("update: " + label + " (TwoFly v" + match->version + ") could not be moved to the Recycle Bin");
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+}
+
+// The exe on disk is the release already (another PC or OneDrive put it there).
+bool ExeIs(const std::wstring& exe, unsigned long long size, const std::string& sha) { return HasHash(exe, size, sha); }
+
+std::wstring PostponeFile() { return util::DataDir() + L"\\cache\\update-postponed.txt"; }
+
 std::mutex g_lock;
 std::string g_latest, g_feedback;
 
@@ -234,6 +349,7 @@ void CleanupOld() {
 Result Run(const std::string& current, const std::function<bool()>& mayRestart, std::string* msg, bool userClick) {
     if (current.find("-dev") != std::string::npos || (!userClick && Env(L"TWOFLY_SELFUPDATED") == L"1") ||
         Env(L"TWOFLY_NOUPDATE") == L"1") {
+        if (!userClick) CleanupConflictCopies(current);
         *msg = "";
         util::Log("update: skipped (dev build, just updated or TWOFLY_NOUPDATE)");
         return Result::Skipped;
@@ -241,11 +357,14 @@ Result Run(const std::string& current, const std::function<bool()>& mayRestart, 
     std::string text;
     Manifest m;
     if (!Fetch("twofly-manifest.txt", &text, 64 * 1024) || !ParseManifest(text, &m)) {
+        if (!userClick) CleanupConflictCopies(current);
         util::Log("update: no update information (offline or no release)");
         *msg = "";
         return Result::Offline;
     }
     Remember(m);
+    RememberRelease(m.launcherVersion, m.launcherSha, m.launcherSize);
+    if (!userClick) CleanupConflictCopies(current);
 
     // 1. Separate files under My Games\TwoFly: download what differs into update-staging, then apply all.
     std::wstring data = util::DataDir(), staging = data + L"\\update-staging";
@@ -286,13 +405,46 @@ Result Run(const std::string& current, const std::function<bool()>& mayRestart, 
 
     // 2. The exe itself.
     std::wstring exe = util::ExePath();
-    std::string mine = util::ReadFile(exe);
-    if (m.launcherSha.empty() || Sha256Hex(mine) == m.launcherSha ||
-        games::CompareVersions(m.launcherVersion, current) < 0) {
+    const bool newer = !m.launcherSha.empty() && games::CompareVersions(m.launcherVersion, current) > 0;
+    auto upToDate = [&] {
         util::Log("update: TwoFly is up to date (" + current + ", release " + m.version + ")");
         *msg = filesOk ? (applied ? "files updated" : "") : "update failed (see the log)";
         return filesOk ? (applied ? Result::FilesUpdated : Result::UpToDate) : Result::Failed;
-    }
+    };
+    // Starts the exe on disk (the new version) and tells the caller to exit.
+    auto restart = [&]() -> Result {
+        DeleteFileW(PostponeFile().c_str());
+        if (!mayRestart()) {
+            *msg = "v" + m.launcherVersion + " is ready for the next start";
+            return Result::FilesUpdated;
+        }
+        SetEnvironmentVariableW(L"TWOFLY_SELFUPDATED", L"1");
+        std::wstring cmd = GetCommandLineW();
+        STARTUPINFOW si{};
+        si.cb = sizeof si;
+        PROCESS_INFORMATION pi{};
+        if (!CreateProcessW(exe.c_str(), &cmd[0], nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
+            util::Log("update: restart failed, error " + std::to_string(GetLastError()));
+            SetEnvironmentVariableW(L"TWOFLY_SELFUPDATED", nullptr);
+            *msg = "v" + m.launcherVersion + " is ready for the next start";
+            return Result::FilesUpdated;
+        }
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        util::Log("update: restarting as v" + m.launcherVersion);
+        *msg = "restarting...";
+        return Result::Restarting;
+    };
+    // Another PC or the sync (OneDrive) already put the release here: write nothing, so the sync sees no second
+    // edit of the same file (that is what makes OneDrive keep "TwoFly-<PC name>.exe" next to it).
+    auto delivered = [&](const char* when) {
+        util::Log(std::string("update: ") + util::N(exe) + " already is v" + m.launcherVersion + " " + when +
+                  ": nothing written, starting it");
+        return restart();
+    };
+    if (m.launcherSha.empty() || !newer) return upToDate();
+    if (ExeIs(exe, m.launcherSize, m.launcherSha)) return delivered("on disk");
+
     std::string body;
     if (!Fetch(m.launcherAsset, &body, kMaxAsset) || body.size() != m.launcherSize ||
         Sha256Hex(body) != m.launcherSha) {
@@ -300,11 +452,43 @@ Result Run(const std::string& current, const std::function<bool()>& mayRestart, 
         *msg = "update failed (see the log)";
         return Result::Failed;
     }
+
+    // A synced folder (OneDrive on several PCs): give the sync a few seconds to deliver the same release, and do
+    // not write over a TwoFly.exe the sync is still busy with (postponed for at most 3 starts).
+    if (cloud::Synced(exe)) {
+        long state = cloud::PlaceholderState(exe);
+        util::Log("update: " + util::N(exe) + " is in a synced folder (placeholder state " + std::to_string(state) +
+                  "), waiting up to 5 s for v" + m.launcherVersion + " to arrive");
+        if (cloud::WaitFor([&] { return ExeIs(exe, m.launcherSize, m.launcherSha); }, 5000))
+            return delivered("after waiting for the sync");
+        // test: TWOFLY_TEST_SYNCPENDING=1 (with TWOFLY_TESTMODE=1) acts as if the sync never finishes
+        bool pending = cloud::SyncPending(exe) ||
+                       (Env(L"TWOFLY_TESTMODE") == L"1" && Env(L"TWOFLY_TEST_SYNCPENDING") == L"1");
+        if (pending) {
+            int n = atoi(util::ReadFile(PostponeFile()).c_str());
+            if (n < 3) {
+                util::WriteFile(PostponeFile(), std::to_string(n + 1));
+                util::Log("update: the sync of " + util::N(exe) + " is still busy: not written now (postponed " +
+                          std::to_string(n + 1) + " of 3)");
+                *msg = "v" + m.launcherVersion + " waits for OneDrive, next start";
+                return filesOk ? Result::UpToDate : Result::Failed;
+            }
+            util::Log("update: the sync has been busy for 3 starts: writing anyway");
+        } else {
+            util::Log("update: the sync has nothing pending for this file: writing v" + m.launcherVersion);
+        }
+    }
+
     std::wstring fresh = exe + L".new", old = exe + L".old";
     if (!util::WriteFile(fresh, body)) {
         util::Log("update: cannot write " + util::N(fresh) + " (read-only folder?)");
         *msg = "update failed: read-only folder";
         return Result::Failed;
+    }
+    // Last look before the swap: did the release arrive while downloading?
+    if (ExeIs(exe, m.launcherSize, m.launcherSha)) {
+        DeleteFileW(fresh.c_str());
+        return delivered("just before the swap");
     }
     DeleteFileW(old.c_str());
     if (!MoveFileExW(exe.c_str(), old.c_str(), MOVEFILE_REPLACE_EXISTING)) {
@@ -321,26 +505,7 @@ Result Run(const std::string& current, const std::function<bool()>& mayRestart, 
         return Result::Failed;
     }
     util::Log("update: TwoFly updated from " + current + " to " + m.launcherVersion);
-    if (!mayRestart()) {
-        *msg = "v" + m.launcherVersion + " is ready for the next start";
-        return Result::FilesUpdated;
-    }
-    SetEnvironmentVariableW(L"TWOFLY_SELFUPDATED", L"1");
-    std::wstring cmd = GetCommandLineW();
-    STARTUPINFOW si{};
-    si.cb = sizeof si;
-    PROCESS_INFORMATION pi{};
-    if (!CreateProcessW(exe.c_str(), &cmd[0], nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
-        util::Log("update: restart failed, error " + std::to_string(GetLastError()));
-        SetEnvironmentVariableW(L"TWOFLY_SELFUPDATED", nullptr);
-        *msg = "v" + m.launcherVersion + " is ready for the next start";
-        return Result::FilesUpdated;
-    }
-    CloseHandle(pi.hThread);
-    CloseHandle(pi.hProcess);
-    util::Log("update: restarting as v" + m.launcherVersion);
-    *msg = "restarting...";
-    return Result::Restarting;
+    return restart();
 }
 
 }  // namespace update
