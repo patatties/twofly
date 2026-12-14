@@ -16,7 +16,7 @@ std::wstring Key(std::wstring exe) {
 
 std::string Describe(const games::Game& g) {
     return util::N(g.exe) + " (" + (g.profile ? util::N(g.name) : std::string("unknown game: start only")) +
-           (g.cloudOnly ? ", not downloaded from OneDrive" : "") + ")";
+           (g.cloudOnly ? ", not downloaded from OneDrive" : g.partsOnline ? ", data not downloaded from OneDrive" : "") + ")";
 }
 
 }  // namespace
@@ -55,8 +55,11 @@ Result Merge(const std::vector<games::Game>& old, const std::vector<games::Game>
             item.g.stamp = f.stamp;
         }
         if (!pinned.count(i) &&
-            (f.size != old[i].size || f.time != old[i].time || f.cloudOnly != old[i].cloudOnly || folder)) {
+            (f.size != old[i].size || f.parts != old[i].parts || f.partsOnline != old[i].partsOnline ||
+             f.time != old[i].time || f.cloudOnly != old[i].cloudOnly || folder)) {
             item.g.size = f.size;
+            item.g.parts = f.parts;
+            item.g.partsOnline = f.partsOnline;
             item.g.time = f.time;
             item.g.cloudOnly = f.cloudOnly;
             item.fresh = true;

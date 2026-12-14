@@ -107,11 +107,15 @@ Folder layout (as in `OneDrive\games`):
 ```
 TwoFly.exe
 Games\CoD2Online.exe, DeathRally.exe, FIFA98.exe, generals.exe, GTA2.exe, SWAT 4.exe
-Games\CoD4 MW Online\CoD4 MW 1.7.exe
+Games\CoD4 MW Online\CoD4 MW 1.7.exe and CoD4 MW 1.7.dat
+Games\CoD6 MW2 Online\Call of Duty Modern Warfare 2.exe and its .bin, .bin.001, .bin.002, .bin.003
 Games\Death Rally\dr.exe and the other files of your own copy
 ```
 
 TwoFly looks in `Games\` (two folder levels deep) and, for the old layout, next to itself (one level deep).
+A game that is an exe with data parts next to it (`<name>.bin`, `<name>.bin.001` and on, `<name>.dat`) is one card,
+and its size counts all parts. While a part is still being copied the card waits; a part that is only online in
+OneDrive shows "Game data not downloaded from OneDrive yet".
 Everything TwoFly writes goes to `Documents\My Games\TwoFly`: logs (folder can be moved in SETTINGS,
 `twofly.ini`), cache, the extracted `steam_api.dll`, `favorites.txt`, `host.ini`, `mods` (backups and records of INSTALL MOD). The settings files hold language-neutral ids; those of the Dutch versions (up to 0.2.3) are
 read and renamed at start.

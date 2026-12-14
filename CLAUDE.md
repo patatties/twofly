@@ -26,6 +26,9 @@
 - Auto-update bij starten: `src/update.cpp`, incrementeel via `twofly-manifest.txt` in de laatste release (zie Releasen).
 - Mappen bij Peter: `OneDrive\games\TwoFly.exe` bovenaan, de games in `OneDrive\games\Games\` (CoD4 in
   `Games\CoD4 MW Online\`). TwoFly zoekt in `Games\` (twee niveaus) en naast zichzelf (een niveau).
+  Een build die uit een exe met datadelen bestaat (`<naam>.bin`, `<naam>.bin.001` enz., `<naam>.dat`; MW2, R6 Vegas 2,
+  CoD4) is één kaart: `games::Parts` telt de delen mee in de grootte, een deel dat nog gekopieerd wordt laat de
+  kaart wachten, en een deel dat alleen online in OneDrive staat geeft "Game data not downloaded from OneDrive yet" (Peter, 2026-12-14).
 - Games die erbij komen of weggaan terwijl TwoFly open is (Peter, 2026-12-12): `src/rescan.cpp`. Een map-watch, een
   blik als TwoFly weer de focus krijgt, en elk uur ook de versies en nieuwste releases. Altijd op een thread; de lijst
   wordt pas vervangen als er geen dialoog, menu of keuzelijst open is. Alles wat een index in `g_games` bewaart moet

@@ -651,7 +651,7 @@ bool StartGame(int index, const std::wstring& args, const games::Env& env, const
         job = nullptr;
     }
     g_status = std::string(what) + ": " + util::N(g.name);
-    if (g.cloudOnly) g_status += "  - OneDrive downloads the game first, this can take a while";
+    if (g.cloudOnly || g.partsOnline) g_status += "  - OneDrive downloads the game first, this can take a while";
     static unsigned lastId = 0;
     Running r;
     r.id = ++lastId;
@@ -1231,7 +1231,7 @@ void PaintGames(HDC dc, const RECT& cr) {
             PaintPlainCard(dc, (int)i, x, y, right, r.bottom - S(12) - S(36));
             continue;
         }
-        Text(dc, g.file + L"  ·  " + SizeText(g.size), Rc(x, y, right, y + S(18)), g_fSmall, kMuted);
+        Text(dc, g.file + L"  ·  " + SizeText(g.size + g.parts), Rc(x, y, right, y + S(18)), g_fSmall, kMuted);
         y += S(20);
         std::wstring ver;
         if (!g.localVersion.empty()) ver = L"v" + W(g.localVersion);
@@ -1246,6 +1246,8 @@ void PaintGames(HDC dc, const RECT& cr) {
         HFONT stFont = g_fBody;
         if (g.cloudOnly) {
             st = L"Not downloaded from OneDrive yet";
+        } else if (g.partsOnline && !updating) {
+            st = L"Game data not downloaded from OneDrive yet";
         } else if (updating) {
             st = L"Updating... " + std::to_wstring(g_gameUpdating[(int)i]) + L"%";
             sc = kAmber;
@@ -3134,6 +3136,7 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 WIN32_FILE_ATTRIBUTE_DATA fa;
                 if (GetFileAttributesExW(g.exe.c_str(), GetFileExInfoStandard, &fa))
                     g.size = ((unsigned long long)fa.nFileSizeHigh << 32) | fa.nFileSizeLow;
+                games::Parts(g.exe, &g.parts, &g.partsOnline, nullptr);
                 ReadVersionsAsync({i});  // the card turns "Up to date" from the version the game now has
             }
             InvalidateRect(h, nullptr, FALSE);

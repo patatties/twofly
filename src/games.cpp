@@ -6,6 +6,7 @@
 #include <cctype>
 #include <cstdlib>
 #include <cstring>
+#include <cwctype>
 #include <map>
 
 #include "gameupdate.h"
@@ -91,6 +92,16 @@ bool BeingWritten(const std::wstring& exe) {
     return GetLastError() == ERROR_SHARING_VIOLATION;
 }
 
+bool IsPart(const std::wstring& name, const std::wstring& stem) {
+    if (name.size() <= stem.size() || _wcsnicmp(name.c_str(), stem.c_str(), stem.size()) != 0) return false;
+    const wchar_t* rest = name.c_str() + stem.size();
+    if (!_wcsicmp(rest, L".bin") || !_wcsicmp(rest, L".dat")) return true;
+    if (_wcsnicmp(rest, L".bin.", 5) != 0 || !rest[5]) return false;  // .bin.001, .bin.002, ...
+    for (const wchar_t* c = rest + 5; *c; ++c)
+        if (!iswdigit(*c)) return false;
+    return true;
+}
+
 void AddExe(std::vector<Game>& out, const std::wstring& dir, const WIN32_FIND_DATAW& fd, std::vector<std::wstring>* busy) {
     std::wstring file = fd.cFileName;
     if (_wcsnicmp(file.c_str(), L"twofly", 6) == 0 || TemporaryName(file)) return;
@@ -100,7 +111,9 @@ void AddExe(std::vector<Game>& out, const std::wstring& dir, const WIN32_FIND_DA
     g.size = (static_cast<unsigned long long>(fd.nFileSizeHigh) << 32) | fd.nFileSizeLow;
     g.time = (static_cast<unsigned long long>(fd.ftLastWriteTime.dwHighDateTime) << 32) | fd.ftLastWriteTime.dwLowDateTime;
     g.cloudOnly = (fd.dwFileAttributes & kNotHere) != 0;
-    if (!g.cloudOnly && (g.size == 0 || BeingWritten(g.exe))) {
+    bool partBusy = false;
+    Parts(g.exe, &g.parts, &g.partsOnline, &partBusy);
+    if (partBusy || (!g.cloudOnly && (g.size == 0 || BeingWritten(g.exe)))) {
         if (busy) busy->push_back(g.exe);
         return;
     }
@@ -196,6 +209,26 @@ std::string ScanVersion(const Game& g) {
 }
 
 }  // namespace
+
+void Parts(const std::wstring& exe, unsigned long long* bytes, int* online, bool* busy) {
+    *bytes = 0;
+    *online = 0;
+    if (busy) *busy = false;
+    const size_t slash = exe.find_last_of(L"\\/"), dot = exe.find_last_of(L'.');
+    if (dot == std::wstring::npos || (slash != std::wstring::npos && dot < slash)) return;
+    const std::wstring dir = slash == std::wstring::npos ? std::wstring() : exe.substr(0, slash + 1);
+    const std::wstring stem = exe.substr(dir.size(), dot - dir.size());
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW((exe.substr(0, dot) + L".*").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || !IsPart(fd.cFileName, stem)) continue;
+        *bytes += (static_cast<unsigned long long>(fd.nFileSizeHigh) << 32) | fd.nFileSizeLow;
+        if (fd.dwFileAttributes & kNotHere) ++*online;
+        else if (busy && !*busy && BeingWritten(dir + fd.cFileName)) *busy = true;
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+}
 
 std::vector<Game> Scan(const std::wstring& folder, std::vector<std::wstring>* busy, bool* ok) {
     std::vector<Game> out;

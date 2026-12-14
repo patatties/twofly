@@ -58,7 +58,9 @@ struct Game {
     std::wstring name;
     std::wstring exe;                  // full path
     std::wstring file;                 // file name only
-    unsigned long long size = 0;
+    unsigned long long size = 0;       // of the exe itself
+    unsigned long long parts = 0;      // of its data files next to it: <name>.bin, <name>.bin.001..., <name>.dat
+    int partsOnline = 0;               // how many of those are only online in OneDrive (PLAY downloads them first)
     unsigned long long time = 0;       // last write time (FILETIME): with the size it shows that the exe changed
     bool checked = false;              // ReadVersions has answered at least once
     bool cloudOnly = false;            // OneDrive placeholder: starting it downloads it first
@@ -81,6 +83,11 @@ struct Game {
 // busy: exes that another program is still writing (being copied) are left out and returned here instead.
 // ok: false when the folder could not be listed (the result then says nothing).
 std::vector<Game> Scan(const std::wstring& folder, std::vector<std::wstring>* busy = nullptr, bool* ok = nullptr);
+
+// The data files a one-file build keeps next to its exe (<name>.bin, <name>.bin.001 and on, <name>.dat): their
+// total size and how many are only online in OneDrive. Reads the folder listing only. busy (may be null): true when
+// another program still writes one of them (it is being copied).
+void Parts(const std::wstring& exe, unsigned long long* bytes, int* online, bool* busy);
 
 // Can host and join: a known game that is not an original without the mod.
 bool CanPlayOnline(const Game& g);
