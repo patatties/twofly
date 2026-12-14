@@ -40,14 +40,14 @@ const std::vector<Profile>& Profiles() {
          L"FIFA 98\\logs;FIFA 98;@", L"FIFA 98\\version.txt"},
         // No join or host switches yet (0.1.4): TwoFly opens the game, the rest happens in its own menu. PLAY is the
         // expansion, as the exe itself starts without switches; the second button is the original (Swat4Command).
-        {"swat4", L"SWAT 4 Online", L"SWAT 4*.exe", "swat4-online", "game", "swat4online", L"--tss",
+        {"swat4", L"SWAT 4 Online", L"SWAT 4*.exe", "swat-4-online", "game", "swat4online", L"--tss",
          L"", L"", L"Starts SWAT 4: host a game in its own menu.", L"SWAT 4\\logs", nullptr, nullptr,
          L"Original", L"PLAY EXPANSION", L"EXPANSION"},
         // The one-file build is "FlatOut 2 Online.exe"; FlatOut2.exe is the original game (modfolder.cpp). It starts the
         // game right away (no settings window) and passes its arguments on, but up to 0.1.2 it has no host or join
         // switches, and the original's -host and -join are not tried with the mod yet. LAN or Steam: FO2_STEAM
         // (HostCommand). From 0.1.2 it updates itself at start and writes update.log next to its other log.
-        {"flatout2", L"FlatOut 2 Online", L"FlatOut 2 Online*.exe;FlatOut2Online*.exe;FlatOut2-Online*.exe", "flatout2-online",
+        {"flatout2", L"FlatOut 2 Online", L"FlatOut 2 Online*.exe;FlatOut2Online*.exe;FlatOut2-Online*.exe", "flatout-2-online",
          "game", "flatout2-online", L"", L"", L"", L"Starts FlatOut 2: create a LAN game in its own multiplayer menu.",
          L"FlatOut 2", nullptr, nullptr, nullptr},
     };

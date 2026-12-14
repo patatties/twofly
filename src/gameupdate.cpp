@@ -7,9 +7,9 @@
 //               brand.cpp, common/dat.cpp
 //   CoD2        cod2-online launcher/selfupdate.h (LauncherSelfUpdate, RebuildExe), launcher/update.h (UpdateCheck)
 //   FIFA 98     fifa98-online mod/launcher/launcher.c (self_update)
-//   SWAT 4      swat4-online src/launcher/update.cpp (SelfUpdate, ApplyMod, StageSingle, ApplySingle), pack.cpp
+//   SWAT 4      swat-4-online src/launcher/update.cpp (SelfUpdate, ApplyMod, StageSingle, ApplySingle), pack.cpp
 //               (AppendToDat, ReplaceHead), brand.cpp, common/dat.cpp
-//   FlatOut 2   flatout2-online spike/update.h (Check, Icon, Put, Write, Apply), pack.h
+//   FlatOut 2   flatout-2-online spike/update.h (Check, Icon, Put, Write, Apply), pack.h
 #include "gameupdate.h"
 
 #include <windows.h>
@@ -1692,7 +1692,7 @@ bool Cod4Run(const games::Game& g, const Progress& progress, std::string* msg) {
     return true;
 }
 
-// ================================================================ SWAT 4 (swat4-online: one exe, or exe + .bin)
+// ================================================================ SWAT 4 (swat-4-online: one exe, or exe + .bin)
 
 constexpr uint64_t kSwatHead = 4u << 20;  // dat.h kHeadSize: the launcher's part of a one-file exe, zero padded
 
@@ -1779,7 +1779,7 @@ bool Swat4Run(const games::Game& g, const Progress& progress, std::string* msg) 
 
     std::string text;
     Cod4Manifest m;  // the same lines as CoD4's: version, file, launcher
-    const std::string kAsset = "https://github.com/patatties/swat4-online/releases/latest/download/";
+    const std::string kAsset = "https://github.com/patatties/swat-4-online/releases/latest/download/";
     if (!HttpGet(kAsset + "mod-manifest.txt", &text, 64 * 1024, nullptr) || !Cod4Parse(text, &m))
         return *msg = "no update information from GitHub", false;
     progress(5);
@@ -2607,7 +2607,7 @@ bool FifaRun(const games::Game& g, const Progress& progress, std::string* msg) {
 
 // ================================================================ FlatOut 2
 
-// One exe (flatout2-online spike/pack.h): [starter][slot 0 at 2 MB][slot 1 at 3 MB][files from 4 MB on][table][footer].
+// One exe (flatout-2-online spike/pack.h): [starter][slot 0 at 2 MB][slot 1 at 3 MB][files from 4 MB on][table][footer].
 // The starter is the small program that runs; a slot holds a newer hook.dll (the online part) than the one in the
 // archive, and a starter only uses the slot with its own version. An update (spike/update.h, Write) puts the new
 // hook.dll in the slot that is not in use and then the new starter over the first 2 MB. The game files behind it are
@@ -2901,7 +2901,7 @@ bool Fo2Run(const games::Game& g, const Progress& progress, std::string* msg) {
     }
     if (x.version.empty()) return *msg = "cannot see which version this is", false;
     // update.h Check: "x.y.z <sha256 of the .bin>"
-    const std::string base = "https://github.com/patatties/flatout2-online/releases/latest/download/";
+    const std::string base = "https://github.com/patatties/flatout-2-online/releases/latest/download/";
     std::string text, ver, sha, extra, bin;
     if (!Download(base + "FlatOut2Online-update.txt", &text, 200, nullptr)) return *msg = "no answer from GitHub", false;
     std::istringstream(text) >> ver >> sha >> extra;

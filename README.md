@@ -9,8 +9,8 @@ exes when they are in your games folder:
 [death-rally-online](https://github.com/patatties/death-rally-online),
 [generals-zero-hour-online](https://github.com/patatties/generals-zero-hour-online),
 [gta2-online](https://github.com/patatties/gta2-online), [fifa98-online](https://github.com/patatties/fifa98-online),
-[swat4-online](https://github.com/patatties/swat4-online) and
-[flatout2-online](https://github.com/patatties/flatout2-online) (`FlatOut 2 Online.exe`). Any other exe shows up too,
+[swat-4-online](https://github.com/patatties/swat-4-online) and
+[flatout-2-online](https://github.com/patatties/flatout-2-online) (`FlatOut 2 Online.exe`). Any other exe shows up too,
 with only a START button.
 
 The opening screen is a tribute to the TwoFly CD-ROM from the nineties. After "I accept" there are four tabs:
@@ -198,7 +198,7 @@ also saves the dialog (`<file.bmp>.dialog.bmp`) and its text (`.dialog.txt`). `T
 window size (not below the minimum).
 
 Tests of UPDATE for FlatOut 2 (on an exe with made-up game files, packed as `spike\pack.ps1` of that repo does it):
-`--mod-test update` with `TWOFLY_TEST_MODSOURCE=<folder>` that holds `flatout2-online-releases.json` and the two files of the
+`--mod-test update` with `TWOFLY_TEST_MODSOURCE=<folder>` that holds `flatout-2-online-releases.json` and the two files of the
 release. `TWOFLY_TEST_FAILAT=<step>` fails at a step, `!<step>` ends TwoFly there, `~<step>` waits 6 seconds there (steps:
 `Fo2Step` in `src/gameupdate.cpp`).
 
