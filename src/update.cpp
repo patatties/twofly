@@ -191,6 +191,7 @@ struct Known {
     unsigned long long size = 0;
 };
 const Known kReleased[] = {
+    {"0.4.3", "e37ec5f73c5997fa67aa16be7aa4944206e77083495519b9d43d92a2ddf2e107", 3072512},
     {"0.4.2", "242bf2c74d372ea9dbf9d28a133a44049eb2fd14475108a3e4c6c11eab28afc0", 3039744},
     {"0.4.1", "be30fff7329d15db6596bb255d41bb2d0c0887c2b7a563683285095a6e1a9c49", 2997248},
     {"0.4.0", "f7de7fa46e06f13c6fd2d3c8adaaab8d2c3eea6671aea8faa6fa0b432443f0d0", 2909184},

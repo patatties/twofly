@@ -14,7 +14,7 @@
 
 ## Wat dat voor TwoFly betekent
 
-- Ontwikkelmap: `OneDrive\gamesdev\twofly` (dit repo, branch `main`, remote `github.com/patatties/twofly`, publiek).
+- Ontwikkelmap: `C:\DEV\GamesDev\twofly` (dit repo, branch `main`, remote `github.com/patatties/twofly`, publiek).
 - Leveren: `OneDrive\games\TwoFly.exe` en `W:\games\TwoFly.exe` krijgen altijd de nieuwste productie-release
   (de exe uit de GitHub-release), nooit een dev-build. Dat doet alleen de release-agent: VERSION ophogen, bouwen,
   GitHub-release `vX.Y.Z` met `TwoFly.exe`, kopiëren naar beide mappen, en controleren dat OneDrive het bestand
