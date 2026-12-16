@@ -58,12 +58,14 @@
   schakelaars om te hosten of mee te doen, en de lobby stuurt alleen `game`, `proto` en `owner`.
 - Velvet Table, UT2004, MW2, Left 4 Dead 2, R6 Vegas 2 en Half-Life (gamesdev-tracker #45-#50): profielen met
   `selfUpdating` (hun eigen launcher werkt ze bij bij het starten, dus geen UPDATE en geen tweede knop). Het patroon pakt de
-  repack-exe en de launcher uit de mod-zip, nooit de exe van het originele spel. Versie: de hoogste van de
-  bestandseigenschappen, Half-Life's repack-trailer (`HalfLifeRepackVersion`) en `versionFile` (een exe, `key=...version`
-  of alleen de versie). `steamApp`: PLAY/HOST/JOIN eerst `SteamProblem` (Steam-client draait, en bij een mod-launcher of
-  R6 Vegas 2 is het spel volgens het register geinstalleerd). `lobbyKey` null = TwoFly ziet hun lobby's niet (geen
-  Spacewar): geen chip op JOIN, `cardNote` op de kaart. Velvet Table host LAN met `-- --host --name --table-name` en joint
-  met `-- --join ip:poort`. Een nieuwe schakelaar van een van deze games pas inbouwen als hij in hun release staat.
+  repack-exe en een eventuele launcher uit de mod-zip, nooit de exe van het originele spel. Versie: de hoogste van de
+  bestandseigenschappen, Half-Life's repack-trailer (`HalfLifeRepackVersion`, HLCPEXE/HLRPK) en `versionFile` (een exe,
+  `key=...version` of alleen de versie). `steamApp`: alleen MW2, Left 4 Dead 2 en R6 Vegas 2 hebben een Steam-app;
+  PLAY/HOST/JOIN doen eerst `SteamProblem` (Steam-client draait, en bij een mod-launcher of R6 Vegas 2 is het spel volgens
+  het register geinstalleerd). Half-Life is de non-Steam lijn: geen Steam-controle bij PLAY, alleen LAN, en de versie komt
+  uit de HLCPEXE/HLRPK-trailer. `lobbyKey` null = TwoFly ziet hun lobby's niet (geen Spacewar): geen chip op JOIN,
+  `cardNote` op de kaart. Velvet Table host LAN met `-- --host --name --table-name` en joint met `-- --join ip:poort`. Een
+  nieuwe schakelaar van een van deze games pas inbouwen als hij in hun release staat.
 - Status alleen in `Documenten\My Games\TwoFly` (logs, cache, uitgepakte steam_api.dll, favorites.txt, host.ini,
   twofly.ini). Niets in het register, niets naast de exe. Sla taalneutrale ids op (`join::Id`), nooit de tekst op het
   scherm. De Nederlandse sleutels en waarden van 0.2.3 en ouder blijven leesbaar (`MigrateIni`, `FromOldValue` en

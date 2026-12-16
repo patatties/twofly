@@ -632,7 +632,7 @@ bool StartGame(int index, const std::wstring& args, const games::Env& env, const
         g_status = util::N(g.name) + ": TwoFly is still working on its files";
         return false;
     }
-    const std::string steam = games::SteamProblem(g);  // MW2, L4D2, R6 Vegas 2, Half-Life: on their own Steam app
+    const std::string steam = games::SteamProblem(g);  // MW2, L4D2, R6 Vegas 2: on their own Steam app
     if (!steam.empty()) {
         g_status = steam;
         if (Env(L"TWOFLY_TESTMODE") != L"1") MessageBoxW(g_wnd, W(steam).c_str(), L"TwoFly", MB_OK | MB_ICONINFORMATION);

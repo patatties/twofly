@@ -87,12 +87,12 @@ const std::vector<Profile>& Profiles() {
          L"Starts R6 Vegas 2: F8 opens Steam online, then Versus, LAN, Host a match.",
          L"Tom Clancy's Rainbow Six Vegas 2\\logs", L"Tom Clancy's Rainbow Six Vegas 2\\cache\\mod\\R6V2Launcher.exe",
          nullptr, nullptr, nullptr, nullptr, true, nullptr, 15120, true},
-        // Half-Life (#50): launcher\hlmod.exe (mod) or the repack Half-Life.exe (+ Half-Life.bin; the mod's version
-        // is in the exe's last 512 bytes). Steam must run with Half-Life (app 70); its lobbies are on app 70, where
-        // TwoFly (Spacewar) cannot see them.
-        {"halflife", L"Half-Life Online", L"Half-Life*.exe;hlmod*.exe", "half-life-online", nullptr, nullptr, L"", L"",
-         L"", L"Starts Half-Life: Steam lobbies, then Host, in its main menu.", L"Half-Life\\logs", nullptr, nullptr,
-         nullptr, nullptr, nullptr, true, L"Lobbies: in the game (Steam lobbies)", 70},
+        // Half-Life (#50): the non-Steam line. One self-updating Half-Life.exe: the stub with the mod zip and the
+        // vanilla bin inside, and a 512-byte trailer (HLCPEXE ... HLCPEND) that carries the mod's version. No Steam:
+        // it starts without the client and plays on LAN only, through the game's own server browser.
+        {"halflife", L"Half-Life Online", L"Half-Life*.exe", "half-life-online", nullptr, nullptr, L"", L"",
+         L"", L"Starts Half-Life: host from its Multiplayer menu.", L"Half-Life\\logs", nullptr, nullptr,
+         nullptr, nullptr, nullptr, true, L"LAN games: in the game (Multiplayer)"},
     };
     return p;
 }
@@ -314,9 +314,10 @@ std::string ExeVersion(const std::wstring& exe) {
     return {};
 }
 
-// Half-Life's repack: the exe ends in a trailer of 512 bytes with the version of the mod part it carries. Two formats
-// (half-life-online, src/repack): "HLRPKEXE" ... "HLRPKEND" with it at byte 105 (hlrpk.h), and the classic one,
-// "HLCPEXE" ... "HLCPEND", with it at byte 113 (classic_format.h). The stub rewrites it when it updates the mod.
+// Half-Life's repack: the exe ends in a trailer of 512 bytes with the version of the mod part it carries. The current
+// non-Steam repack uses the classic format (half-life-online, src/repack/classic_format.h): "HLCPEXE" ... "HLCPEND",
+// with the version at byte 113. The older Steam line used "HLRPKEXE" ... "HLRPKEND" with it at byte 105 (hlrpk.h).
+// The stub rewrites the trailer when it updates the mod.
 std::string HalfLifeRepackVersion(const std::wstring& exe) {
     if (!HereOnDisk(exe)) return {};
     HANDLE h = CreateFileW(exe.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
@@ -1093,7 +1094,7 @@ std::string SteamProblem(const Game& g) {
     // the game's files itself and only needs it in the library. Steam writes Installed=0 for a game it knows but has
     // not installed; no key says nothing (then the game's own launcher tells).
     const bool usesInstall = g.profile->id == std::string("r6v2") ||
-                             PathMatchSpecW(g.file.c_str(), L"mw2-launcher*.exe;left-4-dead-2*.exe;hlmod*.exe");
+                             PathMatchSpecW(g.file.c_str(), L"mw2-launcher*.exe;left-4-dead-2*.exe");
     DWORD installed = 1, size = sizeof installed;
     const std::wstring key = L"Software\\Valve\\Steam\\Apps\\" + std::to_wstring(g.profile->steamApp);
     if (usesInstall && !test && RegGetValueW(HKEY_CURRENT_USER, key.c_str(), L"Installed", RRF_RT_REG_DWORD, nullptr, &installed, &size) ==
