@@ -183,8 +183,9 @@ long long Number(const std::string& s) {
     return s.empty() || s.find_first_not_of("0123456789") != std::string::npos ? -1 : std::atoll(s.c_str());
 }
 
-// api: api.github.com, else github.com (the feed and the redirect to the latest release, which do not follow redirects).
-Reply Get(bool api, const std::wstring& path, const std::string& etag) {
+// api: api.github.com, else github.com. follow: follow redirects (a renamed repo); not for releases/latest, whose
+// redirect is the answer.
+Reply Get(bool api, const std::wstring& path, const std::string& etag, bool follow = true) {
     Reply out;
     std::wstring host = api ? L"api.github.com" : L"github.com";
     INTERNET_PORT port = INTERNET_DEFAULT_HTTPS_PORT;
@@ -206,7 +207,7 @@ Reply Get(bool api, const std::wstring& path, const std::string& etag) {
     HINTERNET r = c ? WinHttpOpenRequest(c, L"GET", path.c_str(), nullptr, WINHTTP_NO_REFERER,
                                          WINHTTP_DEFAULT_ACCEPT_TYPES, flags)
                     : nullptr;
-    if (r && !api) {
+    if (r && !follow) {
         DWORD off = WINHTTP_DISABLE_REDIRECTS;
         WinHttpSetOption(r, WINHTTP_OPTION_DISABLE_FEATURE, &off, sizeof off);
     }
@@ -394,7 +395,7 @@ Answer Ask(const std::string& repo, Query* query) {
             return Answer::Failed;
         }
         // Which one is the newest that is not a pre-release: 302 to .../releases/tag/<tag>, else there is none.
-        const Reply l = Get(false, base + L"/latest", "");
+        const Reply l = Get(false, base + L"/latest", "", false);
         std::string latest;
         const bool knowLatest = l.status == 302 || l.status == 301 || l.status == 404;
         const size_t at = l.location.rfind("/tag/");

@@ -18,7 +18,7 @@ namespace games {
 
 const std::vector<Profile>& Profiles() {
     static const std::vector<Profile> p = {
-        {"cod4", L"Call of Duty 4 Online", L"CoD4*.exe", "cod4-online", "game", "cod4online", L"--play",
+        {"cod4", L"Call of Duty 4 Online", L"CoD4*.exe", "call-of-duty-4-online", "game", "cod4online", L"--play",
          L"", L"",
          L"Opens the CoD4 launcher: choose SERVERS there, then HOST.",
          L"Call of Duty 4 - Modern Warfare\\logs;Call of Duty 4 - Modern Warfare\\main",
@@ -314,8 +314,9 @@ std::string ExeVersion(const std::wstring& exe) {
     return {};
 }
 
-// Half-Life's repack: the exe ends in a trailer of 512 bytes, "HLRPKEXE" ... "HLRPKEND", with the version of the mod
-// part it carries at byte 105 (half-life-online, src/repack/hlrpk.c). The stub rewrites it when it updates the mod.
+// Half-Life's repack: the exe ends in a trailer of 512 bytes with the version of the mod part it carries. Two formats
+// (half-life-online, src/repack): "HLRPKEXE" ... "HLRPKEND" with it at byte 105 (hlrpk.h), and the classic one,
+// "HLCPEXE" ... "HLCPEND", with it at byte 113 (classic_format.h). The stub rewrites it when it updates the mod.
 std::string HalfLifeRepackVersion(const std::wstring& exe) {
     if (!HereOnDisk(exe)) return {};
     HANDLE h = CreateFileW(exe.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
@@ -327,8 +328,12 @@ std::string HalfLifeRepackVersion(const std::wstring& exe) {
     at.QuadPart = -512;
     bool ok = SetFilePointerEx(h, at, nullptr, FILE_END) && ReadFile(h, t, sizeof t, &got, nullptr) && got == sizeof t;
     CloseHandle(h);
-    if (!ok || memcmp(t, "HLRPKEXE", 8) != 0 || memcmp(t + 504, "HLRPKEND", 8) != 0) return {};
-    return Semver(std::string(t + 105, strnlen(t + 105, 48)));
+    if (!ok) return {};
+    if (memcmp(t, "HLRPKEXE", 8) == 0 && memcmp(t + 504, "HLRPKEND", 8) == 0)
+        return Semver(std::string(t + 105, strnlen(t + 105, 48)));
+    if (memcmp(t, "HLCPEXE", 8) == 0 && memcmp(t + 504, "HLCPEND", 8) == 0)  // both with their \0
+        return Semver(std::string(t + 113, strnlen(t + 113, 48)));
+    return {};
 }
 
 // A version that a game keeps under My Games: an exe (its file properties), a "key=value" file (the value of the

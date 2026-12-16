@@ -1549,11 +1549,11 @@ bool Cod4Run(const games::Game& g, const Progress& progress, std::string* msg) {
     MkDirs(myGames);
     std::string text;
     Cod4Manifest m;
-    if (!HttpGet("https://github.com/patatties/cod4-online/releases/latest/download/mod-manifest.txt", &text, 64 * 1024,
+    if (!HttpGet("https://github.com/patatties/call-of-duty-4-online/releases/latest/download/mod-manifest.txt", &text, 64 * 1024,
                  nullptr) ||
         !Cod4Parse(text, &m))
         return *msg = "no update information from GitHub", false;
-    const std::string kAsset = "https://github.com/patatties/cod4-online/releases/latest/download/";
+    const std::string kAsset = "https://github.com/patatties/call-of-duty-4-online/releases/latest/download/";
     progress(5);
 
     // 1. the launcher (SelfUpdate: when the release's version differs from this launcher's)
