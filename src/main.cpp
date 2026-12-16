@@ -3462,7 +3462,14 @@ int ModTest(const std::string& what, const std::wstring& part) {
                     line(L"  join " + W(edition) + L"\t" + all(args, env));
                 }
             if (games::CanPlayOnline(g)) {
-                games::HostCommand(g, {{"net", L"steam"}, {"who", L"all"}, {"name", L"Test"}}, &args, &env);
+                games::HostValues hv{{"net", L"steam"}, {"who", L"all"}, {"name", L"Test"}};
+                if (g.profile && g.profile->id == std::string("halflife")) {
+                    hv["net"] = L"lan";
+                    hv["map"] = L"crossfire";
+                    hv["max"] = L"12";
+                    hv["pass"] = L"secret";
+                }
+                games::HostCommand(g, hv, &args, &env);
                 for (const auto& e : env) args += L"  " + e.first + L"=" + e.second;
                 line(L"  host\t\"" + g.file + L"\" " + args);
                 line(L"  join\t\"" + g.file + L"\" " + Replace(g.profile->joinArgs, L"{lobby}", L"1234"));

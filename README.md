@@ -190,7 +190,7 @@ What each game can do from TwoFly today:
 | MW2 | no | no | no | no (IW4x servers, in the game) | no: in the game |
 | Left 4 Dead 2 | no | no | no | no (Steam's own lobbies, app 550) | no: in the game (Server Type: Local Server) |
 | R6 Vegas 2 | no | no | no | lobbies listed (Spacewar, `game=rainbow-six-vegas-2`); `+connect_lobby <id>` | no: F8 in the game |
-| Half-Life | no | no | no | no Steam (LAN only) | no: in the game (Multiplayer) |
+| Half-Life | no | no | no | no Steam (LAN only) | yes: `+hostname`, `+maxplayers N`, optional `+sv_password`, `+map <map>` start a LAN server at once |
 
 Velvet Table, UT2004, MW2, Left 4 Dead 2, R6 Vegas 2 and Half-Life (gamesdev-tracker #45 to #50): TwoFly finds the repack
 exe (and the launcher of the mod zip where there is one), shows the version (file properties; Half-Life's repack: the
@@ -200,7 +200,9 @@ start. Velvet Table also has UPDATE on its card: TwoFly installs the release its
 updater does. Left 4 Dead 2 has UPDATE through its production `--update-only` switch (`updateArgs` in
 `src/games.cpp`), which TwoFly runs hidden so the game never starts. UT2004, MW2, R6 Vegas 2 and Half-Life stay
 Check-only until they add such a switch. Half-Life is the non-Steam line: it starts without the Steam client and plays on LAN
-only, from the game's own server browser. MW2, Left 4 Dead 2 and R6 Vegas 2 need the Steam client running: PLAY says so
+only, from the game's own server browser. HOST for Half-Life passes the chosen map, server name, max players and optional
+password straight to the game (`-- +hostname ... +maxplayers N +sv_password ... +map <map>`), so a LAN server starts
+right away instead of the main menu. MW2, Left 4 Dead 2 and R6 Vegas 2 need the Steam client running: PLAY says so
 first instead of starting. A mod launcher (and R6 Vegas 2) also needs the Steam game installed, as far as Steam's registry
 says. `TWOFLY_TEST_STEAM=on|off` fakes the running Steam client in tests.
 
@@ -267,8 +269,8 @@ redistributable, as in the game repos.
 - SWAT 4 and FlatOut 2 (up to 0.1.2): their LAN list, joining straight into a game and hosting from the form; the games
   have no switches for them yet.
 - Velvet Table's LAN tables in JOIN (its UDP beacon on 47611), Steam lobbies of Left 4 Dead 2 (app 550), which TwoFly
-  as Spacewar cannot see, and hosting or joining UT2004, MW2, Left 4 Dead 2, R6 Vegas 2 and Half-Life from TwoFly: they
-  have no switches for that yet.
+  as Spacewar cannot see, and hosting or joining UT2004, MW2, Left 4 Dead 2 and R6 Vegas 2 from TwoFly: they have no
+  switches for that yet (Half-Life hosts from the form, LAN only).
 - Downloading and unpacking the mod zip of these games into a folder (their `type: mod` and `type: game` manifests):
   put the repack exe (with its .bin parts) or the unpacked mod in the games folder.
 - Invite-only for CoD2, GTA2 and Generals (CoD4, Death Rally and FIFA 98 0.4.0 have it).

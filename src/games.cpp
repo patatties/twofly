@@ -94,7 +94,7 @@ const std::vector<Profile>& Profiles() {
         // vanilla bin inside, and a 512-byte trailer (HLCPEXE ... HLCPEND) that carries the mod's version. No Steam:
         // it starts without the client and plays on LAN only, through the game's own server browser.
         {"halflife", L"Half-Life Online", L"Half-Life*.exe", "half-life-online", nullptr, nullptr, L"", L"",
-         L"", L"Starts Half-Life: host from its Multiplayer menu.", L"Half-Life\\logs", nullptr, nullptr,
+         L"", L"Starts Half-Life and hosts a LAN server on the chosen map.", L"Half-Life\\logs", nullptr, nullptr,
          nullptr, nullptr, nullptr, true, L"LAN games: in the game (Multiplayer)"},
     };
     return p;
@@ -736,8 +736,21 @@ const std::map<std::string, HostForm>& BaseForms() {
         velvet.note = L"Velvet Table opens your table's waiting room right away; start the game there.";
         f["velvet"] = velvet;
 
+        // Half-Life: the stub passes everything after "--" to hl.exe; +map starts a listen server at once (LAN only).
+        HostForm hl;
+        hl.name = hl.map = hl.max = hl.pass = true;
+        hl.nameLabel = L"Server name";
+        hl.nameMax = 40;
+        hl.maps = {{L"crossfire", L"Crossfire"}, {L"boot_camp", L"Boot Camp"}, {L"bounce", L"Bounce"},
+                   {L"datacore", L"Datacore"}, {L"frenzy", L"Frenzy"},       {L"gasworks", L"Gasworks"},
+                   {L"lambda_bunker", L"Lambda Bunker"}, {L"rapidcore", L"Rapid Core"}, {L"snark_pit", L"Snark Pit"},
+                   {L"stalkyard", L"Stalkyard"}, {L"subtransit", L"Subtransit"}, {L"undertow", L"Undertow"}};
+        hl.maxes = {2, 4, 6, 8, 10, 12, 16, 20, 24, 32};
+        hl.defaultMax = 12;
+        f["halflife"] = hl;
+
         // The other games of December 2026 host in their own menu (hostHow): TwoFly only opens them.
-        for (const char* id : {"ut2004", "mw2", "l4d2", "r6v2", "halflife"}) {
+        for (const char* id : {"ut2004", "mw2", "l4d2", "r6v2"}) {
             HostForm h;
             h.note = ById(id)->hostHow;
             f[id] = h;
@@ -747,7 +760,7 @@ const std::map<std::string, HostForm>& BaseForms() {
         for (auto& kv : f) {
             HostForm& h = kv.second;
             h.nets = {{L"lan", L"LAN"}, {L"steam", L"Steam"}};
-            if (kv.first == "velvet") h.nets.pop_back();
+            if (kv.first == "velvet" || kv.first == "halflife") h.nets.pop_back();
             bool invite = kv.first == "cod4" || kv.first == "deathrally" || kv.first == "fifa98";
             h.whos = {{L"all", L"Everyone"},
                       {L"friends", L"Friends only"},
@@ -860,6 +873,9 @@ std::wstring HostNetNote(const Game& g, const std::wstring& net, const std::wstr
     if (!g.profile) return {};
     std::string id = g.profile->id;
     if (id == "velvet") return L"LAN only: Velvet Table has no Steam games yet.";
+    if (id == "halflife")
+        return L"LAN only: Half-Life starts a local server on the chosen map. Others join through Find Servers or "
+               L"connect <your IP>:27015.";
     if (g.profile->selfUpdating) return L"LAN or Steam: you choose in the game itself.";
     bool lan = net == L"lan", fresh = HostSwitches(g);
     const char* need = SwitchVersion(id);
@@ -983,6 +999,20 @@ void HostCommand(const Game& g, const HostValues& v, std::wstring* args, Env* en
         if (!name.empty()) *args += L" --name " + Q(name.substr(0, 20));
         const std::wstring table = Clean(Val(v, "table"));
         if (!table.empty()) *args += L" --table-name " + Q(table.substr(0, 40));
+        return;
+    }
+    if (id == "halflife") {  // the stub passes everything after "--" to hl.exe; +map starts a listen server at once
+        std::wstring map = Clean(Val(v, "map"));
+        map.erase(std::remove_if(map.begin(), map.end(), [](wchar_t c) { return !(iswalnum((wint_t)c) || c == L'_'); }),
+                  map.end());
+        if (map.empty()) map = L"crossfire";
+        int maxPlayers = _wtoi(Val(v, "max").c_str());
+        if (maxPlayers < 2 || maxPlayers > 32) maxPlayers = 12;
+        *args = L"--";
+        if (!name.empty()) *args += L" +hostname " + Q(name.substr(0, 40));
+        *args += L" +maxplayers " + std::to_wstring(maxPlayers);
+        if (!pass.empty()) *args += L" +sv_password " + Q(pass);
+        *args += L" +map " + map;
         return;
     }
     if (id == "flatout2") env->push_back({L"FO2_STEAM", lan ? L"0" : L"1"});  // start.cpp: kept when set, else 1
