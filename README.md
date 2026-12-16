@@ -17,7 +17,8 @@ The opening screen is a tribute to the TwoFly CD-ROM from the nineties. After "I
 
 - **GAMES**: every game in the folder, its version against the newest GitHub release, PLAY (start without the
   game's own pre-launcher), Settings (open the game's own pre-launcher; SWAT 4 has PLAY EXPANSION for The Stetchkov
-  Syndicate and Original for SWAT 4 itself) and UPDATE when an update is ready:
+  Syndicate and Original for SWAT 4 itself) and UPDATE when an update is ready. When the cards do not all fit, a
+  scroll bar on the right shows where you are and can be dragged; the mouse wheel scrolls the cards too:
   TwoFly then updates the game itself (progress on the card, the game is never started), exactly like the game's
   own updater would (`src/gameupdate.cpp`).
   **CHECK FOR UPDATES** (or F5) looks in the games folder again, reads the installed versions and asks GitHub for the

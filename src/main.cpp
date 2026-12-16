@@ -168,6 +168,10 @@ int g_filter = -1;     // profile index, -1 = all
 int g_source = 0;      // 0 all, 1 steam, 2 lan, 3 internet, 4 favorites (saved as this number)
 std::string g_selId;   // game + "|" + key of the selected row
 int g_scroll = 0;      // first visible row (JOIN) or pixel offset (GAMES)
+RECT g_gamesTrack{}, g_gamesThumb{};  // the GAMES scroll bar, as last drawn (for dragging)
+int g_gamesScrollMax = 0;             // largest g_scroll on GAMES
+bool g_scrollDrag = false;
+int g_scrollGrab = 0;                 // where the thumb was grabbed, in pixels
 int g_hostPick = -1;   // index into g_games
 std::vector<Hit> g_hits;
 std::vector<Row> g_view;  // JOIN rows in drawing order
@@ -1221,16 +1225,51 @@ void PaintCheckRow(HDC dc, const RECT& cr) {
 }
 
 void PaintGames(HDC dc, const RECT& cr) {
-    int pad = S(20), gap = S(14);
-    int avail = cr.right - 2 * pad;
-    int cols = std::max(1, (avail + gap) / (S(300) + gap));
-    int cw = (avail - (cols - 1) * gap) / cols, ch = S(176);
-    int rows = ((int)g_games.size() + cols - 1) / cols;
+    int pad = S(20), gap = S(14), ch = S(176);
     const int first = Top() + S(36);  // below the CHECK FOR UPDATES row
-    g_scroll = std::max(0, std::min(g_scroll, first + rows * (ch + gap) + S(32) - (int)cr.bottom));
+    auto columnsFor = [&](int right, int* cols, int* cw) {
+        int avail = std::max(0, right - pad);
+        *cols = std::max(1, (avail + gap) / (S(300) + gap));
+        *cw = std::max(1, (avail - (*cols - 1) * gap) / *cols);
+    };
+    int cols = 1, cw = 0, rows = 0;
+    int contentRight = cr.right - pad;
+    columnsFor(contentRight, &cols, &cw);
+    rows = ((int)g_games.size() + cols - 1) / cols;
+    int maxScroll = std::max(0, first + rows * (ch + gap) + S(32) - (int)cr.bottom);
+    const bool bar = !g_games.empty() && maxScroll > 0;
+    int sbLeft = 0, sbRight = 0;
+    if (bar) {
+        sbRight = cr.right - S(10);
+        sbLeft = sbRight - S(12);
+        contentRight = sbLeft - S(8);  // keep the cards clear of the bar
+        columnsFor(contentRight, &cols, &cw);
+        rows = ((int)g_games.size() + cols - 1) / cols;
+        maxScroll = std::max(0, first + rows * (ch + gap) + S(32) - (int)cr.bottom);
+    }
+    g_gamesScrollMax = maxScroll;
+    g_scroll = std::max(0, std::min(g_scroll, maxScroll));
+    if (!bar) {
+        SetRectEmpty(&g_gamesTrack);
+        SetRectEmpty(&g_gamesThumb);
+        g_scrollDrag = false;
+    } else {
+        const int trackTop = first, trackBottom = std::max(first + S(20), (int)cr.bottom - S(34));
+        const int trackH = std::max(1, trackBottom - trackTop);
+        const int viewH = std::max(1, (int)cr.bottom - first);
+        int thumbH = std::max(S(28), (int)((long long)trackH * viewH / (viewH + maxScroll)));
+        thumbH = std::min(thumbH, trackH);
+        const int thumbTop = trackTop + (int)((long long)(trackH - thumbH) * g_scroll / std::max(1, maxScroll));
+        g_gamesTrack = Rc(sbLeft, trackTop, sbRight, trackBottom);
+        g_gamesThumb = Rc(sbLeft, thumbTop, sbRight, thumbTop + thumbH);
+        Round(dc, g_gamesTrack, kEdit, kLine, 6);
+        Round(dc, g_gamesThumb, kAccent, kAccent, 6);
+    }
     int top = first - g_scroll;
     if (g_games.empty()) {
         top = Top();
+        g_gamesScrollMax = 0;
+        g_scroll = 0;
         Text(dc, L"No games yet: put your own games in a Games folder next to TwoFly.",
              Rc(pad, top, cr.right - pad, top + S(30)), g_fCard, kText);
         Button(dc, Rc(pad, top + S(42), pad + S(260), top + S(82)), L"OPEN GAMES FOLDER", true, kOpenGames);
@@ -1338,6 +1377,16 @@ void PaintGames(HDC dc, const RECT& cr) {
         if (IntersectRect(&h.r, &h.r, &seen)) hits.push_back(h);
     g_hits = std::move(hits);
     PaintCheckRow(dc, cr);
+}
+
+// Drags or jumps the GAMES scroll bar to the mouse position y (client coordinates).
+void DragGamesScroll(int y) {
+    if (g_gamesScrollMax <= 0 || IsRectEmpty(&g_gamesTrack)) return;
+    const int trackH = g_gamesTrack.bottom - g_gamesTrack.top;
+    const int thumbH = g_gamesThumb.bottom - g_gamesThumb.top;
+    const int span = std::max(1, trackH - thumbH);
+    const int pos = std::max(0, std::min(span, y - g_scrollGrab - (int)g_gamesTrack.top));
+    g_scroll = (int)((long long)pos * g_gamesScrollMax / span);
 }
 
 void Chip(HDC dc, int& x, int y, const std::wstring& label, bool on, Action a, int arg, HFONT f = nullptr, int pad = 26) {
@@ -2999,6 +3048,14 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_LBUTTONDBLCLK: {
             SetFocus(h);
             POINT p{(short)LOWORD(lp), (short)HIWORD(lp)};
+            if (g_screen == kGames && g_gamesScrollMax > 0 && PtInRect(&g_gamesTrack, p)) {
+                g_scrollDrag = true;
+                g_scrollGrab = PtInRect(&g_gamesThumb, p) ? p.y - g_gamesThumb.top : (g_gamesThumb.bottom - g_gamesThumb.top) / 2;
+                DragGamesScroll(p.y);
+                SetCapture(h);
+                InvalidateRect(h, nullptr, FALSE);
+                return 0;
+            }
             for (auto it = g_hits.rbegin(); it != g_hits.rend(); ++it)
                 if (PtInRect(&it->r, p)) {
                     Hit hit = *it;
@@ -3020,6 +3077,25 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 }
             return 0;
         }
+        case WM_MOUSEMOVE:
+            if (g_scrollDrag && g_screen == kGames) {
+                POINT p{(short)LOWORD(lp), (short)HIWORD(lp)};
+                DragGamesScroll(p.y);
+                InvalidateRect(h, nullptr, FALSE);
+                UpdateWindow(h);
+                return 0;
+            }
+            break;
+        case WM_LBUTTONUP:
+            if (g_scrollDrag) {
+                g_scrollDrag = false;
+                ReleaseCapture();
+                return 0;
+            }
+            break;
+        case WM_CAPTURECHANGED:
+            g_scrollDrag = false;
+            return 0;
         case WM_SETCURSOR:
             if (LOWORD(lp) == HTCLIENT && (HWND)wp == h) {
                 POINT p;
@@ -3034,7 +3110,7 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_MOUSEWHEEL: {
             int d = GET_WHEEL_DELTA_WPARAM(wp) > 0 ? -1 : 1;
             if (g_screen == kJoin) g_scroll = std::max(0, g_scroll + d * 3);
-            if (g_screen == kGames) g_scroll = std::max(0, g_scroll + d * S(60));
+            if (g_screen == kGames) g_scroll = std::max(0, std::min(g_gamesScrollMax, g_scroll + d * S(60)));
             InvalidateRect(h, nullptr, FALSE);
             return 0;
         }
