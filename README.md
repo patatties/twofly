@@ -51,7 +51,9 @@ The opening screen is a tribute to the TwoFly CD-ROM from the nineties. After "I
   right; a saved filter the game does not have is ignored. Favourites (button, right-click menu or
   Address... for an ip:port) stay listed with their saved name when they are offline. JOIN starts the right game
   straight into that lobby or server where the game allows it.
-- **HOST**: hosting from TwoFly is for LAN and Steam, not for public internet servers. Every form starts with
+- **HOST**: hosting from TwoFly is for LAN and Steam, not for public internet servers. **Choose a game** at the left
+  has a search box above it; when there are more games than fit, the list scrolls with a bar and the mouse wheel.
+  Every form starts with
   **Network** (LAN or Steam) and, for Steam, **Who can join** (Everyone, Friends only, Invite only);
   what a game cannot take from TwoFly yet is greyed out with a one-line note. Then only the settings that game
   takes from the command line (name, map, game type, max players, password); HOST starts the game straight into

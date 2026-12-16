@@ -92,7 +92,7 @@ enum ControlId {
     IDC_H_NAME = 200, IDC_H_MAP, IDC_H_TYPE, IDC_H_MAX, IDC_H_PASS, IDC_H_WHO, IDC_H_NET,
     IDC_H_XCOMBO = 220, IDC_H_XEDIT = 240,  // + extra index (games::Extra)
     IDC_S_GAME = 300, IDC_S_MSG, IDC_S_LOGS,
-    IDC_J_SEARCH = 400
+    IDC_J_SEARCH = 400, IDC_H_SEARCH
 };
 enum MenuId { IDM_JOIN = 1, IDM_FAV, IDM_COPY };
 
@@ -177,6 +177,12 @@ int g_joinScrollMax = 0;              // largest g_scroll on JOIN (first row)
 bool g_joinDrag = false;
 int g_joinGrab = 0;
 int g_hostPick = -1;   // index into g_games
+std::wstring g_hostSearch;  // "Choose a game" search on HOST
+int g_hostScroll = 0;  // first visible game in the HOST chooser
+RECT g_hostTrack{}, g_hostThumb{};  // the HOST chooser's scroll bar, as last drawn
+int g_hostScrollMax = 0;
+bool g_hostDrag = false;
+int g_hostGrab = 0;
 std::vector<Hit> g_hits;
 std::vector<Row> g_view;  // JOIN rows in drawing order
 
@@ -225,7 +231,7 @@ bool IsOpen(int game) {
 bool g_startupUpdate = false, g_checking = false, g_updating = false, g_sending = false;
 std::string g_latest, g_updateMsg, g_sendMsg;
 
-HWND g_hName, g_hMap, g_hType, g_hMax, g_hPass, g_hWho, g_hNet, g_sGame, g_sMsg, g_sLogs;
+HWND g_hName, g_hMap, g_hType, g_hMax, g_hPass, g_hWho, g_hNet, g_hSearch, g_sGame, g_sMsg, g_sLogs;
 int g_formGame = -1;           // the game whose values are in the host form
 int g_formFresh = -1;          // FormKind of that game when the form was filled
 games::HostForm g_form;        // the form of g_formGame (per installed version)
@@ -809,7 +815,8 @@ void MakeFonts() {
     g_fCourier = Font(L"Courier New", 18, FW_NORMAL);
     g_fSerifU = Font(L"Times New Roman", 20, FW_NORMAL, true);
     g_fLink = Font(L"Times New Roman", 24, FW_NORMAL, true);
-    for (HWND h : {g_hName, g_hMap, g_hType, g_hMax, g_hPass, g_hWho, g_hNet, g_sGame, g_sMsg, g_sLogs})
+    for (HWND h : {g_hName, g_hMap, g_hType, g_hMax, g_hPass, g_hWho, g_hNet, g_hSearch, g_sGame, g_sMsg, g_sLogs,
+                   g_jSearch})
         if (h) SendMessageW(h, WM_SETFONT, (WPARAM)g_fBody, TRUE);
     for (int i = 0; i < kExtras; ++i)
         for (HWND h : {g_hXCombo[i], g_hXEdit[i]})
@@ -863,15 +870,30 @@ void Button(HDC dc, RECT r, const std::wstring& label, bool filled, Action a, in
 
 RECT Rc(int l, int t, int r, int b) { return RECT{l, t, r, b}; }
 
+// The games shown in the HOST "Choose a game" list: hostable, and matching the search above it.
+std::vector<int> HostGameList() {
+    std::vector<int> list;
+    for (size_t i = 0; i < g_games.size(); ++i)
+        if (games::CanPlayOnline(g_games[i]) &&
+            (g_hostSearch.empty() || StrStrIW(g_games[i].name.c_str(), g_hostSearch.c_str()) != nullptr))
+            list.push_back((int)i);
+    return list;
+}
+
 // The game HOST shows when none is chosen (any more).
 int FirstHostable() {
-    for (size_t i = 0; i < g_games.size(); ++i)
-        if (games::CanPlayOnline(g_games[i])) return (int)i;
-    return -1;
+    std::vector<int> list = HostGameList();
+    return list.empty() ? -1 : list.front();
 }
 
 // Content starts below the band, and below the "is running" bar while a game runs.
 int Top() { return S(82) + (Playing() ? S(40) : 0); }
+
+// The game search box on HOST, above the chooser.
+RECT HostSearchRect() {
+    int pad = S(20), y = Top() + S(28);
+    return Rc(pad + S(62), y, pad + S(240), y + S(28));
+}
 
 // ---------------------------------------------------------------- screens
 
@@ -1403,6 +1425,16 @@ void DragJoinScroll(int y) {
     g_scroll = (int)((long long)pos * g_joinScrollMax / span);
 }
 
+// Drags or jumps the HOST game chooser's scroll bar (g_hostScroll is a first row).
+void DragHostScroll(int y) {
+    if (g_hostScrollMax <= 0 || IsRectEmpty(&g_hostTrack)) return;
+    const int trackH = g_hostTrack.bottom - g_hostTrack.top;
+    const int thumbH = g_hostThumb.bottom - g_hostThumb.top;
+    const int span = std::max(1, trackH - thumbH);
+    const int pos = std::max(0, std::min(span, y - g_hostGrab - (int)g_hostTrack.top));
+    g_hostScroll = (int)((long long)pos * g_hostScrollMax / span);
+}
+
 void Chip(HDC dc, int& x, int y, const std::wstring& label, bool on, Action a, int arg, HFONT f = nullptr, int pad = 26) {
     if (!f) f = g_fButton;
     int w = TextWidth(dc, label, f) + S(pad);
@@ -1861,8 +1893,17 @@ void LayoutControls() {
     RECT cr;
     GetClientRect(g_wnd, &cr);
     bool host = g_screen == kHost;
-    if (host && g_hostPick < 0) g_hostPick = FirstHostable();
-    if (host && g_formGame != g_hostPick) FillHostForm();
+    if (host) {
+        std::vector<int> list = HostGameList();
+        if (g_hostPick < 0 || std::find(list.begin(), list.end(), g_hostPick) == list.end()) {
+            int pick = list.empty() ? -1 : list.front();
+            if (pick != g_hostPick) {
+                g_hostPick = pick;
+                g_formGame = -1;
+            }
+        }
+        if (g_formGame != g_hostPick) FillHostForm();
+    }
     HostLayout l = HostGeometry(cr);
     int y = l.firstRow, pitch = RowPitch();
     for (const auto& r : HostRows()) {
@@ -1885,29 +1926,71 @@ void LayoutControls() {
     RECT js = JoinSearchRect(cr);
     SetWindowPos(g_jSearch, nullptr, js.left, js.top, js.right - js.left, js.bottom - js.top, SWP_NOZORDER | SWP_NOACTIVATE);
     ShowWindow(g_jSearch, g_screen == kJoin ? SW_SHOWNA : SW_HIDE);
+    RECT hs = HostSearchRect();
+    SetWindowPos(g_hSearch, nullptr, hs.left, hs.top, hs.right - hs.left, hs.bottom - hs.top, SWP_NOZORDER | SWP_NOACTIVATE);
+    ShowWindow(g_hSearch, g_screen == kHost ? SW_SHOWNA : SW_HIDE);
 }
 
 void PaintHost(HDC dc, const RECT& cr) {
     int pad = S(20), y = Top() + S(4);
     Text(dc, L"CHOOSE A GAME", Rc(pad, y, pad + S(240), y + S(18)), g_fSmall, kAccent);
-    y += S(26);
-    std::vector<int> list;
-    for (size_t i = 0; i < g_games.size(); ++i)
-        if (games::CanPlayOnline(g_games[i])) list.push_back((int)i);
-    for (int i : list) {
-        RECT r = Rc(pad, y, pad + S(240), y + S(42));
-        bool on = i == g_hostPick;
-        Round(dc, r, on ? kAccent : kPanel, on ? kAccent : kLine, 8);
-        Text(dc, g_games[i].name, Rc(r.left + S(12), r.top, r.right - S(8), r.bottom), g_fBody,
-             on ? kDarkText : kText, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-        AddHit(r, kHostPick, i);
-        y += S(48);
+    const RECT hs = HostSearchRect();
+    Text(dc, L"Search", Rc(pad, hs.top, hs.left - S(8), hs.bottom), g_fSmall, kMuted,
+         DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    std::vector<int> list = HostGameList();
+    const int listTop = hs.bottom + S(10), listBottom = cr.bottom - S(42);
+    const int rowH = S(42), rowPitch = S(48);
+    const int visible = std::max(1, (listBottom - listTop + S(6)) / rowPitch);
+    const int maxScroll = std::max(0, (int)list.size() - visible);
+    g_hostScrollMax = maxScroll;
+    g_hostScroll = std::max(0, std::min(g_hostScroll, maxScroll));
+    const bool bar = maxScroll > 0;
+    const int colRight = pad + S(240);
+    int sbLeft = 0, sbRight = 0;
+    if (bar) {
+        sbRight = colRight;
+        sbLeft = sbRight - S(12);
+    }
+    const int rowRight = bar ? sbLeft - S(8) : colRight;
+    if (list.empty()) {
+        SetRectEmpty(&g_hostTrack);
+        SetRectEmpty(&g_hostThumb);
+        g_hostDrag = false;
+        Text(dc, g_hostSearch.empty() ? L"No known games found." : L"No game matches the search.",
+             Rc(pad, listTop, colRight, listTop + S(40)), g_fBody, kMuted);
+    } else {
+        y = listTop;
+        for (int k = g_hostScroll; k < (int)list.size() && y + rowH <= listBottom; ++k) {
+            int i = list[k];
+            RECT r = Rc(pad, y, rowRight, y + rowH);
+            bool on = i == g_hostPick;
+            Round(dc, r, on ? kAccent : kPanel, on ? kAccent : kLine, 8);
+            Text(dc, g_games[i].name, Rc(r.left + S(12), r.top, r.right - S(8), r.bottom), g_fBody,
+                 on ? kDarkText : kText, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            AddHit(r, kHostPick, i);
+            y += rowPitch;
+        }
+        if (bar) {
+            const int trackTop = listTop, trackBottom = listBottom;
+            const int trackH = std::max(1, trackBottom - trackTop);
+            int thumbH = std::max(S(32), (int)((long long)trackH * visible / std::max(1, (int)list.size())));
+            thumbH = std::min(thumbH, trackH);
+            const int thumbTop = trackTop + (int)((long long)(trackH - thumbH) * g_hostScroll / std::max(1, maxScroll));
+            g_hostTrack = Rc(sbLeft, trackTop, sbRight, trackBottom);
+            g_hostThumb = Rc(sbLeft, thumbTop, sbRight, thumbTop + thumbH);
+            Round(dc, g_hostTrack, kEdit, kLine, 6);
+            Round(dc, g_hostThumb, kAccent, kAccent, 6);
+        } else {
+            SetRectEmpty(&g_hostTrack);
+            SetRectEmpty(&g_hostThumb);
+            g_hostDrag = false;
+        }
     }
     HostLayout l = HostGeometry(cr);
     Round(dc, l.panel, kPanel, kPanel, 10);
     if (g_hostPick < 0) {
-        Text(dc, L"No known games found.", Rc(l.x, l.panel.top + S(20), l.panel.right, l.panel.top + S(50)),
-             g_fBody, kMuted);
+        Text(dc, g_hostSearch.empty() ? L"No known games found." : L"No game matches the search.",
+             Rc(l.x, l.panel.top + S(20), l.panel.right, l.panel.top + S(50)), g_fBody, kMuted);
         return;
     }
     const auto& g = g_games[g_hostPick];
@@ -3003,6 +3086,9 @@ void CreateControls() {
     SendMessageW(g_sLogs, BM_SETCHECK, BST_CHECKED, 0);
     g_jSearch = make(L"EDIT", WS_BORDER | ES_AUTOHSCROLL, IDC_J_SEARCH);
     SendMessageW(g_jSearch, EM_LIMITTEXT, 40, 0);
+    g_hSearch = make(L"EDIT", WS_BORDER | ES_AUTOHSCROLL, IDC_H_SEARCH);
+    SendMessageW(g_hSearch, EM_LIMITTEXT, 40, 0);
+    SendMessageW(g_hSearch, EM_SETCUEBANNER, TRUE, (LPARAM)L"Search games");
 }
 
 void FillSettingsGames() {
@@ -3038,6 +3124,17 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         }
         case WM_ERASEBKGND: return 1;
         case WM_COMMAND:
+            if (LOWORD(wp) == IDC_H_SEARCH && HIWORD(wp) == EN_CHANGE) {
+                wchar_t buf[64];
+                GetWindowTextW(g_hSearch, buf, 64);
+                if (g_hostSearch != buf) {
+                    g_hostSearch = buf;
+                    g_hostScroll = 0;
+                    LayoutControls();
+                    InvalidateRect(h, nullptr, FALSE);
+                }
+                return 0;
+            }
             if (LOWORD(wp) == IDC_J_SEARCH && HIWORD(wp) == EN_CHANGE) {
                 wchar_t buf[64];
                 GetWindowTextW(g_jSearch, buf, 64);
@@ -3086,6 +3183,14 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_LBUTTONDBLCLK: {
             SetFocus(h);
             POINT p{(short)LOWORD(lp), (short)HIWORD(lp)};
+            if (g_screen == kHost && g_hostScrollMax > 0 && PtInRect(&g_hostTrack, p)) {
+                g_hostDrag = true;
+                g_hostGrab = PtInRect(&g_hostThumb, p) ? p.y - g_hostThumb.top : (g_hostThumb.bottom - g_hostThumb.top) / 2;
+                DragHostScroll(p.y);
+                SetCapture(h);
+                InvalidateRect(h, nullptr, FALSE);
+                return 0;
+            }
             if (g_screen == kJoin && g_joinScrollMax > 0 && PtInRect(&g_joinTrack, p)) {
                 g_joinDrag = true;
                 g_joinGrab = PtInRect(&g_joinThumb, p) ? p.y - g_joinThumb.top : (g_joinThumb.bottom - g_joinThumb.top) / 2;
@@ -3138,11 +3243,19 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 UpdateWindow(h);
                 return 0;
             }
+            if (g_hostDrag && g_screen == kHost) {
+                POINT p{(short)LOWORD(lp), (short)HIWORD(lp)};
+                DragHostScroll(p.y);
+                InvalidateRect(h, nullptr, FALSE);
+                UpdateWindow(h);
+                return 0;
+            }
             break;
         case WM_LBUTTONUP:
-            if (g_scrollDrag || g_joinDrag) {
+            if (g_scrollDrag || g_joinDrag || g_hostDrag) {
                 g_scrollDrag = false;
                 g_joinDrag = false;
+                g_hostDrag = false;
                 ReleaseCapture();
                 return 0;
             }
@@ -3150,6 +3263,7 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_CAPTURECHANGED:
             g_scrollDrag = false;
             g_joinDrag = false;
+            g_hostDrag = false;
             return 0;
         case WM_SETCURSOR:
             if (LOWORD(lp) == HTCLIENT && (HWND)wp == h) {
@@ -3165,6 +3279,7 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_MOUSEWHEEL: {
             int d = GET_WHEEL_DELTA_WPARAM(wp) > 0 ? -1 : 1;
             if (g_screen == kJoin) g_scroll = std::max(0, std::min(g_joinScrollMax, g_scroll + d * 3));
+            if (g_screen == kHost) g_hostScroll = std::max(0, std::min(g_hostScrollMax, g_hostScroll + d * 2));
             if (g_screen == kGames) g_scroll = std::max(0, std::min(g_gamesScrollMax, g_scroll + d * S(60)));
             InvalidateRect(h, nullptr, FALSE);
             return 0;
