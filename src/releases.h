@@ -1,14 +1,15 @@
 #pragma once
-// What GitHub says about the releases of the games (and of TwoFly itself): their versions and release notes, from one request per game
-// (api.github.com/repos/patatties/<repo>/releases). Kept in My Games\TwoFly\cache\releases\<repo>.txt, so TwoFly
-// knows the last answer without a connection too.
+// What GitHub says about the releases of the games (and of TwoFly itself): their versions and release notes. Kept in
+// My Games\TwoFly\cache\releases\<repo>.txt, so TwoFly knows the last answer without a connection too.
 //
-// GitHub allows 60 of these requests per hour for one internet address, and counts a "nothing changed" answer (304 on
-// our ETag) as well: the ETag saves the download only. So TwoFly asks as little as it can, stops asking when the limit
-// is (nearly) reached, and leaves the last few requests to UPDATE.
+// Read from GitHub's release feed (github.com/patatties/<repo>/releases.atom, src/atom.h: the newest 10) and the redirect
+// of github.com/patatties/<repo>/releases/latest (the newest that is not a pre-release). Neither has an hourly limit.
+// GitHub's API (api.github.com/repos/patatties/<repo>/releases) allows 60 requests per hour for one internet address,
+// shared with the games' own updaters and every PC behind it, and counts a 304 too: it is asked only once per repo, for
+// the releases older than the newest 10, stops when the limit is (nearly) reached, and leaves the last few to UPDATE.
 //
-// Tests (only with TWOFLY_TESTMODE=1): TWOFLY_TEST_API=http://127.0.0.1:<port> replaces api.github.com (see
-// tools\test-github.ps1), and gameupdate::TestSource() still works.
+// Tests (only with TWOFLY_TESTMODE=1): TWOFLY_TEST_API=http://127.0.0.1:<port> replaces api.github.com and github.com
+// (see tools\test-github.ps1), and gameupdate::TestSource() still works.
 #include <string>
 #include <vector>
 

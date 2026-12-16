@@ -29,9 +29,12 @@ The opening screen is a tribute to the TwoFly CD-ROM from the nineties. After "I
   the new versions come first (and an UPDATE button when TwoFly can do it) and the older ones below them under
   "Already installed"; else all of them, with the installed one marked. When the list does not hold every release it
   says so. It also works without a connection, with what GitHub last said.
-  GitHub allows 60 questions per hour for one internet connection, and every game takes one, so the button works once a
-  minute. Without a connection, or over that limit (TwoFly then says from when you can check again, and keeps the last
-  few questions for UPDATE), the last known versions stay on the cards.
+  **Check** on a card asks GitHub about that game only and says the result at the bottom of the window. TwoFly reads
+  GitHub's release feed of each game (`github.com/<owner>/<repo>/releases.atom`, the newest 10 releases with their notes),
+  which has no hourly limit, and github.com's `releases/latest` redirect to tell the pre-releases apart. GitHub's API
+  (60 questions per hour for one internet connection, shared with the games' own updaters and every PC behind it) is used
+  only once per game, for the releases older than the newest 10, and by UPDATE. The button works again after 10 seconds.
+  Without a connection the last known versions stay on the cards.
 - **JOIN**: one list of Steam lobbies, LAN games and internet servers of all games, with a game filter and a
   source filter (ALL, STEAM, LAN, INTERNET, FAVORITES). Every game has its own columns and filters (table below);
   "All" shows the common ones. Menu filters offer the values in the list, a search box looks in names and maps.
@@ -131,7 +134,7 @@ is exactly a released TwoFly.exe that is not newer than the one running. Anythin
 |---|---|---|
 | Window | `src/main.cpp` | Win32, self-drawn, DPI aware. Opening screen, tabs, game cards, server list, host form, settings |
 | Games | `src/games.cpp` | Built-in profile per game (exe pattern, repo, Steam lobby tag, play/join/host command lines, log folders, version file), folder scan, version from the exe or My Games, host form fields and command lines, address joins |
-| Releases | `src/releases.cpp` | The newest versions and release notes from the GitHub API, one request of at most 100 releases per game, and one for TwoFly itself when SETTINGS opens (kept in `cache\releases`; asked again after 15 minutes, or by CHECK FOR UPDATES), GitHub's request limit, and release notes as plain text. `src/json.h` reads the JSON |
+| Releases | `src/releases.cpp` | The newest versions and release notes from GitHub's release feed (`src/atom.cpp` turns its HTML into markdown) and the `releases/latest` redirect, per game and for TwoFly itself when SETTINGS opens (kept in `cache\releases`; asked again after 15 minutes, or by CHECK FOR UPDATES and Check on a card); the API only once per repo for the older releases, with GitHub's request limit; release notes as plain text. `src/json.h` reads the JSON |
 | Steam | `src/steamworker.cpp` | `TwoFly.exe --steam-worker` runs as a child process as Spacewar (AppID 480, like the games), lists the lobbies of every game tag plus friends' lobbies and their "connect" string, and prints them as lines. Read-only (no lobby, no rich presence, no networking), so it keeps running next to a game |
 | Games folder | `src/rescan.cpp` | What a new scan changes in the list (added, removed, renamed, changed, still being copied) and the watch on the folder |
 | JOIN list | `src/join.cpp` | The columns and filters per game (one table), cell texts, sorting, filtering, column widths, twofly.ini [join.<game>] |
@@ -190,10 +193,10 @@ check, no folder watch), `TWOFLY_TEST_UPDATEGAME=<game id>` (presses UPDATE on t
 `TWOFLY_TEST_PROFILE_ROOT=<folder>` (replaces `Documents\My Games` for the games' profiles) and
 `TWOFLY_TEST_LOCALAPPDATA=<folder>` (replaces `%LOCALAPPDATA%` for CoD2) keep update tests away from real profiles.
 
-Tests of CHECK FOR UPDATES: `tools\test-github.ps1` stands in for the GitHub API on this PC (answers, delays, the request
-limit, errors, and a list of what was asked); `TWOFLY_TEST_API=http://127.0.0.1:<port>` with `TWOFLY_TESTMODE=1` makes
+Tests of CHECK FOR UPDATES: `tools\test-github.ps1` stands in for GitHub's API, release feeds and `releases/latest`
+redirects on this PC (answers, delays, the request limits, errors, and a list of what was asked); `TWOFLY_TEST_API=http://127.0.0.1:<port>` with `TWOFLY_TESTMODE=1` makes
 TwoFly ask it. A port where nothing listens is a PC without a connection. UPDATE itself still goes to GitHub.
-`TWOFLY_TEST_NOTES=<part of a path|twofly>` opens What's new of that card (or of TwoFly itself), and the screenshot then
+`TWOFLY_TEST_CHECKONE=<game id>` presses Check on that card. `TWOFLY_TEST_NOTES=<part of a path|twofly>` opens What's new of that card (or of TwoFly itself), and the screenshot then
 also saves the dialog (`<file.bmp>.dialog.bmp`) and its text (`.dialog.txt`). `TWOFLY_TEST_SIZE=<width>x<height>` sets the
 window size (not below the minimum).
 

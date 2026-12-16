@@ -83,11 +83,14 @@
   Alleen UPDATE schrijft in een game, en dan precies wat de eigen updater van die game zou schrijven (`src/gameupdate.cpp`),
   en INSTALL MOD / REMOVE MOD in een eigen, originele gamemap van de speler (`src/modfolder.cpp`).
 - CHECK FOR UPDATES en What's new op GAMES (Peter, 2026-12-12): `src/releases.cpp` is de enige plek die voor de kaarten de
-  releases bij GitHub opvraagt, met één verzoek per repo (versies én notes, hooguit 100 releases). What's new staat op elke
+  releases bij GitHub opvraagt: de release-feed `github.com/patatties/<repo>/releases.atom` (nieuwste 10, notes als HTML,
+  `src/atom.cpp` maakt er markdown van) plus de redirect van `releases/latest` (welke geen pre-release is). Die hebben geen
+  uurlimiet. De API alleen nog één keer per repo voor de oudere releases (`complete` in de cache) en voor UPDATE
+  (Peter, 2026-12-16: de limiet van 60 per uur werd bereikt; "Dat wil ik niet"). **Check** op een kaart vraagt alleen die game. What's new staat op elke
   kaart waarvan de repo releases heeft (Peter, 2026-12-12: "I want that for everything"), ook als de game actueel is, en op
-  SETTINGS voor TwoFly zelf (gevraagd als dat tabblad opent). Houdt de lijst eerder op, dan zegt de dialoog dat. GitHub staat zonder login 60 verzoeken per uur
-  per IP toe en telt een 304 (ETag) gewoon mee (gemeten, 2026-12-12): de ETag spaart alleen de download. Vraag dus niets
-  extra's op, laat de pauze van een minuut en de reserve voor UPDATE (`kReserve`) staan. Zonder antwoord blijft wat bekend was.
+  SETTINGS voor TwoFly zelf (gevraagd als dat tabblad opent). Houdt de lijst eerder op, dan zegt de dialoog dat. De API staat zonder login 60 verzoeken
+  per uur per IP toe (ook de updaters van de games en andere pc's tellen mee) en telt een 304 (ETag) gewoon mee: zet de
+  kaarten dus nooit terug op de API, en laat de reserve voor UPDATE (`kReserve`) staan. Zonder antwoord blijft wat bekend was.
   Een repo zonder release is geen fout. "Everything is up to date" alleen als dat voor elke game vaststaat; een onbekende
   versie of een exe die alleen online staat wordt genoemd. Een controle start nooit een update. Bestanden van een game lezen
   of wijzigen gaat via `FileGate` (`src/main.cpp`), zodat een controle en een update elkaar niet raken. Of pre-releases

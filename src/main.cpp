@@ -67,7 +67,7 @@ enum Action {
     kNone, kAccept, kTabGames, kTabJoin, kTabHost, kTabSettings, kPlay, kSettingsGame, kUpdateGame, kFilter, kSource,
     kRow, kJoinBtn, kRefresh, kFavBtn, kAddrBtn, kHostPick, kHostGo, kCheckUpdate, kDoUpdate, kLogPick, kLogDefault,
     kLogOpen, kSend, kSortCol, kFilterMenu, kToggle, kClearFilters, kModInstall, kModRemove, kHideRun, kOpenGames,
-    kCheckGames, kNotes, kOwnNotes
+    kCheckGames, kNotes, kOwnNotes, kCheckOne
 };
 
 constexpr UINT WM_STEAMLINE = WM_APP + 1;    // LPARAM std::string*
@@ -161,6 +161,9 @@ unsigned g_scanId = 0;
 bool g_scanning = false, g_steamSearching = false;
 std::string g_steamStatus = "Steam: connecting...", g_serverStatus;
 std::string g_status;
+// Check on a card: the games that are being asked now, and when each may be asked again (a few seconds apart).
+std::set<std::wstring> g_checkingOne;
+std::map<std::wstring, ULONGLONG> g_checkOneAgain;
 int g_filter = -1;     // profile index, -1 = all
 int g_source = 0;      // 0 all, 1 steam, 2 lan, 3 internet, 4 favorites (saved as this number)
 std::string g_selId;   // game + "|" + key of the selected row
@@ -564,9 +567,9 @@ void Rescan(bool full, bool check = false) {
 }
 
 // The button on GAMES, and F5 there. Looks at the folder, reads the local versions and asks GitHub; never starts an
-// update. One at a time, and not again within a minute (a few seconds when GitHub was not reached): its limit is 60
-// requests per hour, one per game.
-constexpr ULONGLONG kCheckPause = 60000, kCheckRetry = 5000;
+// update. One at a time, and not again within 10 seconds (5 when GitHub was not reached). It reads GitHub's release
+// feeds, which have no hourly limit (src/releases.cpp); still, nobody needs to ask more often.
+constexpr ULONGLONG kCheckPause = 10000, kCheckRetry = 5000;
 
 int CheckWait() {  // seconds until the button works again
     const ULONGLONG now = GetTickCount64();
@@ -987,12 +990,19 @@ bool UpdateReady(const games::Game& g) { return games::Outdated(g) && g.updateBl
 // The What's new button: on every card whose repo has releases, up to date or not.
 bool HasNotes(const games::Game& g) { return g.profile && !g.latestVersion.empty(); }
 
-// The line with the versions, with What's new at the end of it.
+// The line with the versions, with What's new and Check at the end of it.
 void VersionLine(HDC dc, int i, const std::wstring& ver, int x, int y, int right) {
     if (HasNotes(g_games[i])) {
         const std::wstring label = L"What's new";
         const int w = TextWidth(dc, label, g_fSmall) + S(16);
         Button(dc, Rc(right - w, y - S(2), right, y + S(19)), label, false, kNotes, i, g_fSmall);
+        right -= w + S(6);
+    }
+    if (g_games[i].profile) {  // asks GitHub for this game only
+        const bool busy = g_checkingOne.count(g_games[i].exe) > 0;
+        const std::wstring label = busy ? L"Checking..." : L"Check";
+        const int w = TextWidth(dc, L"Checking...", g_fSmall) + S(16);
+        Button(dc, Rc(right - w, y - S(2), right, y + S(19)), label, false, kCheckOne, i, g_fSmall, !busy);
         right -= w + S(6);
     }
     Text(dc, ver, Rc(x, y, right, y + S(18)), g_fSmall, kMuted);
@@ -2622,6 +2632,38 @@ void AfterRun(const Running& r) {
     LayoutControls();             // the bar is gone, or names another game
 }
 
+// Check on a card: the local version and GitHub's newest for this game only, also when GitHub answered in the last 15
+// minutes. Says the result on the status line. Never starts an update.
+constexpr ULONGLONG kCheckOnePause = 5000;
+
+void CheckOne(int i) {
+    if (i < 0 || i >= (int)g_games.size() || !g_games[i].profile) return;
+    const std::wstring exe = g_games[i].exe;
+    const ULONGLONG now = GetTickCount64();
+    if (g_checkingOne.count(exe) || g_checkOneAgain[exe] > now) return;
+    g_checkingOne.insert(exe);
+    g_checkOneAgain[exe] = now + kCheckOnePause;
+    g_status = "Checking " + util::N(g_games[i].name) + "...";
+    if (!ReadVersionsAsync({i}, false, true)) {
+        g_checkingOne.erase(exe);
+        g_status = util::N(g_games[i].name) + " is busy: check again when it is done";
+    }
+    InvalidateRect(g_wnd, nullptr, FALSE);
+}
+
+// What Check on a card found, for the status line.
+std::string CheckOneResult(const games::Game& g, releases::Answer answer) {
+    const std::string name = util::N(g.name);
+    using releases::Answer;
+    if (answer == Answer::Offline) return name + ": no connection to GitHub";
+    if (answer == Answer::Failed) return name + ": GitHub gave no usable answer";
+    if (answer == Answer::Limited) return name + ": GitHub asks to wait a moment, try again in a few minutes";
+    if (g.latestVersion.empty()) return name + ": no release on GitHub yet";
+    if (games::Outdated(g)) return name + ": version " + g.latestVersion + " is ready to install (you have " + g.localVersion + ")";
+    if (g.localVersion.empty()) return name + ": the newest version is " + g.latestVersion;
+    return name + " is up to date (" + g.localVersion + ")";
+}
+
 void DoAction(const Hit& h, bool dbl) {
     switch (h.action) {
         case kAccept: Go(kGames); break;
@@ -2649,6 +2691,7 @@ void DoAction(const Hit& h, bool dbl) {
         }
         case kUpdateGame: UpdateGame(h.arg); break;
         case kCheckGames: CheckGames(); break;
+        case kCheckOne: CheckOne(h.arg); break;
         case kNotes: ShowNotes(h.arg); break;
         case kOwnNotes: ShowOwnNotes(); break;
         case kOpenGames: {
@@ -3047,6 +3090,11 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                                                            : std::string(", game folder: ") + games::PlainName(n.plain) +
                                                                  (n.note.empty() ? "" : " (" + n.note + ")")));
             }
+            if (g_checkingOne.erase(n.exe)) {
+                g_status = i >= 0 && !v->skipped ? CheckOneResult(g_games[i], v->answer)
+                                                 : util::N(n.name) + " is busy: check again when it is done";
+                util::Log("check " + util::N(n.file) + ": " + g_status);
+            }
             // Background tests: TWOFLY_TEST_UPDATEGAME=<game id> presses UPDATE once all versions are known.
             static bool pressed = false;
             if (!pressed && std::all_of(g_games.begin(), g_games.end(), [](const games::Game& g) { return g.checked; })) {
@@ -3061,6 +3109,9 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 if (mod.size() == 2) ModButton(FindCard(mod[1]), mod[0] == "remove" ? kModRemove : kModInstall);
                 // TWOFLY_TEST_NOTES=<part of a path|twofly> opens What's new of that card (or of TwoFly itself).
                 if (Env(L"TWOFLY_TESTMODE") == L"1" && !Env(L"TWOFLY_TEST_NOTES").empty()) SetTimer(h, kTimerTestNotes, 1500, nullptr);
+                // TWOFLY_TEST_CHECKONE=<game id> presses Check on that card.
+                if (Env(L"TWOFLY_TESTMODE") == L"1" && !Env(L"TWOFLY_TEST_CHECKONE").empty())
+                    CheckOne(FindCard(util::N(Env(L"TWOFLY_TEST_CHECKONE"))));
             }
             InvalidateRect(h, nullptr, FALSE);
             return 0;
