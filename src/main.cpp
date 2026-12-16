@@ -172,6 +172,10 @@ RECT g_gamesTrack{}, g_gamesThumb{};  // the GAMES scroll bar, as last drawn (fo
 int g_gamesScrollMax = 0;             // largest g_scroll on GAMES
 bool g_scrollDrag = false;
 int g_scrollGrab = 0;                 // where the thumb was grabbed, in pixels
+RECT g_joinTrack{}, g_joinThumb{};    // the JOIN list's scroll bar, as last drawn
+int g_joinScrollMax = 0;              // largest g_scroll on JOIN (first row)
+bool g_joinDrag = false;
+int g_joinGrab = 0;
 int g_hostPick = -1;   // index into g_games
 std::vector<Hit> g_hits;
 std::vector<Row> g_view;  // JOIN rows in drawing order
@@ -1389,6 +1393,16 @@ void DragGamesScroll(int y) {
     g_scroll = (int)((long long)pos * g_gamesScrollMax / span);
 }
 
+// Drags or jumps the JOIN list's scroll bar to the mouse position y (client coordinates).
+void DragJoinScroll(int y) {
+    if (g_joinScrollMax <= 0 || IsRectEmpty(&g_joinTrack)) return;
+    const int trackH = g_joinTrack.bottom - g_joinTrack.top;
+    const int thumbH = g_joinThumb.bottom - g_joinThumb.top;
+    const int span = std::max(1, trackH - thumbH);
+    const int pos = std::max(0, std::min(span, y - g_joinGrab - (int)g_joinTrack.top));
+    g_scroll = (int)((long long)pos * g_joinScrollMax / span);
+}
+
 void Chip(HDC dc, int& x, int y, const std::wstring& label, bool on, Action a, int arg, HFONT f = nullptr, int pad = 26) {
     if (!f) f = g_fButton;
     int w = TextWidth(dc, label, f) + S(pad);
@@ -1560,7 +1574,16 @@ void PaintJoin(HDC dc, const RECT& cr) {
     y += S(42);
 
     int listBottom = cr.bottom - S(70);
-    RECT box = Rc(pad, y, cr.right - pad, listBottom);
+    const int rowTop = y + S(8) + S(28);
+    g_perPage = std::max(1, (int)(listBottom - rowTop) / S(30));
+    const int maxScroll = std::max(0, (int)g_view.size() - g_perPage);
+    const bool bar = maxScroll > 0;
+    int sbLeft = 0, sbRight = 0;
+    if (bar) {
+        sbRight = cr.right - pad;
+        sbLeft = sbRight - S(12);
+    }
+    RECT box = Rc(pad, y, bar ? sbLeft - S(8) : cr.right - pad, listBottom);
     Round(dc, box, kPanel, kPanel, 10);
     int L = box.left + S(12), Rr = box.right - S(12);
     int hy = y + S(8);
@@ -1576,8 +1599,23 @@ void PaintJoin(HDC dc, const RECT& cr) {
     }
     Fill(dc, Rc(box.left, hy + S(24), box.right, hy + S(25)), kLine);
     int ry = hy + S(28);
-    g_perPage = std::max(1, (int)(listBottom - ry) / S(30));
-    g_scroll = std::max(0, std::min(g_scroll, std::max(0, (int)g_view.size() - g_perPage)));
+    g_joinScrollMax = maxScroll;
+    g_scroll = std::max(0, std::min(g_scroll, maxScroll));
+    if (!bar) {
+        SetRectEmpty(&g_joinTrack);
+        SetRectEmpty(&g_joinThumb);
+        g_joinDrag = false;
+    } else {
+        const int trackTop = ry - S(4), trackBottom = std::max(trackTop + S(20), listBottom - S(6));
+        const int trackH = std::max(1, trackBottom - trackTop);
+        int thumbH = std::max(S(32), (int)((long long)trackH * g_perPage / std::max(1, (int)g_view.size())));
+        thumbH = std::min(thumbH, trackH);
+        const int thumbTop = trackTop + (int)((long long)(trackH - thumbH) * g_scroll / std::max(1, maxScroll));
+        g_joinTrack = Rc(sbLeft, trackTop, sbRight, trackBottom);
+        g_joinThumb = Rc(sbLeft, thumbTop, sbRight, thumbTop + thumbH);
+        Round(dc, g_joinTrack, kEdit, kLine, 6);
+        Round(dc, g_joinThumb, kAccent, kAccent, 6);
+    }
     if (g_view.empty()) {
         std::wstring msg;
         if (g_total > 0)
@@ -3048,6 +3086,14 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_LBUTTONDBLCLK: {
             SetFocus(h);
             POINT p{(short)LOWORD(lp), (short)HIWORD(lp)};
+            if (g_screen == kJoin && g_joinScrollMax > 0 && PtInRect(&g_joinTrack, p)) {
+                g_joinDrag = true;
+                g_joinGrab = PtInRect(&g_joinThumb, p) ? p.y - g_joinThumb.top : (g_joinThumb.bottom - g_joinThumb.top) / 2;
+                DragJoinScroll(p.y);
+                SetCapture(h);
+                InvalidateRect(h, nullptr, FALSE);
+                return 0;
+            }
             if (g_screen == kGames && g_gamesScrollMax > 0 && PtInRect(&g_gamesTrack, p)) {
                 g_scrollDrag = true;
                 g_scrollGrab = PtInRect(&g_gamesThumb, p) ? p.y - g_gamesThumb.top : (g_gamesThumb.bottom - g_gamesThumb.top) / 2;
@@ -3085,16 +3131,25 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 UpdateWindow(h);
                 return 0;
             }
+            if (g_joinDrag && g_screen == kJoin) {
+                POINT p{(short)LOWORD(lp), (short)HIWORD(lp)};
+                DragJoinScroll(p.y);
+                InvalidateRect(h, nullptr, FALSE);
+                UpdateWindow(h);
+                return 0;
+            }
             break;
         case WM_LBUTTONUP:
-            if (g_scrollDrag) {
+            if (g_scrollDrag || g_joinDrag) {
                 g_scrollDrag = false;
+                g_joinDrag = false;
                 ReleaseCapture();
                 return 0;
             }
             break;
         case WM_CAPTURECHANGED:
             g_scrollDrag = false;
+            g_joinDrag = false;
             return 0;
         case WM_SETCURSOR:
             if (LOWORD(lp) == HTCLIENT && (HWND)wp == h) {
@@ -3109,7 +3164,7 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             break;
         case WM_MOUSEWHEEL: {
             int d = GET_WHEEL_DELTA_WPARAM(wp) > 0 ? -1 : 1;
-            if (g_screen == kJoin) g_scroll = std::max(0, g_scroll + d * 3);
+            if (g_screen == kJoin) g_scroll = std::max(0, std::min(g_joinScrollMax, g_scroll + d * 3));
             if (g_screen == kGames) g_scroll = std::max(0, std::min(g_gamesScrollMax, g_scroll + d * S(60)));
             InvalidateRect(h, nullptr, FALSE);
             return 0;

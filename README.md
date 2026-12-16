@@ -43,7 +43,9 @@ The opening screen is a tribute to the TwoFly CD-ROM from the nineties. After "I
   Without a connection the last known versions stay on the cards.
 - **JOIN**: one list of Steam lobbies, LAN games and internet servers of all games, with a game filter and a
   source filter (ALL, STEAM, LAN, INTERNET, FAVORITES). Every game has its own columns and filters (table below);
-  "All" shows the common ones. Menu filters offer the values in the list, a search box looks in names and maps.
+  "All" shows the common ones. Menu filters offer the values in the list, a search box looks in names and maps. When
+  there are more rows than fit, a scroll bar on the right shows where you are and can be dragged; the mouse wheel
+  scrolls the list too.
   Click a column header to sort (again = reverse); friends stay on top unless sorting by FRIEND. Sort and filters are
   kept per game in `twofly.ini` [join.<game>]. While a filter is on, "Clear filters" and "N of M" show at the top
   right; a saved filter the game does not have is ignored. Favourites (button, right-click menu or
