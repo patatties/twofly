@@ -38,11 +38,16 @@ struct Profile {
     const wchar_t* playLabel = nullptr;     // the PLAY button, when "PLAY" alone does not say what starts ...
     const wchar_t* playShort = nullptr;     //   ... and when that does not fit
     // The games of December 2026 (gamesdev-tracker #45 to #50): TwoFly finds, starts and compares them; their own
-    // launcher updates them at start, so TwoFly has no UPDATE for them (gameupdate::Blocker).
+    // launcher updates them at start. TwoFly has UPDATE for Velvet Table itself (gameupdate.cpp) and for a game
+    // with updateArgs (a production --update-only switch); the others stay Check-only (gameupdate::Blocker).
     bool selfUpdating = false;
     const wchar_t* cardNote = nullptr;  // on the card instead of "No games open", when TwoFly cannot list its games
     unsigned steamApp = 0;              // runs on this Steam app (not Spacewar): a start first checks Steam (SteamProblem)
     bool steamStarts = false;           //   ... but its launcher starts Steam itself when it is not running
+    // A production --update-only switch of the game's own updater (Left 4 Dead 2). UPDATE runs the exe hidden with
+    // these arguments in its own folder and waits: exit 0 = updated or up to date, 2 = updates off, else failed.
+    // Null: the game has no UPDATE through itself.
+    const wchar_t* updateArgs = nullptr;
 };
 
 const std::vector<Profile>& Profiles();
@@ -117,6 +122,9 @@ void ReadLocal(Game& g);
 releases::Answer ReadLatest(Game& g, releases::Query* query);
 // Both, with GitHub's answers of the last 15 minutes.
 void ReadVersions(Game& g);
+// For a self-updating profile (profile->selfUpdating): the version from the exe's file properties and the profile's
+// versionFile (highest wins), as ReadLocal reads it; "" when unknown or cloud-only. Reads those files.
+std::string SelfVersion(const Game& g);
 
 // Whether pre-releases count for this game: the same rule as its UPDATE (gameupdate.cpp). GTA2, Death Rally and
 // Generals take the highest version, the others GitHub's "latest" release, and INSTALL MOD never a pre-release.

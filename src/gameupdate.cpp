@@ -10,6 +10,8 @@
 //   SWAT 4      swat-4-online src/launcher/update.cpp (SelfUpdate, ApplyMod, StageSingle, ApplySingle), pack.cpp
 //               (AppendToDat, ReplaceHead), brand.cpp, common/dat.cpp
 //   FlatOut 2   flatout-2-online spike/update.h (Check, Icon, Put, Write, Apply), pack.h
+//   Velvet Table velvet-table-online game/updater.gd (check via the release feed, install, extract_exe, replace_exe)
+//   Self-updaters with a production --update-only switch (Left 4 Dead 2): the exe itself, run hidden
 #include "gameupdate.h"
 
 #include <windows.h>
@@ -652,7 +654,8 @@ bool NameAllowed(const std::string& n) {
 
 // updcore.c upd_zip_read: the allowed entries, CRC-checked; false on a bad zip. accept: > 0 take the entry, 0 skip
 // it, < 0 refuse the whole zip (gameupdate::Unzip).
-bool ZipRead(const std::string& zs, std::vector<ZFile>* files, const std::function<int(const std::string&)>& accept) {
+bool ZipRead(const std::string& zs, std::vector<ZFile>* files, const std::function<int(const std::string&)>& accept,
+             uint32_t maxEntry = kMaxZip) {
     const uint8_t* z = (const uint8_t*)zs.data();
     size_t n = zs.size();
     if (n < 22) return false;
@@ -676,7 +679,7 @@ bool ZipRead(const std::string& zs, std::vector<ZFile>* files, const std::functi
             return false;
         }
         if (!take) continue;
-        if ((flags & 1) || (method != 0 && method != 8) || usize > kMaxZip || files->size() >= 16) return false;
+        if ((flags & 1) || (method != 0 && method != 8) || usize > maxEntry || files->size() >= 16) return false;
         if ((size_t)loc + 30 > n || Rd32(z + loc) != 0x04034b50) return false;
         size_t data = loc + 30 + Rd16(z + loc + 26) + Rd16(z + loc + 28);
         if (data > n || csize > n - data) return false;
@@ -2981,6 +2984,151 @@ bool Fo2Run(const games::Game& g, const Progress& progress, std::string* msg) {
     return true;
 }
 
+// ================================================================ Velvet Table
+
+// velvet-table-online game/updater.gd (install, extract_exe, replace_exe), without the API: the card already holds
+// the newest version from the release feed. Downloads checksums.txt and VelvetTable-<version>-windows-x64.zip from
+// release v<version>, checks the zip's SHA-256 against checksums.txt, takes Velvet Table.exe out of the zip (by
+// its name in the archive, never trusting the zip's name alone), writes it in My Games\TwoFly\cache and swaps it in
+// with .old (rollback on failure; the cache is removed again).
+constexpr uint32_t kVelvetMax = 1u << 30;  // the zip and the exe in it are a few hundred MB
+
+bool VelvetRun(const games::Game& g, const Progress& progress, std::string* msg) {
+    const std::string latest = g.latestVersion;
+    if (!VerOk(latest)) return *msg = "the newest version is unknown", false;
+    if (!g.localVersion.empty() && Cmp3(g.localVersion, latest) >= 0)
+        return *msg = "already up to date (v" + g.localVersion + ")", true;
+    // updater.gd can_write_dir: the game folder must take the swap (and the .old) before anything is downloaded
+    const std::wstring dir = g.exe.substr(0, g.exe.find_last_of(L'\\'));
+    const std::wstring probe = dir + L"\\.twofly_write_probe_" + std::to_wstring(GetCurrentProcessId());
+    HANDLE ph = CreateFileW(probe.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY, nullptr);
+    if (ph == INVALID_HANDLE_VALUE)
+        return *msg = "the game folder is not writable (error " + Err() + "); update not applied", false;
+    CloseHandle(ph);
+    DeleteFileW(probe.c_str());
+    progress(2);
+
+    const std::string asset = "VelvetTable-" + latest + "-windows-x64.zip";
+    const std::string base = "https://github.com/patatties/velvet-table-online/releases/download/v" + latest + "/";
+    std::string sums;
+    if (!Download(base + "checksums.txt", &sums, 1u << 20, nullptr))
+        return *msg = "no answer from GitHub (checksums.txt)", false;
+    // updater.gd parse_checksums: "<sha256>  <name>" or "<sha256> *<name>"; the 64-char hash starts the line
+    auto trim = [](std::string s) {
+        const char* ws = " \t\r\n";
+        size_t a = s.find_first_not_of(ws), b = s.find_last_not_of(ws);
+        return a == std::string::npos ? std::string() : s.substr(a, b - a + 1);
+    };
+    std::string want;
+    std::istringstream lines(sums);
+    for (std::string raw; std::getline(lines, raw);) {
+        raw = trim(raw);
+        if (raw.empty() || raw[0] == '#') continue;
+        const size_t sp = raw.find(' ');
+        if (sp != 64) continue;
+        const std::string hex = Lower(raw.substr(0, 64));
+        if (!IsHex64(hex)) continue;
+        std::string name = trim(raw.substr(65));
+        if (!name.empty() && name[0] == '*') name.erase(0, 1);
+        if (name == asset) want = hex;
+    }
+    if (want.empty()) return *msg = "no checksum for " + asset + " in checksums.txt; not installed", false;
+
+    const std::wstring cache = util::DataDir() + L"\\cache\\velvet-update";
+    RemoveTree(cache);
+    MkDirs(cache);
+    struct Clean {
+        std::wstring dir;
+        ~Clean() { RemoveTree(dir); }
+    } clean{cache};
+
+    Log("Velvet Table: " + g.localVersion + " -> " + latest + ", download " + asset);
+    std::string zip;
+    if (!Download(base + asset, &zip, kVelvetMax, Span(progress, 5, 70)))
+        return *msg = "download failed (no answer from GitHub or too large)", false;
+    const std::string got = ShaHex(zip);
+    if (got != want)
+        return *msg = "the download is damaged (wrong SHA-256: expected " + want + ", got " + got + ")", false;
+    Log("Velvet Table: SHA-256 checked " + got);
+    progress(75);
+
+    // extract_exe: the entry whose file name is Velvet Table.exe, nothing else from the zip
+    const std::string target = util::N(g.file);
+    std::vector<ZFile> files;
+    const bool unzipped = ZipRead(zip, &files, [&target](const std::string& n) -> int {
+        if (n.find("..") != std::string::npos) return -1;
+        const size_t slash = n.find_last_of("/\\");
+        const std::string base = slash == std::string::npos ? n : n.substr(slash + 1);
+        return IEq(base, target) ? 1 : 0;
+    }, kVelvetMax);
+    std::string exe;
+    if (unzipped && files.size() == 1) exe.swap(files[0].data);
+    std::string().swap(zip);  // the archive is a few hundred MB: free it before writing the exe
+    if (exe.empty()) return *msg = target + " not found in the update zip (or the zip is damaged)", false;
+    const uint8_t* p = (const uint8_t*)exe.data();
+    const uint32_t pe = exe.size() >= 0x40 ? Rd32(p + 0x3C) : 0;
+    if (exe.size() < 4096 || p[0] != 'M' || p[1] != 'Z' || pe > exe.size() - 24 || Rd32(p + pe) != 0x00004550)
+        return *msg = "the file in the update is not a Windows program", false;
+    progress(82);
+
+    // the new exe stays in My Games\TwoFly\cache until it is swapped in
+    const std::wstring fresh = cache + L"\\" + util::W(target);
+    if (!WriteWhole(fresh, exe))
+        return *msg = "cannot write in My Games\\TwoFly\\cache (error " + Err() + ")", false;
+    std::string().swap(exe);
+    progress(90);
+    std::string why;
+    if (!SwapIn(g.exe, fresh, g.exe + L".old", MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH, &why))
+        return *msg = why, false;
+    progress(100);
+    Log("Velvet Table: updated " + util::N(g.exe) + " to v" + latest);
+    *msg = "updated to v" + latest;
+    return true;
+}
+
+// ================================================================ self-updaters with --update-only
+
+// A game's own production update switch (games::Profile::updateArgs, e.g. Left 4 Dead 2 --update-only): runs the exe
+// hidden in its own folder and waits. 0 = updated or already up to date, 2 = updates are off, other = failed,
+// -1 = could not start or no answer within 10 minutes.
+int UpdateOnly(const std::wstring& exe, const std::wstring& args, const Progress& progress) {
+    const std::wstring dir = exe.substr(0, exe.find_last_of(L'\\'));
+    std::wstring cmd = L"\"" + exe + L"\" " + args;
+    STARTUPINFOW si{};
+    si.cb = sizeof si;
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    PROCESS_INFORMATION pi{};
+    Log("run " + util::N(exe) + " " + util::N(args) + " (hidden)");
+    if (!CreateProcessW(nullptr, &cmd[0], nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, dir.c_str(), &si, &pi)) {
+        Log("could not start (error " + Err() + ")");
+        return -1;
+    }
+    CloseHandle(pi.hThread);
+    DWORD code = (DWORD)-1;
+    for (int s = 0; s < 600; ++s) {  // 10 minutes at most
+        if (WaitForSingleObject(pi.hProcess, 1000) == WAIT_OBJECT_0) break;
+        if (progress) progress(std::min(90, 5 + s));
+    }
+    if (WaitForSingleObject(pi.hProcess, 0) == WAIT_OBJECT_0) GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hProcess);
+    return (int)code;
+}
+
+bool UpdateOnlyRun(const games::Game& g, const Progress& progress, std::string* msg) {
+    if (!g.profile || !g.profile->updateArgs || !g.profile->updateArgs[0])
+        return *msg = "no updater for this game", false;
+    const int code = UpdateOnly(g.exe, g.profile->updateArgs, progress);
+    Log(std::string("--update-only exit ") + std::to_string(code));
+    if (code == 0) {
+        progress(100);
+        return *msg = "up to date or updated (exit 0)", true;
+    }
+    if (code == 2) return *msg = "updates are turned off in the game (exit 2)", false;
+    if (code == -1) return *msg = "the game's updater could not start or gave no answer", false;
+    return *msg = "the game's updater failed (exit " + std::to_string(code) + ")", false;
+}
+
 }  // namespace
 
 // ---------------------------------------------------------------- public
@@ -3014,7 +3162,15 @@ std::string Blocker(const games::Game& g) {
     if (!g.profile) return "unknown game";
     if (g.plain != games::Plain::No) return g.plain == games::Plain::Modded ? g.updateBlock : "the mod is not in this folder";
     if (g.cloudOnly) return "only online in OneDrive";
-    if (g.profile->selfUpdating) return "Updates itself when you press PLAY";
+    if (g.profile->selfUpdating) {
+        const std::string id = g.profile->id;
+        // Velvet Table: TwoFly installs its release itself (VelvetRun). A game with a production --update-only
+        // switch (Left 4 Dead 2): TwoFly runs that hidden (UpdateOnlyRun). The others update only at PLAY.
+        if (id != "velvet" && !(g.profile->updateArgs && g.profile->updateArgs[0]))
+            return "Updates itself when you press PLAY";
+        if (!Exists(g.exe)) return "the exe is missing";
+        return {};
+    }
     std::string id = g.profile->id;
     if (id == "fifa98") {
         return FifaBlocker(g.exe);
@@ -3043,6 +3199,7 @@ std::string Blocker(const games::Game& g) {
 
 std::string LocalVersion(const games::Game& g) {
     if (!g.profile || g.cloudOnly) return {};
+    if (g.profile->selfUpdating) return games::SelfVersion(g);  // the same version games.cpp ReadLocal shows
     std::string id = g.profile->id;
     if (id == "gta2" || id == "deathrally") {
         const G2Spec& s = id == "gta2" ? kGta2 : kDeathRally;
@@ -3129,6 +3286,8 @@ bool Run(const games::Game& g, const std::function<void(int)>& progress, std::st
         else if (id == "fifa98") ok = FifaRun(g, progress, msg);
         else if (id == "swat4") ok = Swat4Run(g, progress, msg);
         else if (id == "flatout2") ok = Fo2Run(g, progress, msg);
+        else if (id == "velvet") ok = VelvetRun(g, progress, msg);
+        else if (g.profile->updateArgs && g.profile->updateArgs[0]) ok = UpdateOnlyRun(g, progress, msg);
         else *msg = "no updater for this game";
     } catch (const std::exception& e) {
         *msg = std::string("internal error: ") + e.what();

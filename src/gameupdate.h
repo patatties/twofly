@@ -17,6 +17,11 @@
 //                      archive), or into the exe and the .bin next to it
 //   FlatOut 2          FlatOut2Online-update.txt/.bin: the new hook.dll into a free slot in the first 4 MB of the exe, then
 //                      the new starter over its first 2 MB (with the old icon). In place: the 3 GB behind it is not touched
+//   Velvet Table       VelvetTable-<version>-windows-x64.zip and checksums.txt from release v<version> of
+//                      velvet-table-online: SHA-256 against checksums.txt, Velvet Table.exe out of the zip (by name),
+//                      written in My Games\TwoFly\cache, then the exe swapped (.old, rollback)
+//   --update-only      a self-updating game with a production switch (Left 4 Dead 2, Profile::updateArgs): the exe
+//                      runs hidden with it, exit 0 = updated or up to date, exit 2 = updates off
 // All or nothing: everything is downloaded and checked first; a failure leaves the game as it was.
 //
 // Test overrides: TWOFLY_TEST_PROFILE_ROOT (instead of Documents\My Games, also for Death Rally's

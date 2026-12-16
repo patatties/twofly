@@ -31,8 +31,10 @@ The opening screen is a tribute to the TwoFly CD-ROM from the nineties. After "I
   says so. It also works without a connection, with what GitHub last said.
   **Check** on a card asks GitHub about that game only and says the result at the bottom of the window. When the check
   finds a newer version that TwoFly can install itself, the button becomes **UPDATE** on the same spot, so it can be
-  installed right away; after the update it is Check again. On cards that update themselves, or that TwoFly cannot
-  update, it stays Check. TwoFly reads
+  installed right away; after the update it is Check again. That works for every game TwoFly updates itself,
+  including Velvet Table, and for self-updating games with a production `--update-only` switch (Left 4 Dead 2). On
+  cards whose game only updates itself at PLAY (UT2004, MW2, R6 Vegas 2, Half-Life), or that TwoFly cannot update,
+  it stays Check. TwoFly reads
   GitHub's release feed of each game (`github.com/<owner>/<repo>/releases.atom`, the newest 10 releases with their notes),
   which has no hourly limit, and github.com's `releases/latest` redirect to tell the pre-releases apart. GitHub's API
   (60 questions per hour for one internet connection, shared with the games' own updaters and every PC behind it) is used
@@ -147,7 +149,7 @@ is exactly a released TwoFly.exe that is not newer than the one running. Anythin
 | JOIN list | `src/join.cpp` | The columns and filters per game (one table), cell texts, sorting, filtering, column widths, twofly.ini [join.<game>] |
 | LAN / internet | `src/servers.cpp` | CoD4 and CoD2 master servers and LAN (Quake 3 `getservers`/`getinfo`), GTA2 Online LAN query, Death Rally and Generals LAN announcements (listen only), favourites file |
 | Self-update | `src/update.cpp` | Incremental: `twofly-manifest.txt` of the latest release lists every file with SHA-256 and size; only what differs is downloaded, the exe is swapped via `.new`/`.old` and TwoFly restarts |
-| Game updates | `src/gameupdate.cpp` | UPDATE per game, the same downloads, checks and result as its own updater: GTA2 / Death Rally (release zip, mod DLLs kept in `My Games\<game>\update\<v>`, archive in the exe rewritten), Generals (`zh-online-<v>.pak` kept in `update\`, exe pak rewritten), CoD4 (`mod-manifest.txt`: launcher, mod files appended to the `.dat`, CoD4x in My Games), CoD2 (`manifest.json`: launcher stub rebuilt into the exe, mod in `%LOCALAPPDATA%\CoD2-Online\mod\<v>`), FIFA 98 (`FIFA98.exe --update-only` hidden: patch build from 0.3.0, full build from 0.4.0; older patch builds get the exe from the release; an older full build must be replaced once by hand, the release exe is only the patch build and never overwrites it), SWAT 4 (`mod-manifest.txt`: launcher with the game's icon into the first 4 MB of the exe, mod files appended to the archive behind it, or both next to each other as exe and `.bin`), FlatOut 2 (`FlatOut2Online-update.txt` and `.bin`: the new online part into a free slot and the new starter over the first 2 MB, all inside the first 4 MB of the exe, which 0.1.0 and 0.1.1 have too although they cannot update themselves; the game files behind it are not copied or touched, and a copy of the old bytes in `cache\flatout2-*.undo` puts them back when it fails or the PC stops halfway). All or nothing; a running game is never touched |
+| Game updates | `src/gameupdate.cpp` | UPDATE per game, the same downloads, checks and result as its own updater: GTA2 / Death Rally (release zip, mod DLLs kept in `My Games\<game>\update\<v>`, archive in the exe rewritten), Generals (`zh-online-<v>.pak` kept in `update\`, exe pak rewritten), CoD4 (`mod-manifest.txt`: launcher, mod files appended to the `.dat`, CoD4x in My Games), CoD2 (`manifest.json`: launcher stub rebuilt into the exe, mod in `%LOCALAPPDATA%\CoD2-Online\mod\<v>`), FIFA 98 (`FIFA98.exe --update-only` hidden: patch build from 0.3.0, full build from 0.4.0; older patch builds get the exe from the release; an older full build must be replaced once by hand, the release exe is only the patch build and never overwrites it), SWAT 4 (`mod-manifest.txt`: launcher with the game's icon into the first 4 MB of the exe, mod files appended to the archive behind it, or both next to each other as exe and `.bin`), FlatOut 2 (`FlatOut2Online-update.txt` and `.bin`: the new online part into a free slot and the new starter over the first 2 MB, all inside the first 4 MB of the exe, which 0.1.0 and 0.1.1 have too although they cannot update themselves; the game files behind it are not copied or touched, and a copy of the old bytes in `cache\flatout2-*.undo` puts them back when it fails or the PC stops halfway), Velvet Table (`checksums.txt` and `VelvetTable-<v>-windows-x64.zip` from release `v<v>`: SHA-256 checked against `checksums.txt`, `Velvet Table.exe` taken out of the zip by name, written in `My Games\TwoFly\cache`, then swapped in via `.old` with rollback), and self-updaters with a production `--update-only` switch such as Left 4 Dead 2 (the exe runs hidden with that switch in its own folder; exit 0 is updated or up to date, exit 2 means updates are off, anything else failed). All or nothing; a running game is never touched |
 | Own game folders | `src/modfolder.cpp` | Table of the original games (exe, size, SHA-256, files that must be there, helper programs that get no card), and INSTALL MOD, UPDATE and REMOVE MOD on a plain Death Rally or GTA2 folder: staging folder, SHA-256 and file name checks, backups and `manifest.txt` with the old and new hash per file in `My Games\TwoFly\mods\<game>-<id>`, `.twofly-new`/`.twofly-old` swap with a journal for roll back |
 | Feedback | `src/feedback.cpp` | Message plus zipped logs (last 1 MB per file, Windows `tar.exe`) to a Discord webhook |
 
@@ -193,7 +195,10 @@ Velvet Table, UT2004, MW2, Left 4 Dead 2, R6 Vegas 2 and Half-Life (gamesdev-tra
 exe (and the launcher of the mod zip where there is one), shows the version (file properties; Half-Life's repack: the
 trailer of its mod part, HLCPEXE; UT2004 `cache\modversion.txt`, Left 4 Dead 2 `cache\updater.state`, R6 Vegas 2's repack
 `cache\mod\R6V2Launcher.exe`, the highest wins) against the latest release, and What's new. They update themselves at
-start, so their cards have no UPDATE. Half-Life is the non-Steam line: it starts without the Steam client and plays on LAN
+start. Velvet Table also has UPDATE on its card: TwoFly installs the release itself, the same way Velvet Table's own
+updater does. Left 4 Dead 2 has UPDATE through its production `--update-only` switch (`updateArgs` in
+`src/games.cpp`), which TwoFly runs hidden so the game never starts. UT2004, MW2, R6 Vegas 2 and Half-Life stay
+Check-only until they add such a switch. Half-Life is the non-Steam line: it starts without the Steam client and plays on LAN
 only, from the game's own server browser. MW2, Left 4 Dead 2 and R6 Vegas 2 need the Steam client running: PLAY says so
 first instead of starting. A mod launcher (and R6 Vegas 2) also needs the Steam game installed, as far as Steam's registry
 says. `TWOFLY_TEST_STEAM=on|off` fakes the running Steam client in tests.
@@ -268,3 +273,5 @@ redistributable, as in the game repos.
 - Invite-only for CoD2, GTA2 and Generals (CoD4, Death Rally and FIFA 98 0.4.0 have it).
 - Internet server lists for the games without a master server (they use Steam lobbies), and FIFA 98's LAN list.
 - UPDATE for a full FIFA98.exe older than 0.4.0: replace it once by a new full build, which then updates itself.
+- UPDATE on the card for UT2004, MW2, R6 Vegas 2 and Half-Life: they update themselves only when the game starts,
+  until their launcher has a production `--update-only` switch (like Left 4 Dead 2).

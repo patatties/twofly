@@ -52,9 +52,11 @@ const std::vector<Profile>& Profiles() {
         {"flatout2", L"FlatOut 2 Online", L"FlatOut 2 Online*.exe;FlatOut2Online*.exe;FlatOut2-Online*.exe", "flatout-2-online",
          "game", "flatout2-online", L"", L"", L"", L"Starts FlatOut 2: create a LAN game in its own multiplayer menu.",
          L"FlatOut 2", nullptr, nullptr, nullptr},
-        // December 2026, gamesdev-tracker #45 to #50: each has its own launcher that updates the game at start (so no
-        // UPDATE here and no second button), and the one-file repacks carry their game data in .bin parts next to the
-        // exe. The patterns take the repack exe and the launcher of the mod zip, never the original game's exe.
+        // December 2026, gamesdev-tracker #45 to #50: each has its own launcher that updates the game at start (no
+        // second button), and the one-file repacks carry their game data in .bin parts next to the exe. UPDATE is
+        // there for Velvet Table (TwoFly does the update itself) and for a game with a production --update-only
+        // switch (Left 4 Dead 2, updateArgs); the others are Check-only (gameupdate::Blocker). The patterns take the
+        // repack exe and the launcher of the mod zip, never the original game's exe.
         // Velvet Table (#45): our own game, one exe (Godot, version in its file properties). LAN only; its options
         // come after "--" (Godot's own come before). TwoFly cannot list its tables (UDP beacon on 47611) yet.
         {"velvet", L"Velvet Table", L"Velvet Table*.exe;VelvetTable*.exe", "velvet-table-online", nullptr, nullptr,
@@ -74,11 +76,12 @@ const std::vector<Profile>& Profiles() {
          L"Starts MW2: host in its own multiplayer menu.", L"Call of Duty Modern Warfare 2\\logs", nullptr, nullptr,
          nullptr, nullptr, nullptr, true, L"Servers and lobbies: in the game (IW4x)", 10190},
         // Left 4 Dead 2 (#48): launcher\left-4-dead-2.exe (mod) or the repack; Steam's own game (app 550), always
-        // -insecure. Its updater keeps mod_version= in cache\updater.state.
+        // -insecure. Its updater keeps mod_version= in cache\updater.state and has a production --update-only
+        // switch: UPDATE runs the exe hidden with it (updateArgs), so the game is never started.
         {"l4d2", L"Left 4 Dead 2 Online", L"Left 4 Dead 2*.exe;left-4-dead-2*.exe", "left-4-dead-2-online", nullptr,
          nullptr, L"", L"", L"", L"Starts Left 4 Dead 2: create a lobby with Server Type Local Server.",
          L"Left 4 Dead 2\\logs", L"Left 4 Dead 2\\cache\\updater.state", nullptr, nullptr, nullptr, nullptr, true,
-         L"Lobbies: in the game, through Steam", 550},
+         L"Lobbies: in the game, through Steam", 550, false, L"--update-only"},
         // Rainbow Six Vegas 2 (#49): R6V2Launcher.exe (mod) or the repack, which keeps its launcher in cache\mod.
         // The game starts through Steam (app 15120); the launcher starts Steam itself. Steam lobbies on Spacewar
         // (game=rainbow-six-vegas-2) from its helper; "+connect_lobby <id>" joins one.
@@ -411,25 +414,28 @@ bool LooksLikeVersion(const std::string& v) {
     return v.find('.') != std::string::npos;
 }
 
+std::string SelfVersion(const Game& g) {
+    if (!g.profile || !g.profile->selfUpdating || g.cloudOnly) return {};
+    // The newest of what the exe says (file properties; Half-Life's repack: the mod part it carries) and what the
+    // game keeps in My Games. A repack updates only its mod part, which the stub's own version does not show, and
+    // a mod's launcher updates itself in place: the highest one is what starts.
+    std::string best;
+    auto take = [&best](const std::string& v) {
+        if (!v.empty() && (best.empty() || CompareVersions(v, best) > 0)) best = v;
+    };
+    take(ExeVersion(g.exe));
+    if (g.profile->id == std::string("halflife")) take(HalfLifeRepackVersion(g.exe));
+    if (g.profile->versionFile) take(KeptVersion(MyGames() + L"\\" + g.profile->versionFile));
+    return best;
+}
+
 void ReadLocal(Game& g) {
     if (g.plain != Plain::No) modfolder::Inspect(&g);
     if (g.plain != Plain::No) return;
     DWORD attr = GetFileAttributesW(g.exe.c_str());  // OneDrive may have freed the space since the scan
     if (attr != INVALID_FILE_ATTRIBUTES && (attr & kNotHere)) g.cloudOnly = true;
     if (g.profile && g.profile->selfUpdating) {
-        // The newest of what the exe says (file properties; Half-Life's repack: the mod part it carries) and what the
-        // game keeps in My Games. A repack updates only its mod part, which the stub's own version does not show, and
-        // a mod's launcher updates itself in place: the highest one is what starts.
-        std::string best;
-        auto take = [&best](const std::string& v) {
-            if (!v.empty() && (best.empty() || CompareVersions(v, best) > 0)) best = v;
-        };
-        if (!g.cloudOnly) {
-            take(ExeVersion(g.exe));
-            if (g.profile->id == std::string("halflife")) take(HalfLifeRepackVersion(g.exe));
-        }
-        if (g.profile->versionFile) take(KeptVersion(MyGames() + L"\\" + g.profile->versionFile));
-        g.localVersion = best;
+        g.localVersion = SelfVersion(g);
         g.updateBlock = gameupdate::Blocker(g);
         return;
     }
