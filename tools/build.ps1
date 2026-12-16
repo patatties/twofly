@@ -30,6 +30,6 @@ $src = Get-ChildItem "$root\src\*.cpp" | ForEach-Object { $_.FullName }
 & $cxx -std=c++17 -O2 -municode -mwindows -static -s -I "$root\build" -include version.h -DUNICODE -D_UNICODE `
     -DWIN32_LEAN_AND_MEAN -D_WIN32_WINNT=0x0A00 -Wall -Wno-unused-function `
     @src "$root\build\twofly.res.o" -o "$root\dist\TwoFly.exe" `
-    -lwinhttp -lws2_32 -lbcrypt -lshlwapi -lshell32 -lole32 -ldwmapi -luxtheme -lcomctl32 -lgdi32 -luser32 -luuid
+    -lwinhttp -lws2_32 -lbcrypt -lshlwapi -lshell32 -lole32 -ldwmapi -luxtheme -lcomctl32 -lgdi32 -luser32 -luuid -lversion
 if ($LASTEXITCODE) { throw 'compile failed' }
 Write-Host "dist\TwoFly.exe $version ($((Get-Item "$root\dist\TwoFly.exe").Length) bytes)"
