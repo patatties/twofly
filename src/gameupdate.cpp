@@ -3014,6 +3014,7 @@ std::string Blocker(const games::Game& g) {
     if (!g.profile) return "unknown game";
     if (g.plain != games::Plain::No) return g.plain == games::Plain::Modded ? g.updateBlock : "the mod is not in this folder";
     if (g.cloudOnly) return "only online in OneDrive";
+    if (g.profile->selfUpdating) return "Updates itself when you press PLAY";
     std::string id = g.profile->id;
     if (id == "fifa98") {
         return FifaBlocker(g.exe);

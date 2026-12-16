@@ -1,11 +1,13 @@
 #include "games.h"
 
 #include <shlwapi.h>
+#include <tlhelp32.h>
 
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
 #include <cstring>
+#include <cwctype>
 #include <map>
 
 #include "gameupdate.h"
@@ -50,6 +52,47 @@ const std::vector<Profile>& Profiles() {
         {"flatout2", L"FlatOut 2 Online", L"FlatOut 2 Online*.exe;FlatOut2Online*.exe;FlatOut2-Online*.exe", "flatout-2-online",
          "game", "flatout2-online", L"", L"", L"", L"Starts FlatOut 2: create a LAN game in its own multiplayer menu.",
          L"FlatOut 2", nullptr, nullptr, nullptr},
+        // December 2026, gamesdev-tracker #45 to #50: each has its own launcher that updates the game at start (so no
+        // UPDATE here and no second button), and the one-file repacks carry their game data in .bin parts next to the
+        // exe. The patterns take the repack exe and the launcher of the mod zip, never the original game's exe.
+        // Velvet Table (#45): our own game, one exe (Godot, version in its file properties). LAN only; its options
+        // come after "--" (Godot's own come before). TwoFly cannot list its tables (UDP beacon on 47611) yet.
+        {"velvet", L"Velvet Table", L"Velvet Table*.exe;VelvetTable*.exe", "velvet-table-online", nullptr, nullptr,
+         L"", L"", L"-- --host", L"Starts Velvet Table and opens a LAN table.", L"Velvet Table\\logs;Velvet Table",
+         nullptr, nullptr, nullptr, nullptr, nullptr, true,
+         L"LAN tables: in the game under Play on LAN"},
+        // Unreal Tournament 2004 (#46): UT2004Online.exe (mod) or the repack. Steam lobbies on Spacewar (game=
+        // unreal-tournament-2004, keys name map gametype players maxplayers modver); joining them is in the game.
+        {"ut2004", L"Unreal Tournament 2004 Online", L"Unreal Tournament 2004*.exe;UT2004Online*.exe",
+         "unreal-tournament-2004-online", "game", "unreal-tournament-2004", L"", L"", L"",
+         L"Starts UT2004: host from its main menu (Steam: Host).", L"Unreal Tournament 2004\\logs",
+         L"Unreal Tournament 2004\\cache\\modversion.txt", nullptr, nullptr, nullptr, nullptr, true, nullptr},
+        // Call of Duty: Modern Warfare 2 (#47): mw2-launcher.exe (mod) or the repack; plays through IW4x on top of
+        // the Steam game (app 10190), with IW4x's own server list. No Steam lobbies of ours.
+        {"mw2", L"Call of Duty MW2 Online", L"Call of Duty Modern Warfare 2*.exe;mw2-launcher*.exe",
+         "call-of-duty-mw2-online", nullptr, nullptr, L"", L"", L"",
+         L"Starts MW2: host in its own multiplayer menu.", L"Call of Duty Modern Warfare 2\\logs", nullptr, nullptr,
+         nullptr, nullptr, nullptr, true, L"Servers and lobbies: in the game (IW4x)", 10190},
+        // Left 4 Dead 2 (#48): launcher\left-4-dead-2.exe (mod) or the repack; Steam's own game (app 550), always
+        // -insecure. Its updater keeps mod_version= in cache\updater.state.
+        {"l4d2", L"Left 4 Dead 2 Online", L"Left 4 Dead 2*.exe;left-4-dead-2*.exe", "left-4-dead-2-online", nullptr,
+         nullptr, L"", L"", L"", L"Starts Left 4 Dead 2: create a lobby with Server Type Local Server.",
+         L"Left 4 Dead 2\\logs", L"Left 4 Dead 2\\cache\\updater.state", nullptr, nullptr, nullptr, nullptr, true,
+         L"Lobbies: in the game, through Steam", 550},
+        // Rainbow Six Vegas 2 (#49): R6V2Launcher.exe (mod) or the repack, which keeps its launcher in cache\mod.
+        // The game starts through Steam (app 15120); the launcher starts Steam itself. Steam lobbies on Spacewar
+        // (game=rainbow-six-vegas-2) from its helper; "+connect_lobby <id>" joins one.
+        {"r6v2", L"Rainbow Six Vegas 2 Online", L"Rainbow Six Vegas 2*.exe;R6V2Launcher*.exe",
+         "rainbow-six-vegas-2-online", "game", "rainbow-six-vegas-2", L"", L"+connect_lobby {lobby}", L"",
+         L"Starts R6 Vegas 2: F8 opens Steam online, then Versus, LAN, Host a match.",
+         L"Tom Clancy's Rainbow Six Vegas 2\\logs", L"Tom Clancy's Rainbow Six Vegas 2\\cache\\mod\\R6V2Launcher.exe",
+         nullptr, nullptr, nullptr, nullptr, true, nullptr, 15120, true},
+        // Half-Life (#50): launcher\hlmod.exe (mod) or the repack Half-Life.exe (+ Half-Life.bin; the mod's version
+        // is in the exe's last 512 bytes). Steam must run with Half-Life (app 70); its lobbies are on app 70, where
+        // TwoFly (Spacewar) cannot see them.
+        {"halflife", L"Half-Life Online", L"Half-Life*.exe;hlmod*.exe", "half-life-online", nullptr, nullptr, L"", L"",
+         L"", L"Starts Half-Life: Steam lobbies, then Host, in its main menu.", L"Half-Life\\logs", nullptr, nullptr,
+         nullptr, nullptr, nullptr, true, L"Lobbies: in the game (Steam lobbies)", 70},
     };
     return p;
 }
@@ -91,6 +134,16 @@ bool BeingWritten(const std::wstring& exe) {
     return GetLastError() == ERROR_SHARING_VIOLATION;
 }
 
+bool IsPart(const std::wstring& name, const std::wstring& stem) {
+    if (name.size() <= stem.size() || _wcsnicmp(name.c_str(), stem.c_str(), stem.size()) != 0) return false;
+    const wchar_t* rest = name.c_str() + stem.size();
+    if (!_wcsicmp(rest, L".bin") || !_wcsicmp(rest, L".dat")) return true;
+    if (_wcsnicmp(rest, L".bin.", 5) != 0 || !rest[5]) return false;  // .bin.001, .bin.002, ...
+    for (const wchar_t* c = rest + 5; *c; ++c)
+        if (!iswdigit(*c)) return false;
+    return true;
+}
+
 void AddExe(std::vector<Game>& out, const std::wstring& dir, const WIN32_FIND_DATAW& fd, std::vector<std::wstring>* busy) {
     std::wstring file = fd.cFileName;
     if (_wcsnicmp(file.c_str(), L"twofly", 6) == 0 || TemporaryName(file)) return;
@@ -100,7 +153,9 @@ void AddExe(std::vector<Game>& out, const std::wstring& dir, const WIN32_FIND_DA
     g.size = (static_cast<unsigned long long>(fd.nFileSizeHigh) << 32) | fd.nFileSizeLow;
     g.time = (static_cast<unsigned long long>(fd.ftLastWriteTime.dwHighDateTime) << 32) | fd.ftLastWriteTime.dwLowDateTime;
     g.cloudOnly = (fd.dwFileAttributes & kNotHere) != 0;
-    if (!g.cloudOnly && (g.size == 0 || BeingWritten(g.exe))) {
+    bool partBusy = false;
+    Parts(g.exe, &g.parts, &g.partsOnline, &partBusy);
+    if (partBusy || (!g.cloudOnly && (g.size == 0 || BeingWritten(g.exe)))) {
         if (busy) busy->push_back(g.exe);
         return;
     }
@@ -195,7 +250,131 @@ std::string ScanVersion(const Game& g) {
     return best;
 }
 
+// "v0.5.1-dev+abc", "0.5.1.0", "UT2004Online v0.2.0" -> "0.5.1", "0.5.1", "0.2.0"; "1.2" -> "": the first x.y.z.
+std::string Semver(const std::string& text) {
+    for (size_t start = 0; start < text.size(); ++start) {
+        if (!isdigit((unsigned char)text[start]) || (start && isdigit((unsigned char)text[start - 1]))) continue;
+        std::string out;
+        size_t i = start;
+        for (int parts = 0;;) {
+            size_t j = i;
+            while (j < text.size() && isdigit((unsigned char)text[j])) ++j;
+            if (j == i || j - i > 5) break;
+            out += text.substr(i, j - i);
+            if (++parts == 3) return out;
+            if (j >= text.size() || text[j] != '.') break;
+            out += '.';
+            i = j + 1;
+        }
+    }
+    return {};
+}
+
+bool HereOnDisk(const std::wstring& file) {
+    DWORD a = GetFileAttributesW(file.c_str());
+    return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY) && !(a & kNotHere);
+}
+
+// The version in an exe's file properties: ProductVersion, else FileVersion (as text, which the launchers of these
+// games fill with the mod's version), else the numbers. Reads only the resources (Windows maps them).
+std::string ExeVersion(const std::wstring& exe) {
+    if (!HereOnDisk(exe)) return {};  // never make OneDrive download a game for its version
+    DWORD unused = 0, size = GetFileVersionInfoSizeW(exe.c_str(), &unused);
+    if (!size) return {};
+    std::vector<char> data(size);
+    if (!GetFileVersionInfoW(exe.c_str(), 0, size, data.data())) return {};
+    struct Lang {
+        WORD lang, codepage;
+    }* langs = nullptr;
+    UINT len = 0;
+    std::vector<std::wstring> blocks;
+    if (VerQueryValueW(data.data(), L"\\VarFileInfo\\Translation", (void**)&langs, &len) && langs)
+        for (UINT k = 0; k < len / sizeof(Lang); ++k) {
+            wchar_t b[16];
+            swprintf(b, 16, L"%04x%04x", langs[k].lang, langs[k].codepage);
+            blocks.push_back(b);
+        }
+    blocks.push_back(L"040904b0");
+    blocks.push_back(L"040904e4");
+    for (const wchar_t* key : {L"ProductVersion", L"FileVersion"})
+        for (const auto& b : blocks) {
+            wchar_t* text = nullptr;
+            UINT n = 0;
+            if (VerQueryValueW(data.data(), (L"\\StringFileInfo\\" + b + L"\\" + key).c_str(), (void**)&text, &n) &&
+                text && n) {
+                std::string v = Semver(util::N(std::wstring(text, wcsnlen(text, n))));
+                if (!v.empty() && v != "0.0.0") return v;
+            }
+        }
+    VS_FIXEDFILEINFO* fixed = nullptr;
+    if (VerQueryValueW(data.data(), L"\\", (void**)&fixed, &len) && fixed &&
+        (fixed->dwProductVersionMS || fixed->dwProductVersionLS))
+        return std::to_string(HIWORD(fixed->dwProductVersionMS)) + "." + std::to_string(LOWORD(fixed->dwProductVersionMS)) +
+               "." + std::to_string(HIWORD(fixed->dwProductVersionLS));
+    return {};
+}
+
+// Half-Life's repack: the exe ends in a trailer of 512 bytes, "HLRPKEXE" ... "HLRPKEND", with the version of the mod
+// part it carries at byte 105 (half-life-online, src/repack/hlrpk.c). The stub rewrites it when it updates the mod.
+std::string HalfLifeRepackVersion(const std::wstring& exe) {
+    if (!HereOnDisk(exe)) return {};
+    HANDLE h = CreateFileW(exe.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return {};
+    char t[512] = {};
+    DWORD got = 0;
+    LARGE_INTEGER at;
+    at.QuadPart = -512;
+    bool ok = SetFilePointerEx(h, at, nullptr, FILE_END) && ReadFile(h, t, sizeof t, &got, nullptr) && got == sizeof t;
+    CloseHandle(h);
+    if (!ok || memcmp(t, "HLRPKEXE", 8) != 0 || memcmp(t + 504, "HLRPKEND", 8) != 0) return {};
+    return Semver(std::string(t + 105, strnlen(t + 105, 48)));
+}
+
+// A version that a game keeps under My Games: an exe (its file properties), a "key=value" file (the value of the
+// first key that ends in "version", e.g. mod_version=), or a file with just the version.
+std::string KeptVersion(const std::wstring& file) {
+    if (file.size() > 4 && _wcsicmp(file.c_str() + file.size() - 4, L".exe") == 0) return ExeVersion(file);
+    if (!HereOnDisk(file)) return {};
+    std::string text = util::ReadFile(file);
+    if (text.empty() || text.size() > 64 * 1024) return {};
+    if (text.find('=') == std::string::npos) return Semver(text);
+    for (size_t start = 0; start < text.size();) {
+        size_t end = text.find('\n', start);
+        if (end == std::string::npos) end = text.size();
+        const std::string line = text.substr(start, end - start);
+        size_t eq = line.find('=');
+        if (eq != std::string::npos) {
+            std::string key = ToLower(line.substr(0, eq));
+            while (!key.empty() && key.back() == ' ') key.pop_back();
+            if (key.size() >= 7 && key.compare(key.size() - 7, 7, "version") == 0) return Semver(line.substr(eq + 1));
+        }
+        start = end + 1;
+    }
+    return {};
+}
+
 }  // namespace
+
+void Parts(const std::wstring& exe, unsigned long long* bytes, int* online, bool* busy) {
+    *bytes = 0;
+    *online = 0;
+    if (busy) *busy = false;
+    const size_t slash = exe.find_last_of(L"\\/"), dot = exe.find_last_of(L'.');
+    if (dot == std::wstring::npos || (slash != std::wstring::npos && dot < slash)) return;
+    const std::wstring dir = slash == std::wstring::npos ? std::wstring() : exe.substr(0, slash + 1);
+    const std::wstring stem = exe.substr(dir.size(), dot - dir.size());
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW((exe.substr(0, dot) + L".*").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || !IsPart(fd.cFileName, stem)) continue;
+        *bytes += (static_cast<unsigned long long>(fd.nFileSizeHigh) << 32) | fd.nFileSizeLow;
+        if (fd.dwFileAttributes & kNotHere) ++*online;
+        else if (busy && !*busy && BeingWritten(dir + fd.cFileName)) *busy = true;
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+}
 
 std::vector<Game> Scan(const std::wstring& folder, std::vector<std::wstring>* busy, bool* ok) {
     std::vector<Game> out;
@@ -231,6 +410,23 @@ void ReadLocal(Game& g) {
     if (g.plain != Plain::No) return;
     DWORD attr = GetFileAttributesW(g.exe.c_str());  // OneDrive may have freed the space since the scan
     if (attr != INVALID_FILE_ATTRIBUTES && (attr & kNotHere)) g.cloudOnly = true;
+    if (g.profile && g.profile->selfUpdating) {
+        // The newest of what the exe says (file properties; Half-Life's repack: the mod part it carries) and what the
+        // game keeps in My Games. A repack updates only its mod part, which the stub's own version does not show, and
+        // a mod's launcher updates itself in place: the highest one is what starts.
+        std::string best;
+        auto take = [&best](const std::string& v) {
+            if (!v.empty() && (best.empty() || CompareVersions(v, best) > 0)) best = v;
+        };
+        if (!g.cloudOnly) {
+            take(ExeVersion(g.exe));
+            if (g.profile->id == std::string("halflife")) take(HalfLifeRepackVersion(g.exe));
+        }
+        if (g.profile->versionFile) take(KeptVersion(MyGames() + L"\\" + g.profile->versionFile));
+        g.localVersion = best;
+        g.updateBlock = gameupdate::Blocker(g);
+        return;
+    }
     // Not FlatOut 2: its version is in its starter or the hook.dll it carries (gameupdate::LocalVersion).
     if (!g.cloudOnly && !(g.profile && g.profile->id == std::string("flatout2"))) g.localVersion = ScanVersion(g);
     if (g.profile && g.profile->versionFile) {
@@ -519,10 +715,27 @@ const std::map<std::string, HostForm>& BaseForms() {
         fifa.note = L"FIFA 98 opens the lobby of your match right away. FIFA 98 has no passwords.";
         f["fifa98"] = fifa;
 
+        // Velvet Table: --host with --name and --table-name (game/session.gd, after "--"). LAN only.
+        HostForm velvet;
+        velvet.name = true;
+        velvet.nameLabel = L"Player name";
+        velvet.nameMax = 20;
+        velvet.extras = {{"table", L"Table name", {}, L"", L"empty = \"<your name>'s Table\"", 40}};
+        velvet.note = L"Velvet Table opens your table's waiting room right away; start the game there.";
+        f["velvet"] = velvet;
+
+        // The other games of December 2026 host in their own menu (hostHow): TwoFly only opens them.
+        for (const char* id : {"ut2004", "mw2", "l4d2", "r6v2", "halflife"}) {
+            HostForm h;
+            h.note = ById(id)->hostHow;
+            f[id] = h;
+        }
+
         // Every game: the same Network and Who can join lists; what a game cannot do is marked per game below.
         for (auto& kv : f) {
             HostForm& h = kv.second;
             h.nets = {{L"lan", L"LAN"}, {L"steam", L"Steam"}};
+            if (kv.first == "velvet") h.nets.pop_back();
             bool invite = kv.first == "cod4" || kv.first == "deathrally" || kv.first == "fifa98";
             h.whos = {{L"all", L"Everyone"},
                       {L"friends", L"Friends only"},
@@ -551,7 +764,9 @@ std::wstring ShortName(const std::string& id) {
     if (id == "fifa98") return L"FIFA 98";
     if (id == "swat4") return L"SWAT 4";
     if (id == "flatout2") return L"FlatOut 2";
-    return L"GTA2";
+    if (id == "gta2") return L"GTA2";
+    const Profile* p = ById(id);
+    return p ? p->name : L"?";
 }
 
 std::string Version(const Game& g) {
@@ -632,6 +847,8 @@ int Gta2Protocol(const Game& g) {
 std::wstring HostNetNote(const Game& g, const std::wstring& net, const std::wstring& who) {
     if (!g.profile) return {};
     std::string id = g.profile->id;
+    if (id == "velvet") return L"LAN only: Velvet Table has no Steam games yet.";
+    if (g.profile->selfUpdating) return L"LAN or Steam: you choose in the game itself.";
     bool lan = net == L"lan", fresh = HostSwitches(g);
     const char* need = SwitchVersion(id);
     std::wstring update = need ? L"Update " + ShortName(id) + L" to " + util::W(need) + L" or newer" : L"";
@@ -749,6 +966,13 @@ void HostCommand(const Game& g, const HostValues& v, std::wstring* args, Env* en
             if (!Clean(Val(v, kv.first)).empty()) *args += kv.second + Q(Val(v, kv.first));
         return;
     }
+    if (id == "velvet") {  // after "--": the game's own options (Godot takes the ones before)
+        *args = L"-- --host";
+        if (!name.empty()) *args += L" --name " + Q(name.substr(0, 20));
+        const std::wstring table = Clean(Val(v, "table"));
+        if (!table.empty()) *args += L" --table-name " + Q(table.substr(0, 40));
+        return;
+    }
     if (id == "flatout2") env->push_back({L"FO2_STEAM", lan ? L"0" : L"1"});  // start.cpp: kept when set, else 1
     if (id == "swat4") {
         Swat4Command(g, util::N(Val(v, "edition")), args, env);
@@ -806,6 +1030,12 @@ bool AddressJoin(const Game& g, const std::string& address, const std::wstring& 
         if (!pass.empty()) *args += L" -password " + Q(pass);
         return true;
     }
+    if (id == "velvet") {  // --join ip:port, 47610 when the address has none
+        std::wstring a = Clean(addr);
+        if (a.find(L':') == std::wstring::npos) a += L":47610";
+        *args = L"-- --join " + a;
+        return true;
+    }
     if (id == "fifa98" && HostSwitches(g)) {  // 0.3.0 (no passwords in FIFA 98)
         *args = L"-join lan:" + Clean(addr.substr(0, addr.find(L':')));
         return true;
@@ -825,6 +1055,46 @@ std::wstring SteamJoinArgs(const Game& g, const std::string& lobby, const std::w
     if (id == "fifa98") return L"-join steam:" + Clean(util::W(lobby));
     if (id == "deathrally" && !Clean(password).empty())
         return L"+connect_lobby " + Clean(util::W(lobby)) + L" -password " + Q(password);
+    return {};
+}
+
+namespace {
+
+bool SteamClientRunning() {
+    wchar_t test[8];
+    DWORD n = GetEnvironmentVariableW(L"TWOFLY_TEST_STEAM", test, 8);
+    if (n && n < 8) return _wcsicmp(test, L"on") == 0;
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return true;  // cannot tell: let the game's own launcher say it
+    PROCESSENTRY32W pe;
+    pe.dwSize = sizeof pe;
+    bool found = false;
+    for (BOOL more = Process32FirstW(snap, &pe); more && !found; more = Process32NextW(snap, &pe))
+        found = _wcsicmp(pe.szExeFile, L"steam.exe") == 0;
+    CloseHandle(snap);
+    return found;
+}
+
+}  // namespace
+
+std::string SteamProblem(const Game& g) {
+    if (!g.profile || !g.profile->steamApp || g.plain != Plain::No) return {};
+    std::string game = util::N(g.profile->name);
+    if (game.size() > 7 && game.compare(game.size() - 7, 7, " Online") == 0) game.resize(game.size() - 7);
+    const bool test = GetEnvironmentVariableW(L"TWOFLY_TEST_STEAM", nullptr, 0) > 0;
+    if (!g.profile->steamStarts && !SteamClientRunning())
+        return "Start Steam first: " + game + " plays on Steam, signed in with the game in your library";
+    // The mod's launcher plays the installed Steam game, and R6 Vegas 2 always starts through Steam; a repack brings
+    // the game's files itself and only needs it in the library. Steam writes Installed=0 for a game it knows but has
+    // not installed; no key says nothing (then the game's own launcher tells).
+    const bool usesInstall = g.profile->id == std::string("r6v2") ||
+                             PathMatchSpecW(g.file.c_str(), L"mw2-launcher*.exe;left-4-dead-2*.exe;hlmod*.exe");
+    DWORD installed = 1, size = sizeof installed;
+    const std::wstring key = L"Software\\Valve\\Steam\\Apps\\" + std::to_wstring(g.profile->steamApp);
+    if (usesInstall && !test && RegGetValueW(HKEY_CURRENT_USER, key.c_str(), L"Installed", RRF_RT_REG_DWORD, nullptr, &installed, &size) ==
+                     ERROR_SUCCESS &&
+        installed == 0)
+        return game + " is not installed in Steam: install it there first, this mod plays on top of it";
     return {};
 }
 

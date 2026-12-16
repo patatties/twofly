@@ -26,6 +26,9 @@
 - Auto-update bij starten: `src/update.cpp`, incrementeel via `twofly-manifest.txt` in de laatste release (zie Releasen).
 - Mappen bij Peter: `OneDrive\games\TwoFly.exe` bovenaan, de games in `OneDrive\games\Games\` (CoD4 in
   `Games\CoD4 MW Online\`). TwoFly zoekt in `Games\` (twee niveaus) en naast zichzelf (een niveau).
+  Een build die uit een exe met datadelen bestaat (`<naam>.bin`, `<naam>.bin.001` enz., `<naam>.dat`; MW2, R6 Vegas 2,
+  CoD4) is één kaart: `games::Parts` telt de delen mee in de grootte, een deel dat nog gekopieerd wordt laat de
+  kaart wachten, en een deel dat alleen online in OneDrive staat geeft "Game data not downloaded from OneDrive yet" (Peter, 2026-12-14).
 - Games die erbij komen of weggaan terwijl TwoFly open is (Peter, 2026-12-12): `src/rescan.cpp`. Een map-watch, een
   blik als TwoFly weer de focus krijgt, en elk uur ook de versies en nieuwste releases. Altijd op een thread; de lijst
   wordt pas vervangen als er geen dialoog, menu of keuzelijst open is. Alles wat een index in `g_games` bewaart moet
@@ -53,6 +56,14 @@
   vergelijk het resultaat opnieuw met dat van de echte starter (`FO2_APPLY` met `--update-only` start het spel niet). Geen
   `--update-only` op de exe zelf gebruiken: die is al klaar voordat het schrijven gebeurt. Tot en met 0.1.2 zijn er geen
   schakelaars om te hosten of mee te doen, en de lobby stuurt alleen `game`, `proto` en `owner`.
+- Velvet Table, UT2004, MW2, Left 4 Dead 2, R6 Vegas 2 en Half-Life (gamesdev-tracker #45-#50): profielen met
+  `selfUpdating` (hun eigen launcher werkt ze bij bij het starten, dus geen UPDATE en geen tweede knop). Het patroon pakt de
+  repack-exe en de launcher uit de mod-zip, nooit de exe van het originele spel. Versie: de hoogste van de
+  bestandseigenschappen, Half-Life's repack-trailer (`HalfLifeRepackVersion`) en `versionFile` (een exe, `key=...version`
+  of alleen de versie). `steamApp`: PLAY/HOST/JOIN eerst `SteamProblem` (Steam-client draait, en bij een mod-launcher of
+  R6 Vegas 2 is het spel volgens het register geinstalleerd). `lobbyKey` null = TwoFly ziet hun lobby's niet (geen
+  Spacewar): geen chip op JOIN, `cardNote` op de kaart. Velvet Table host LAN met `-- --host --name --table-name` en joint
+  met `-- --join ip:poort`. Een nieuwe schakelaar van een van deze games pas inbouwen als hij in hun release staat.
 - Status alleen in `Documenten\My Games\TwoFly` (logs, cache, uitgepakte steam_api.dll, favorites.txt, host.ini,
   twofly.ini). Niets in het register, niets naast de exe. Sla taalneutrale ids op (`join::Id`), nooit de tekst op het
   scherm. De Nederlandse sleutels en waarden van 0.2.3 en ouder blijven leesbaar (`MigrateIni`, `FromOldValue` en

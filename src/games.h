@@ -20,7 +20,8 @@ struct Profile {
     const wchar_t* name;       // shown name
     const wchar_t* pattern;    // exe file name pattern (PathMatchSpec)
     const char* repo;          // github.com/patatties/<repo>
-    const char* lobbyKey;      // Steam lobby data key that marks this game's lobbies
+    const char* lobbyKey;      // Steam lobby data key that marks this game's lobbies (null: TwoFly cannot see them,
+                               // they are not on Spacewar or the game sets no such key)
     const char* lobbyValue;    //   ... and its value
     const wchar_t* playArgs;   // start without the game's own pre-launcher
     const wchar_t* joinArgs;   // join a Steam lobby: {lobby} = lobby id, {account} = host's account id;
@@ -36,6 +37,12 @@ struct Profile {
     const wchar_t* secondLabel = L"Settings";
     const wchar_t* playLabel = nullptr;     // the PLAY button, when "PLAY" alone does not say what starts ...
     const wchar_t* playShort = nullptr;     //   ... and when that does not fit
+    // The games of December 2026 (gamesdev-tracker #45 to #50): TwoFly finds, starts and compares them; their own
+    // launcher updates them at start, so TwoFly has no UPDATE for them (gameupdate::Blocker).
+    bool selfUpdating = false;
+    const wchar_t* cardNote = nullptr;  // on the card instead of "No games open", when TwoFly cannot list its games
+    unsigned steamApp = 0;              // runs on this Steam app (not Spacewar): a start first checks Steam (SteamProblem)
+    bool steamStarts = false;           //   ... but its launcher starts Steam itself when it is not running
 };
 
 const std::vector<Profile>& Profiles();
@@ -58,7 +65,9 @@ struct Game {
     std::wstring name;
     std::wstring exe;                  // full path
     std::wstring file;                 // file name only
-    unsigned long long size = 0;
+    unsigned long long size = 0;       // of the exe itself
+    unsigned long long parts = 0;      // of its data files next to it: <name>.bin, <name>.bin.001..., <name>.dat
+    int partsOnline = 0;               // how many of those are only online in OneDrive (PLAY downloads them first)
     unsigned long long time = 0;       // last write time (FILETIME): with the size it shows that the exe changed
     bool checked = false;              // ReadVersions has answered at least once
     bool cloudOnly = false;            // OneDrive placeholder: starting it downloads it first
@@ -81,6 +90,11 @@ struct Game {
 // busy: exes that another program is still writing (being copied) are left out and returned here instead.
 // ok: false when the folder could not be listed (the result then says nothing).
 std::vector<Game> Scan(const std::wstring& folder, std::vector<std::wstring>* busy = nullptr, bool* ok = nullptr);
+
+// The data files a one-file build keeps next to its exe (<name>.bin, <name>.bin.001 and on, <name>.dat): their
+// total size and how many are only online in OneDrive. Reads the folder listing only. busy (may be null): true when
+// another program still writes one of them (it is being copied).
+void Parts(const std::wstring& exe, unsigned long long* bytes, int* online, bool* busy);
 
 // Can host and join: a known game that is not an original without the mod.
 bool CanPlayOnline(const Game& g);
@@ -188,6 +202,11 @@ void HostCommand(const Game& g, const HostValues& v, std::wstring* args, Env* en
 // (TwoFly then just starts it and the player picks the game in its own LAN list).
 bool AddressJoin(const Game& g, const std::string& address, const std::wstring& password, std::wstring* args,
                  Env* env);
+
+// Why this game cannot start now ("" = it can): a game on its own Steam app needs the Steam client running (unless
+// its launcher starts Steam itself) and the app installed, as far as Steam's registry says. TWOFLY_TEST_STEAM=off|on
+// replaces the look at the running Steam in tests.
+std::string SteamProblem(const Game& g);
 
 // Whether a join by address can carry a password for this game.
 bool AddressJoinPassword(const Game& g);

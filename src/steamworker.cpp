@@ -195,7 +195,7 @@ bool Numeric(const std::string& s) {
 // Which game a lobby belongs to, from its data; null when none.
 const games::Profile* Classify(u64 lobby) {
     for (const auto& p : games::Profiles())
-        if (D(lobby, p.lobbyKey) == p.lobbyValue) return &p;
+        if (p.lobbyKey && D(lobby, p.lobbyKey) == p.lobbyValue) return &p;
     return nullptr;
 }
 
@@ -218,12 +218,14 @@ std::string LobbyLine(const std::string& id, const Getter& get, const std::strin
     if (players.empty()) players = get("players");
     if (players.empty()) players = std::to_string(members);
     std::string max = get("max");
+    if (max.empty()) max = get("maxplayers");  // UT2004
     size_t slash = players.find('/');  // FIFA 98: "1/8"
     if (slash != std::string::npos) {
         max = players.substr(slash + 1);
         players.resize(slash);
     }
     std::string ver = get("ver");
+    if (ver.empty()) ver = get("modver");  // UT2004, R6 Vegas 2
     std::string pw = get("pw");
     if (pw.empty()) pw = get("pass");
     std::string extra;
@@ -260,6 +262,7 @@ std::string LobbyLine(const std::string& id, const Getter& get, const std::strin
     } else {
         std::string mode = get("gt");
         if (mode.empty()) mode = get("mode");
+        if (mode.empty()) mode = get("gametype");  // UT2004
         add("mode", servers::ModeName(id, mode));
     }
     if (id == "gta2" && !get("state").empty()) {
@@ -396,6 +399,7 @@ int RunSteamWorker(const std::wstring& dllPath) {
                 }
             }
         }
+        while (nextQuery < profiles.size() && !profiles[nextQuery].lobbyKey) ++nextQuery;  // lobbies TwoFly cannot see
         if (!pending && nextQuery < profiles.size()) {
             const auto& p = profiles[nextQuery++];
             a.AddStringFilter(g_mm, p.lobbyKey, p.lobbyValue, 0);
