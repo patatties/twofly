@@ -29,7 +29,10 @@ The opening screen is a tribute to the TwoFly CD-ROM from the nineties. After "I
   the new versions come first (and an UPDATE button when TwoFly can do it) and the older ones below them under
   "Already installed"; else all of them, with the installed one marked. When the list does not hold every release it
   says so. It also works without a connection, with what GitHub last said.
-  **Check** on a card asks GitHub about that game only and says the result at the bottom of the window. TwoFly reads
+  **Check** on a card asks GitHub about that game only and says the result at the bottom of the window. When the check
+  finds a newer version that TwoFly can install itself, the button becomes **UPDATE** on the same spot, so it can be
+  installed right away; after the update it is Check again. On cards that update themselves, or that TwoFly cannot
+  update, it stays Check. TwoFly reads
   GitHub's release feed of each game (`github.com/<owner>/<repo>/releases.atom`, the newest 10 releases with their notes),
   which has no hourly limit, and github.com's `releases/latest` redirect to tell the pre-releases apart. GitHub's API
   (60 questions per hour for one internet connection, shared with the games' own updaters and every PC behind it) is used

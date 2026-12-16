@@ -99,7 +99,9 @@
   per IP toe en telt een 304 (ETag) gewoon mee (gemeten, 2026-12-12): de ETag spaart alleen de download. Vraag dus niets
   extra's op, laat de pauze van een minuut en de reserve voor UPDATE (`kReserve`) staan. Zonder antwoord blijft wat bekend was.
   Een repo zonder release is geen fout. "Everything is up to date" alleen als dat voor elke game vaststaat; een onbekende
-  versie of een exe die alleen online staat wordt genoemd. Een controle start nooit een update. Bestanden van een game lezen
+  versie of een exe die alleen online staat wordt genoemd. Een controle start nooit een update; de Check-knop op een kaart
+  wordt UPDATE zodra er een update klaarstaat die TwoFly zelf kan installeren (`UpdateReady`, `VersionLine` in
+  `src/main.cpp`), en na de update weer Check. Bestanden van een game lezen
   of wijzigen gaat via `FileGate` (`src/main.cpp`), zodat een controle en een update elkaar niet raken. Of pre-releases
   meetellen staat in `games::PreReleases` en moet gelijk zijn aan wat de updater van die game doet (`src/gameupdate.cpp`).
   Release notes zijn onvertrouwde tekst: alleen via `releases::PlainText` in een tekstvak, met een maximum, nooit een link openen.

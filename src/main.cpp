@@ -996,7 +996,8 @@ bool UpdateReady(const games::Game& g) { return games::Outdated(g) && g.updateBl
 // The What's new button: on every card whose repo has releases, up to date or not.
 bool HasNotes(const games::Game& g) { return g.profile && !g.latestVersion.empty(); }
 
-// The line with the versions, with What's new and Check at the end of it.
+// The line with the versions, with What's new and Check at the end of it. A card where TwoFly can install the
+// update itself gets UPDATE in the place of Check, as soon as one is ready (and Check again once it is done).
 void VersionLine(HDC dc, int i, const std::wstring& ver, int x, int y, int right) {
     if (HasNotes(g_games[i])) {
         const std::wstring label = L"What's new";
@@ -1004,7 +1005,13 @@ void VersionLine(HDC dc, int i, const std::wstring& ver, int x, int y, int right
         Button(dc, Rc(right - w, y - S(2), right, y + S(19)), label, false, kNotes, i, g_fSmall);
         right -= w + S(6);
     }
-    if (g_games[i].profile) {  // asks GitHub for this game only
+    if (g_games[i].profile && UpdateReady(g_games[i])) {  // the same update the button at the bottom starts
+        const std::wstring label = L"UPDATE";
+        const int w = TextWidth(dc, label, g_fSmall) + S(16);
+        Button(dc, Rc(right - w, y - S(2), right, y + S(19)), label, false, kUpdateGame, i, g_fSmall,
+               g_gameUpdating.count(i) == 0);
+        right -= w + S(6);
+    } else if (g_games[i].profile) {  // asks GitHub for this game only
         const bool busy = g_checkingOne.count(g_games[i].exe) > 0;
         const std::wstring label = busy ? L"Checking..." : L"Check";
         const int w = TextWidth(dc, L"Checking...", g_fSmall) + S(16);
@@ -2649,7 +2656,8 @@ void AfterRun(const Running& r) {
 }
 
 // Check on a card: the local version and GitHub's newest for this game only, also when GitHub answered in the last 15
-// minutes. Says the result on the status line. Never starts an update.
+// minutes. Says the result on the status line. Never starts an update: when one is ready, VersionLine draws UPDATE on
+// the card in its place, so it can be installed right away without restarting TwoFly.
 constexpr ULONGLONG kCheckOnePause = 5000;
 
 void CheckOne(int i) {
