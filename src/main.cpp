@@ -2659,7 +2659,9 @@ std::string CheckOneResult(const games::Game& g, releases::Answer answer) {
     if (answer == Answer::Failed) return name + ": GitHub gave no usable answer";
     if (answer == Answer::Limited) return name + ": GitHub asks to wait a moment, try again in a few minutes";
     if (g.latestVersion.empty()) return name + ": no release on GitHub yet";
-    if (games::Outdated(g)) return name + ": version " + g.latestVersion + " is ready to install (you have " + g.localVersion + ")";
+    if (games::Outdated(g))
+        return name + ": version " + g.latestVersion + " is out (you have " + g.localVersion + ")" +
+               (g.updateBlock.empty() ? ", press UPDATE to install it" : "; TwoFly cannot install it here: " + g.updateBlock);
     if (g.localVersion.empty()) return name + ": the newest version is " + g.latestVersion;
     return name + " is up to date (" + g.localVersion + ")";
 }

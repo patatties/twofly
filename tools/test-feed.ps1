@@ -29,6 +29,16 @@ function Api([string[]]$tags, [string[]]$pre) {
     }
     ConvertTo-Json @($list) -Depth 3
 }
+function Save([Parameter(Position = 0)][string]$path, [Parameter(ValueFromPipeline)][string]$text) {  # without a BOM, as GitHub sends it
+    process { [IO.File]::WriteAllText($path, $text, (New-Object Text.UTF8Encoding $false)) }
+}
+function Age($repo) {  # an answer of more than 15 minutes ago, so that TwoFly asks again
+    $f = "$data\cache\releases\$repo.txt"
+    if (-not (Test-Path $f)) { return }
+    $lines = [IO.File]::ReadAllLines($f)
+    $parts = $lines[1] -split "`t"; $parts[0] = '1000'; $lines[1] = $parts -join "`t"
+    [IO.File]::WriteAllText($f, ($lines -join "`n") + "`n", (New-Object Text.UTF8Encoding $false))
+}
 function Cache($repo) { Get-Content "$data\cache\releases\$repo.txt" -ErrorAction SilentlyContinue }
 function Requests() { if (Test-Path "$srv\requests.txt") { Get-Content "$srv\requests.txt" } else { @() } }
 function Run([hashtable]$envs, [int]$seconds = 8, [string]$shot = '') {
@@ -53,23 +63,23 @@ $server = Start-Process powershell -ArgumentList '-NoProfile', '-ExecutionPolicy
 Start-Sleep 2
 try {
     # 1. TwoFly itself, a short list: the feed has them all, 0.5.0 is newer than latest (0.4.9), so a pre-release. No API.
-    Feed @('v0.5.0', 'v0.4.9', 'v0.4.8') | Set-Content "$srv\twofly.atom" -Encoding utf8
+    Feed @('v0.5.0', 'v0.4.9', 'v0.4.8') | Save "$srv\twofly.atom"
     'v0.4.9' | Set-Content "$srv\twofly.latest"
-    Api @('v0.5.0', 'v0.4.9', 'v0.4.8') @('v0.5.0') | Set-Content "$srv\twofly.json" -Encoding utf8
+    Api @('v0.5.0', 'v0.4.9', 'v0.4.8') @('v0.5.0') | Save "$srv\twofly.json"
     Run @{ TWOFLY_TAB = 'settings' } 6
     $c = Cache 'twofly'
     Check ($c -and $c[0] -eq 'twofly-releases 3') 'short feed: cache written in format 3'
     Check ($c -and ($c[1] -split "`t")[3] -eq '1') 'short feed: complete without the API'
     Check (($c | Where-Object { $_ -like "0.5.0`t*" }) -match "^0\.5\.0`t[^`t]*`t1`t") 'short feed: 0.5.0 is a pre-release'
     Check (($c | Where-Object { $_ -like "0.4.9`t*" }) -match "^0\.4\.9`t[^`t]*`t0`t") 'short feed: 0.4.9 is not'
-    Check (($c -join "`n") -match '--update-only') 'short feed: notes kept'
+    Check ((($c -join "`n") -replace '\\', '') -match '--update-only') 'short feed: notes kept'
     Check (-not ((Requests) -match ' api ')) 'short feed: the API was not asked'
 
     # 2. A full feed (10) of a game: the API is asked once for the older ones.
     $tags = 20..11 | ForEach-Object { "v0.4.$_" }
-    Feed $tags | Set-Content "$srv\gta2-online.atom" -Encoding utf8
+    Feed $tags | Save "$srv\gta2-online.atom"
     'v0.4.20' | Set-Content "$srv\gta2-online.latest"
-    Api (20..1 | ForEach-Object { "v0.4.$_" }) @() | Set-Content "$srv\gta2-online.json" -Encoding utf8
+    Api (20..1 | ForEach-Object { "v0.4.$_" }) @() | Save "$srv\gta2-online.json"
     Copy-Item $Exe "$gamesDir\GTA2.exe"
     Remove-Item "$srv\requests.txt" -ErrorAction SilentlyContinue
     Run @{ TWOFLY_TAB = 'games' } 8 "$root\games1.bmp"
@@ -89,15 +99,18 @@ try {
 
     # 4. The API's limit does not matter any more for the cards.
     'limit' | Set-Content "$srv\mode.txt"
-    Feed @('v0.5.1', 'v0.5.0', 'v0.4.9', 'v0.4.8') | Set-Content "$srv\twofly.atom" -Encoding utf8
+    Age 'twofly'
+    Feed @('v0.5.1', 'v0.5.0', 'v0.4.9', 'v0.4.8') | Save "$srv\twofly.atom"
     'v0.5.1' | Set-Content "$srv\twofly.latest"
     Run @{ TWOFLY_TAB = 'settings' } 6
     Check ((Cache 'twofly') -like "0.5.1`t*") 'API limit: the feed still brings 0.5.1'
 
     # 5. github.com says too many: TwoFly waits and keeps what it knew.
     'weblimit' | Set-Content "$srv\mode.txt"
+    Age 'gta2-online'
     Remove-Item "$srv\requests.txt" -ErrorAction SilentlyContinue
     Run @{ TWOFLY_TAB = 'games' } 8 "$root\weblimit.bmp"
+    Check (((Requests) -match ' feed gta2-online 429').Count -ge 1) 'feed limit: the feed was asked and said 429'
     Check ((Cache 'gta2-online') -like "0.4.20`t*") 'feed limit: the last known list stays'
 } finally {
     'stop' | Set-Content "$srv\stop.txt"
