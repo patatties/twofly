@@ -26,6 +26,12 @@ const std::map<std::string, std::vector<std::wstring>>& GameExes() {
         {"fifa98", {L"fifartwc.exe"}},
         {"swat4", {L"swat4.exe", L"swat4x.exe"}},
         {"flatout2", {L"flatout2.exe"}},
+        // Velvet Table's exe is the game itself: like an unknown game, anything with a window counts.
+        {"ut2004", {L"ut2004.exe"}},
+        {"mw2", {L"iw4x.exe", L"iw4mp.exe"}},
+        {"l4d2", {L"left4dead2.exe"}},
+        {"r6v2", {L"r6vegas2_game.exe"}},  // started by Steam, not by its launcher: found by name
+        {"halflife", {L"hl.exe"}},
     };
     return g;
 }

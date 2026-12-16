@@ -629,6 +629,12 @@ bool StartGame(int index, const std::wstring& args, const games::Env& env, const
         g_status = util::N(g.name) + ": TwoFly is still working on its files";
         return false;
     }
+    const std::string steam = games::SteamProblem(g);  // MW2, L4D2, R6 Vegas 2, Half-Life: on their own Steam app
+    if (!steam.empty()) {
+        g_status = steam;
+        if (Env(L"TWOFLY_TESTMODE") != L"1") MessageBoxW(g_wnd, W(steam).c_str(), L"TwoFly", MB_OK | MB_ICONINFORMATION);
+        return false;
+    }
     if (const Running* now = Playing()) {
         const std::wstring name = now->name;  // the list can change while the question is open
         std::wstring q = name + L" is still running. Start " + g.name + L" as well?";
@@ -1280,7 +1286,9 @@ void PaintGames(HDC dc, const RECT& cr) {
             for (const auto& l : g_lobbies) open += l.game == g.profile->id;
             for (const auto& l : g_servers) open += l.game == g.profile->id && l.source == servers::kLan;
         }
-        if (g.profile)
+        if (g.profile && !g.profile->lobbyKey && g.profile->cardNote)  // its games are only listed in the game itself
+            Text(dc, g.profile->cardNote, Rc(x, y, right, y + S(18)), g_fSmall, kMuted);
+        else if (g.profile)
             Text(dc, open ? std::to_wstring(open) + (open == 1 ? L" game open" : L" games open") : L"No games open",
                  Rc(x, y, right, y + S(18)), g_fSmall, open ? kGreen : kMuted);
         int by = r.bottom - S(12) - S(36);
@@ -1429,11 +1437,16 @@ void PaintJoin(HDC dc, const RECT& cr) {
     const join::State& st = JoinState();
     Text(dc, L"Game", Rc(x, y, x + S(50), y + S(30)), g_fSmall, kMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
     x += S(50);
-    const int chipPad = cr.right < S(960) ? 10 : cr.right < S(1060) ? 16 : 26;  // a narrow window keeps room for "N of M" and Clear filters
+    int chips = 0;
+    for (const auto& p : games::Profiles()) chips += p.lobbyKey != nullptr;
+    // a narrow window keeps room for "N of M" and Clear filters; ten games need more room than nine
+    const int wide = cr.right - S(std::max(0, chips - 8) * 90);
+    const int chipPad = wide < S(960) ? 10 : wide < S(1060) ? 16 : 26;
     Chip(dc, x, y, L"All", g_filter < 0, kFilter, -1, nullptr, chipPad);
     const auto& ps = games::Profiles();
     for (size_t i = 0; i < ps.size(); ++i)
-        Chip(dc, x, y, W(ShortName(&ps[i])), g_filter == (int)i, kFilter, (int)i, nullptr, chipPad);
+        if (ps[i].lobbyKey || g_filter == (int)i)  // games that TwoFly cannot list have no chip
+            Chip(dc, x, y, W(ShortName(&ps[i])), g_filter == (int)i, kFilter, (int)i, nullptr, chipPad);
     if (join::Active(view, st)) {  // at the right, so the rows below stay where they are
         const std::wstring clear = L"\x2715 Clear filters";
         int w = TextWidth(dc, clear, g_fBody) + S(26), cx = cr.right - pad - w;
@@ -1825,6 +1838,7 @@ void PaintHost(HDC dc, const RECT& cr) {
                                                L"TwoFly stays open while you play."
                                              : L"You play too. As soon as your game is open, others see it in TwoFly under JOIN, "
                                                L"and in FlatOut 2's own LAN list. TwoFly stays open while you play.")
+         : !g.profile->lobbyKey ? L"You play too. Others find your game in the game itself. TwoFly stays open while you play."
          : !form || !form->netEnabled ? L"You play too. As soon as your game is open, others see it in TwoFly under JOIN. "
                                        L"TwoFly stays open while you play."
          : net == L"lan" && (id != "cod4" || games::HostSwitches(g)) ? L"You play too. Players on your network see your game in TwoFly under JOIN (LAN). "
