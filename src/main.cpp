@@ -68,7 +68,7 @@ enum Action {
     kNone, kAccept, kTabGames, kTabJoin, kTabHost, kTabSettings, kPlay, kSettingsGame, kUpdateGame, kFilter, kSource,
     kRow, kJoinBtn, kRefresh, kFavBtn, kAddrBtn, kHostPick, kHostGo, kCheckUpdate, kDoUpdate, kLogPick, kLogDefault,
     kLogOpen, kSend, kSortCol, kFilterMenu, kToggle, kClearFilters, kModInstall, kModRemove, kHideRun, kOpenGames,
-    kCheckGames, kNotes, kOwnNotes, kCheckOne, kFpsToggle
+    kCheckGames, kNotes, kOwnNotes, kCheckOne, kFpsToggle, kGamesView
 };
 
 constexpr UINT WM_STEAMLINE = WM_APP + 1;    // LPARAM std::string*
@@ -173,6 +173,7 @@ RECT g_gamesTrack{}, g_gamesThumb{};  // the GAMES scroll bar, as last drawn (fo
 int g_gamesScrollMax = 0;             // largest g_scroll on GAMES
 bool g_scrollDrag = false;
 int g_scrollGrab = 0;                 // where the thumb was grabbed, in pixels
+bool g_gamesList = false;             // GAMES shows compact rows instead of cards (twofly.ini [games] view=list)
 RECT g_joinTrack{}, g_joinThumb{};    // the JOIN list's scroll bar, as last drawn
 int g_joinScrollMax = 0;              // largest g_scroll on JOIN (first row)
 bool g_joinDrag = false;
@@ -1256,17 +1257,184 @@ void PaintCheckRow(HDC dc, const RECT& cr) {
     const std::wstring label = g_check.pressed ? L"CHECKING..." : wait ? L"CHECK AGAIN IN " + std::to_wstring(wait) + L" S" : normal;
     const RECT b = Rc(pad, y, pad + TextWidth(dc, normal, g_fButton) + S(28), y + S(34));
     Button(dc, b, label, false, kCheckGames, 0, nullptr, !g_check.pressed && !wait);
+    // Top right: tiles or a compact list. The choice is remembered in twofly.ini.
+    const int listW = TextWidth(dc, L"List", g_fBody) + S(24);
+    const int tilesW = TextWidth(dc, L"Tiles", g_fBody) + S(24);
+    const RECT listR = Rc(cr.right - pad - listW, y, cr.right - pad, y + S(34));
+    const RECT tilesR = Rc(listR.left - S(6) - tilesW, y, listR.left - S(6), y + S(34));
+    Button(dc, tilesR, L"Tiles", !g_gamesList, kGamesView, 0, g_fBody);
+    Button(dc, listR, L"List", g_gamesList, kGamesView, 1, g_fBody);
     const CheckText t = Summary();
-    const int x = b.right + S(14), right = cr.right - pad;
+    const int x = b.right + S(14), right = tilesR.left - S(14);
     Text(dc, t.head, Rc(x, y - S(1), right, y + S(19)), g_fBody, t.color);
     Text(dc, t.sub, Rc(x, y + S(18), right, y + S(35)), g_fSmall, kMuted);
 }
 
+// The update/status line of a game card, shared by tiles and the compact list.
+std::wstring GameStatus(int i, COLORREF& sc, HFONT& stFont) {
+    const auto& g = g_games[i];
+    std::wstring st;
+    sc = kMuted;
+    bool pending = g.localVersion.empty() && g.latestVersion.empty() && !g.checked;
+    bool updating = g_gameUpdating.count(i) > 0;
+    auto failed = g_gameUpdErr.find(i);
+    stFont = g_fBody;
+    if (g.cloudOnly) {
+        st = L"Not downloaded from OneDrive yet";
+    } else if (g.partsOnline && !updating) {
+        st = L"Game data not downloaded from OneDrive yet";
+    } else if (updating) {
+        st = L"Updating... " + std::to_wstring(g_gameUpdating[i]) + L"%";
+        sc = kAmber;
+    } else if (failed != g_gameUpdErr.end()) {
+        st = L"Update failed: " + W(failed->second);
+        sc = kRed;
+        stFont = g_fSmall;
+    } else if (pending) {
+        st = L"Getting the version...";
+    } else if (games::Outdated(g) && !g.updateBlock.empty()) {
+        // a block that is a whole sentence (e.g. the full FIFA build) is shown as it is
+        st = isupper((unsigned char)g.updateBlock[0]) ? W(g.updateBlock) : L"Update: " + W(g.updateBlock);
+        sc = kAmber;
+        stFont = g_fSmall;
+    } else if (UpdateReady(g)) {
+        st = L"Update ready: press UPDATE";
+        sc = kAmber;
+    } else if (!g.localVersion.empty() && !g.latestVersion.empty()) {
+        st = L"Up to date";
+        sc = kGreen;
+    } else if (!g.profile) {
+        st = L"Unknown game: start only";
+    } else {
+        st = g.noRelease ? L"No release to compare with yet" : g.localVersion.empty() ? L"Installed version unknown" : L"Newest version unknown";
+    }
+    return st;
+}
+
+// Compact list row: one game per line, with the same actions as its card. Used when the Tiles/List switch is on List.
+void PaintGameRow(HDC dc, int i, const RECT& r) {
+    using games::Plain;
+    const auto& g = g_games[i];
+    const int pad = S(14);
+    const int x = r.left + pad, right = r.right - pad;
+    const bool updating = g_gameUpdating.count(i) > 0;
+    const bool news = games::Outdated(g) && !updating;
+    Round(dc, r, news ? kAmber : kPanel, news ? kAmber : kPanel, 10);
+    if (news) Round(dc, Rc(r.left + S(2), r.top + S(2), r.right - S(2), r.bottom - S(2)), kPanel, kPanel, 8);
+    const int bh = S(34), by = r.top + ((r.bottom - r.top) - bh) / 2;
+    const int btnW = std::min(right - x, S(300));
+    const int bx = right - btnW;
+    const int textRight = bx - S(16);
+    Text(dc, g.name, Rc(x, r.top + S(8), textRight, r.top + S(32)), g_fCard, kText,
+         DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    if (g.plain != Plain::No) {
+        std::wstring folder = g.root.substr(g.root.find_last_of(L'\\') + 1);
+        Text(dc, folder + L"\\" + g.file + L"  ·  " + SizeText(g.size + g.parts),
+             Rc(x, r.top + S(34), textRight, r.top + S(52)), g_fSmall, kMuted,
+             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        bool install = false, update = false, remove = false, start = true, free = false;
+        const bool working = updating, playing = IsPlaying(i), running = g.running || IsOpen(i);
+        free = !working && !running;
+        std::wstring st;
+        COLORREF sc = kMuted;
+        HFONT sf = g_fSmall;
+        switch (g.plain) {
+            case Plain::Original:
+                st = g.latestVersion.empty() && g.checked ? L"Online mod: no answer from GitHub" : L"Online mod available: press INSTALL MOD";
+                sc = kAmber; install = true; break;
+            case Plain::Unsupported:
+                st = g.note.find("cannot be read") != std::string::npos ? L"Cannot look at your game now" : L"The mod does not support this version";
+                sc = kAmber; break;
+            case Plain::NotYet:
+                st = L"Original game: PLAY only"; break;
+            case Plain::Missing:
+                st = L"Files missing"; sc = kRed; start = g.file != L"gta2 manager.exe"; break;
+            case Plain::Online:
+                st = L"Only online in OneDrive"; break;
+            case Plain::Modded:
+                remove = true; update = UpdateReady(g);
+                if (!g.updateBlock.empty() && games::Outdated(g)) st = L"Mod installed; " + W(g.updateBlock), sc = kAmber;
+                else if (update) st = L"Mod update ready: press UPDATE", sc = kAmber;
+                else if (g.latestVersion.empty() || g.localVersion.empty()) st = L"Mod installed";
+                else st = L"Mod installed, up to date", sc = kGreen;
+                break;
+            default: st = L"Looking at your game...";
+        }
+        auto failed = g_gameUpdErr.find(i);
+        if (working) {
+            st = g_gameUpdating[i] < 0 ? std::wstring(L"Nothing changed yet: your choice first") : OpText(i, false) + std::to_wstring(g_gameUpdating[i]) + L"%";
+            sc = kAmber;
+        } else if (running) {
+            st = playing ? L"The game is running" : L"Something of this game is still open";
+            sc = playing ? kGreen : kAmber;
+        } else if (failed != g_gameUpdErr.end()) {
+            st = OpText(i, true) + W(failed->second); sc = kRed;
+        }
+        Text(dc, st, Rc(x, r.top + S(54), textRight, r.top + S(72)), sf, sc,
+             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        if (install) {
+            const int w = btnW * 3 / 5;
+            Button(dc, Rc(bx, by, bx + w, by + bh), L"INSTALL MOD", true, kModInstall, i, nullptr, free);
+            Button(dc, Rc(bx + w + S(6), by, right, by + bh), L"PLAY", false, kPlay, i, nullptr, !working);
+        } else if (remove) {
+            const int wPlay = btnW * (update ? 2 : 3) / 5;
+            Button(dc, Rc(bx, by, bx + wPlay, by + bh), L"PLAY", true, kPlay, i, nullptr, !working);
+            int bx2 = bx + wPlay + S(6);
+            if (update) {
+                const int wUpd = btnW * 3 / 10;
+                Button(dc, Rc(bx2, by, bx2 + wUpd - S(6), by + bh), L"UPDATE", false, kUpdateGame, i, nullptr, free);
+                bx2 += wUpd;
+            }
+            Button(dc, Rc(bx2, by, right, by + bh), L"REMOVE MOD", false, kModRemove, i, g_fSmall, free);
+        } else if (start) {
+            Button(dc, Rc(bx, by, right, by + bh), L"PLAY", true, kPlay, i, nullptr, !working);
+        }
+        return;
+    }
+    std::wstring ver;
+    if (!g.localVersion.empty()) ver = L"v" + W(g.localVersion);
+    if (!g.latestVersion.empty()) ver += (ver.empty() ? L"" : L"  ·  ") + (L"newest v" + W(g.latestVersion));
+    std::wstring info = g.file + L"  ·  " + SizeText(g.size + g.parts);
+    if (!ver.empty()) info += L"  ·  " + ver;
+    Text(dc, info, Rc(x, r.top + S(34), textRight, r.top + S(52)), g_fSmall, kMuted,
+         DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    COLORREF sc = kMuted;
+    HFONT stFont = g_fBody;
+    std::wstring st = GameStatus(i, sc, stFont);
+    Text(dc, st, Rc(x, r.top + S(54), textRight, r.top + S(72)), g_fSmall, sc,
+         DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    auto failed = g_gameUpdErr.find(i);
+    if (g.profile) {
+        bool retry = failed != g_gameUpdErr.end() && !updating && !g.cloudOnly;
+        bool upd = (UpdateReady(g) && !updating) || retry;
+        const bool second = g.profile->secondLabel != nullptr;
+        int wPlay = !upd ? (second ? btnW * 3 / 5 : btnW) : !second ? btnW * 3 / 5 : retry ? btnW / 3 : btnW * 2 / 5;
+        int wUpd = !upd ? 0 : !second ? btnW - wPlay : retry ? btnW * 2 / 5 : btnW * 3 / 10;
+        const wchar_t* play = g.profile->playLabel ? g.profile->playLabel : L"PLAY";
+        if (g.profile->playShort && TextWidth(dc, play, g_fButton) > wPlay - S(12)) play = g.profile->playShort;
+        Button(dc, Rc(bx, by, bx + wPlay, by + bh), play, true, kPlay, i);
+        int x2 = bx + wPlay + S(6);
+        if (upd) {
+            Button(dc, Rc(x2, by, x2 + wUpd - S(6), by + bh), retry ? L"Try again" : L"UPDATE", false,
+                   kUpdateGame, i, retry ? g_fBody : g_fButton);
+            x2 += wUpd;
+        }
+        if (second) Button(dc, Rc(x2, by, right, by + bh), g.profile->secondLabel, false, kSettingsGame, i, g_fBody);
+    } else {
+        Button(dc, Rc(bx, by, right, by + bh), L"START", true, kSettingsGame, i);
+    }
+}
+
 void PaintGames(HDC dc, const RECT& cr) {
-    int pad = S(20), gap = S(14), ch = S(176);
+    int pad = S(20), gap = g_gamesList ? S(6) : S(14), ch = g_gamesList ? S(78) : S(176);
     const int first = Top() + S(36);  // below the CHECK FOR UPDATES row
     auto columnsFor = [&](int right, int* cols, int* cw) {
         int avail = std::max(0, right - pad);
+        if (g_gamesList) {
+            *cols = 1;
+            *cw = std::max(1, avail);
+            return;
+        }
         *cols = std::max(1, (avail + gap) / (S(300) + gap));
         *cw = std::max(1, (avail - (*cols - 1) * gap) / *cols);
     };
@@ -1320,6 +1488,10 @@ void PaintGames(HDC dc, const RECT& cr) {
         int col = (int)i % cols, row = (int)i / cols;
         RECT r = Rc(pad + col * (cw + gap), top + row * (ch + gap), pad + col * (cw + gap) + cw,
                     top + row * (ch + gap) + ch);
+        if (g_gamesList) {
+            PaintGameRow(dc, (int)i, r);
+            continue;
+        }
         if (r.bottom < S(66) || r.top > cr.bottom) continue;
         const bool news = games::Outdated(g) && !g_gameUpdating.count((int)i);  // stands out, but stays where it is
         Round(dc, r, news ? kAmber : kPanel, news ? kAmber : kPanel, 10);
@@ -3013,6 +3185,15 @@ void DoAction(const Hit& h, bool dbl) {
             if (!g_showFps) KillTimer(g_wnd, kTimerFps);
             g_status = g_showFps ? "In-game FPS counter on" : "In-game FPS counter off";
             break;
+        case kGamesView:
+            if (g_gamesList != (h.arg == 1)) {
+                g_gamesList = h.arg == 1;
+                util::IniSet(L"twofly.ini", L"games", L"view", g_gamesList ? L"list" : L"tiles");
+                g_scroll = 0;
+                g_status = g_gamesList ? "Games: list view" : "Games: tiles view";
+                InvalidateRect(g_wnd, nullptr, FALSE);
+            }
+            break;
         case kSend: SendFeedback(); break;
         default: break;
     }
@@ -3783,6 +3964,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     LoadJoinPrefs();
     g_showFps = util::IniGet(L"twofly.ini", L"twofly", L"showfps", L"1") != L"0";
     fps::SetEnabled(g_showFps);
+    g_gamesList = util::IniGet(L"twofly.ini", L"games", L"view", L"tiles") == L"list";
     // Background tests: the JOIN game, and its sort and filters (saved only when the test clicks something):
     // TWOFLY_JOIN_GAME=<game id|all>, TWOFLY_SORT=<column key>[:d], TWOFLY_JOIN_FILTER=<key>=<value>;...
     std::string joinGame = util::N(Env(L"TWOFLY_JOIN_GAME"));
