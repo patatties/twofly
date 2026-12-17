@@ -1,0 +1,54 @@
+// A stand-in for CoD2Online.exe in background tests of TwoFly's CoD2 card (tools\test-cod2.ps1).
+// It logs its command line and working folder to stub-args.txt next to itself, exits with the number in
+// stub-exit.txt (default 0), and on exit 0 writes TWOFLY_TEST_STUBVERSION (e.g. 0.2.6) to
+// %TWOFLY_TEST_PROFILE_ROOT%\CoD2-Online\mod-version.txt as the real launcher does on --update-only.
+// Never starts a game.
+#include <windows.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+static void WriteBytes(const wchar_t* path, const void* data, DWORD len)
+{
+    HANDLE h = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return;
+    DWORD n = 0;
+    WriteFile(h, data, len, &n, NULL);
+    CloseHandle(h);
+}
+
+int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
+{
+    (void)inst; (void)prev; (void)cmd; (void)show;
+    wchar_t dir[MAX_PATH], path[MAX_PATH], cwd[MAX_PATH];
+    GetModuleFileNameW(NULL, dir, MAX_PATH);
+    wchar_t* slash = wcsrchr(dir, L'\\');
+    if (slash) *slash = 0;
+    GetCurrentDirectoryW(MAX_PATH, cwd);
+    wsprintfW(path, L"%s\\stub-args.txt", dir);
+    wchar_t log[4096];
+    wsprintfW(log, L"%s\r\ncwd=%s\r\n", GetCommandLineW(), cwd);
+    WriteBytes(path, log, (DWORD)(wcslen(log) * sizeof(wchar_t)));
+
+    int code = 0;
+    wsprintfW(path, L"%s\\stub-exit.txt", dir);
+    HANDLE hf = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (hf != INVALID_HANDLE_VALUE) {
+        char b[32] = {0};
+        DWORD n = 0;
+        if (ReadFile(hf, b, 31, &n, NULL)) code = atoi(b);
+        CloseHandle(hf);
+    }
+    wchar_t ver[64], root[MAX_PATH];
+    DWORD vn = GetEnvironmentVariableW(L"TWOFLY_TEST_STUBVERSION", ver, 64);
+    DWORD rn = GetEnvironmentVariableW(L"TWOFLY_TEST_PROFILE_ROOT", root, MAX_PATH);
+    if (vn && rn && code == 0) {
+        char ascii[64] = {0};
+        WideCharToMultiByte(CP_ACP, 0, ver, -1, ascii, 63, NULL, NULL);
+        wchar_t d[MAX_PATH];
+        wsprintfW(d, L"%s\\CoD2-Online", root);
+        CreateDirectoryW(d, NULL);
+        wsprintfW(path, L"%s\\mod-version.txt", d);
+        WriteBytes(path, ascii, (DWORD)strlen(ascii));
+    }
+    return code;
+}

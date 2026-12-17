@@ -8,8 +8,8 @@
 //                      with it (.zho-new)
 //   CoD4               launcher exe (.new/.old, game icon from My Games\...\cache\iw3mp.exe), mod files appended to
 //                      the .dat, CoD4x files, mod-version.txt
-//   CoD2               launcher stub swapped into the exe (.new/.old, cache\<payload id> renamed), mod package ->
-//                      %LOCALAPPDATA%\CoD2-Online\mod\<version>
+//   CoD2               "CoD2Online.exe --update-only --no-ui" (launcher 0.2.3+ updates itself, the mod and the
+//                      prelauncher in place; exe + .bin parts). Version: My Games\CoD2-Online\mod-version.txt
 //   FIFA 98            "FIFA98.exe --update-only", hidden, exit code: patch build from 0.3.0, full build from 0.4.0.
 //                      Older patch builds: FIFA98.exe from the latest release (.new/.old). Older full builds are
 //                      refused: the release asset is the patch build and cannot replace them
@@ -24,8 +24,8 @@
 //                      runs hidden with it, exit 0 = updated or up to date, exit 2 = updates off
 // All or nothing: everything is downloaded and checked first; a failure leaves the game as it was.
 //
-// Test overrides: TWOFLY_TEST_PROFILE_ROOT (instead of Documents\My Games, also for Death Rally's
-// %USERPROFILE%\Documents\My Games) and TWOFLY_TEST_LOCALAPPDATA (instead of %LOCALAPPDATA%, CoD2).
+// Test override: TWOFLY_TEST_PROFILE_ROOT (instead of Documents\My Games, also for Death Rally's
+// %USERPROFILE%\Documents\My Games).
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -55,11 +55,9 @@ bool Run(const games::Game& g, const std::function<void(int)>& progress, std::st
 // A process whose image is this exe (started outside TwoFly too).
 bool RunningFrom(const std::wstring& exe);
 
-std::wstring LocalAppDataRoot();
-
 // ---------------------------------------------------------------- shared with modfolder.cpp (mods on plain folders)
 
-// The exe carries the archive of one of our one-file builds (GTA2, Death Rally, Generals, CoD2, FIFA 98).
+// The exe carries the archive of one of our one-file builds (GTA2, Death Rally, Generals, FIFA 98).
 bool OneFileBuild(const std::string& id, const std::wstring& exe);
 
 struct Release {
