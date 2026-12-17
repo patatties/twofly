@@ -8,6 +8,8 @@
 //   only listens, on the highest free port of that range.
 // - Generals Zero Hour: hosts in the LAN lobby broadcast MSG_GAME_ANNOUNCE (XOR-coded) every 10 s to UDP 8086;
 //   TwoFly listens there (SO_REUSEADDR) for 11 s.
+// - Call of Duty: Modern Warfare 2 (IW4x): the JSON list of master.iw4x.io for the protocol of the pinned IW4x
+//   client (r5550, protocol 153); rows join with the launcher's --game-args "+connect ip:port".
 // - SWAT 4: answers only the LAN search of the game itself, in a form its project does not describe: not listed.
 // - FlatOut 2: the same; a query to its search port (UDP 23757) is answered by broadcast, the content is not described.
 // - FIFA 98: IPX-over-UDP SAP only says "a game exists" (no name, no join switch): not listed.

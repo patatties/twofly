@@ -70,11 +70,11 @@ const std::vector<Profile>& Profiles() {
          L"Starts UT2004: host from its main menu (Steam: Host).", L"Unreal Tournament 2004\\logs",
          L"Unreal Tournament 2004\\cache\\modversion.txt", nullptr, nullptr, nullptr, nullptr, true, nullptr},
         // Call of Duty: Modern Warfare 2 (#47): mw2-launcher.exe (mod) or the repack; plays through IW4x on top of
-        // the Steam game (app 10190), with IW4x's own server list. No Steam lobbies of ours.
+        // the Steam game (app 10190). Its internet servers come from master.iw4x.io (servers.cpp); no Steam lobbies.
         {"mw2", L"Call of Duty MW2 Online", L"Call of Duty Modern Warfare 2*.exe;mw2-launcher*.exe",
          "call-of-duty-mw2-online", nullptr, nullptr, L"", L"", L"",
          L"Starts MW2: host in its own multiplayer menu.", L"Call of Duty Modern Warfare 2\\logs", nullptr, nullptr,
-         nullptr, nullptr, nullptr, true, L"Servers and lobbies: in the game (IW4x)", 10190},
+         nullptr, nullptr, nullptr, true, nullptr, 10190},
         // Left 4 Dead 2 (#48): launcher\left-4-dead-2.exe (mod) or the repack; Steam's own game (app 550), always
         // -insecure. Its updater keeps mod_version= in cache\updater.state and has a production --update-only
         // switch: UPDATE runs the exe hidden with it (updateArgs), so the game is never started.
@@ -1052,6 +1052,10 @@ bool AddressJoin(const Game& g, const std::string& address, const std::wstring& 
         if (id == "cod4") *args = L"--play ";
         if (!pass.empty()) *args += L"+set password " + Q(pass) + L" ";
         *args += L"+connect " + Clean(addr);
+        return true;
+    }
+    if (id == "mw2") {  // mw2-launcher passes only its --game-args value on to IW4x
+        *args = L"--game-args " + Q(L"+connect " + Clean(addr));
         return true;
     }
     if (id == "gta2") {

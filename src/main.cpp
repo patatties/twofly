@@ -3643,6 +3643,11 @@ int ModTest(const std::string& what, const std::wstring& part) {
                 for (const auto& e : env) args += L"  " + e.first + L"=" + e.second;
                 line(L"  host\t\"" + g.file + L"\" " + args);
                 line(L"  join\t\"" + g.file + L"\" " + Replace(g.profile->joinArgs, L"{lobby}", L"1234"));
+                if (g.profile->id == std::string("mw2")) {
+                    games::AddressJoin(g, "203.0.113.7:28961", L"", &args, &env);
+                    for (const auto& e : env) args += L"  " + e.first + L"=" + e.second;
+                    line(L"  internet-join\t\"" + g.file + L"\" " + args);
+                }
             }
             continue;
         }

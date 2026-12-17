@@ -1,6 +1,7 @@
 #include "servers.h"
 
 #include <winsock2.h>
+#include <winhttp.h>
 #include <ws2tcpip.h>
 
 #include <algorithm>
@@ -15,6 +16,7 @@
 #include <set>
 #include <thread>
 
+#include "json.h"
 #include "util.h"
 
 #ifndef SIO_UDP_CONNRESET
@@ -169,11 +171,12 @@ bool ParseInfoResponse(const std::string& packet, std::map<std::string, std::str
     return true;
 }
 
-std::string StripColors(const std::string& text) {
+std::string StripColors(const std::string& text, bool anyCode = false) {
     std::string out;
     for (size_t i = 0; i < text.size(); ++i) {
         unsigned char c = (unsigned char)text[i];
-        if (c == '^' && i + 1 < text.size() && text[i + 1] >= '0' && text[i + 1] <= '9') {
+        if (c == '^' && i + 1 < text.size() &&
+            (anyCode || (text[i + 1] >= '0' && text[i + 1] <= '9'))) {
             ++i;
             continue;
         }
@@ -613,6 +616,148 @@ void RunGenerals(std::shared_ptr<Job> job) {
     job->Done();
 }
 
+// ------------------------------------------------------------ IW4x (Modern Warfare 2) internet list
+
+// IW4x r5550's PROTOCOL is 0x99 (src/Game/Structs.hpp in iw4x/iw4x-client at tag r5550); the MW2 mod pins r5550.
+constexpr int kIw4xProtocol = 0x99;
+
+std::wstring EnvValue(const wchar_t* name) {
+    wchar_t buf[1024];
+    DWORD n = GetEnvironmentVariableW(name, buf, 1024);
+    return n > 0 && n < 1024 ? std::wstring(buf, n) : std::wstring();
+}
+
+int JsonInt(const json::J& obj, const char* key, int def = -1) {
+    const json::J* v = obj.Get(key);
+    if (!v) return def;
+    if (v->t == json::J::Num) return (int)v->n;
+    if (v->t == json::J::Str) return std::atoi(v->s.c_str());
+    return def;
+}
+
+std::string JsonStrOr(const json::J& obj, const char* first, const char* second = nullptr) {
+    std::string s = obj.GetStr(first);
+    if (s.empty() && second) s = obj.GetStr(second);
+    return s;
+}
+
+bool HttpGetIw4x(std::string* body) {
+    body->clear();
+    const std::string url8 = "https://master.iw4x.io/v1/servers/iw4x?protocol=" + std::to_string(kIw4xProtocol);
+    std::wstring url = util::W(url8);
+    URL_COMPONENTS uc{};
+    uc.dwStructSize = sizeof uc;
+    wchar_t host[256] = {}, path[2048] = {}, extra[2048] = {};
+    uc.lpszHostName = host;
+    uc.dwHostNameLength = 256;
+    uc.lpszUrlPath = path;
+    uc.dwUrlPathLength = 2048;
+    uc.lpszExtraInfo = extra;
+    uc.dwExtraInfoLength = 2048;
+    if (!WinHttpCrackUrl(url.c_str(), 0, 0, &uc) || uc.nScheme != INTERNET_SCHEME_HTTPS) return false;
+    std::wstring pq(path, uc.dwUrlPathLength);
+    pq.append(extra, uc.dwExtraInfoLength);
+    HINTERNET s = WinHttpOpen(L"TwoFly", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME,
+                              WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!s)
+        s = WinHttpOpen(L"TwoFly", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
+                        WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!s) return false;
+    WinHttpSetTimeouts(s, 3000, 3000, 4000, 6000);
+    DWORD status = 0;
+    bool ok = false;
+    HINTERNET c = WinHttpConnect(s, std::wstring(host, uc.dwHostNameLength).c_str(), uc.nPort, 0);
+    HINTERNET r = c ? WinHttpOpenRequest(c, L"GET", pq.c_str(), nullptr, WINHTTP_NO_REFERER,
+                                         WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE)
+                    : nullptr;
+    if (r && WinHttpSendRequest(r, L"Accept: application/json\r\n", (DWORD)-1L, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
+        WinHttpReceiveResponse(r, nullptr)) {
+        DWORD len = sizeof status;
+        WinHttpQueryHeaders(r, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX,
+                            &status, &len, WINHTTP_NO_HEADER_INDEX);
+        if (status == 200) {
+            ok = true;
+            for (;;) {
+                DWORD avail = 0;
+                if (!WinHttpQueryDataAvailable(r, &avail)) {
+                    ok = false;
+                    break;
+                }
+                if (!avail) break;
+                const size_t old = body->size();
+                if (old + avail > (4u << 20)) {
+                    ok = false;
+                    break;
+                }
+                body->resize(old + avail);
+                DWORD got = 0;
+                if (!WinHttpReadData(r, &(*body)[old], avail, &got)) {
+                    ok = false;
+                    break;
+                }
+                body->resize(old + got);
+            }
+        }
+    }
+    if (r) WinHttpCloseHandle(r);
+    if (c) WinHttpCloseHandle(c);
+    WinHttpCloseHandle(s);
+    if (!ok)
+        util::Log("servers: IW4x master failed (http " + std::to_string(status) + ", " + std::to_string(body->size()) +
+                  " bytes)");
+    return ok;
+}
+
+void RunIw4x(std::shared_ptr<Job> job) {
+    std::string body;
+    std::wstring testFile = EnvValue(L"TWOFLY_TESTMODE") == L"1" ? EnvValue(L"TWOFLY_TEST_IW4X_FILE") : L"";
+    if (!testFile.empty()) body = util::ReadFile(testFile);
+    else if (!HttpGetIw4x(&body)) {
+        job->Done();
+        return;
+    }
+    json::J root;
+    if (!json::ParseJson(body, &root) || root.t != json::J::Obj) {
+        util::Log("servers: IW4x master answer was not readable");
+        job->Done();
+        return;
+    }
+    const json::J* list = root.Get("servers");
+    if (!list || list->t != json::J::Arr) {
+        util::Log("servers: IW4x master answer has no servers list");
+        job->Done();
+        return;
+    }
+    std::set<std::string> seen;
+    int count = 0;
+    for (const auto& s : list->a) {
+        if (s.t != json::J::Obj) continue;
+        const std::string ip = s.GetStr("ip");
+        const int port = JsonInt(s, "port", 0);
+        if (ip.empty() || port <= 0 || port > 65535) continue;
+        const std::string addr = ip + ":" + std::to_string(port);
+        if (!seen.insert(addr).second) continue;
+        auto* row = new Server;
+        row->game = "mw2";
+        row->source = kInternet;
+        row->address = row->key = addr;
+        row->name = ToUtf8(StripColors(s.GetStr("hostname"), true));
+        if (row->name.empty()) row->name = addr;
+        row->map = JsonStrOr(s, "mapname_display", "mapname");
+        row->mode = ModeName("mw2", JsonStrOr(s, "gametype_display", "gametype"));
+        row->modded = ModName(s.GetStr("fs_game"), false);
+        row->players = std::max(0, JsonInt(s, "clients", 0));
+        row->max = std::max(0, JsonInt(s, "sv_maxclients", 0));
+        row->bots = JsonInt(s, "bots", -1);
+        row->ver = s.GetStr("version");
+        row->ping = -1;
+        job->Post(row);
+        ++count;
+    }
+    util::Log("servers: " + std::to_string(count) + " IW4x servers from master");
+    job->Done();
+}
+
 }  // namespace
 
 std::string ModeName(const std::string& game, const std::string& raw0) {
@@ -695,11 +840,12 @@ void Scan(HWND wnd, UINT rowMsg, UINT doneMsg, unsigned id,
     job->rowMsg = rowMsg;
     job->doneMsg = doneMsg;
     job->id = id;
-    job->left = 4;
+    job->left = 5;
     std::thread(RunQ3, job, extra).detach();
     std::thread(RunGta2, job).detach();
     std::thread(RunDeathRally, job).detach();
     std::thread(RunGenerals, job).detach();
+    std::thread(RunIw4x, job).detach();
 }
 
 bool ParseAddress(const std::string& textIn, std::string* host, unsigned short* port, unsigned short defPort) {
@@ -734,6 +880,7 @@ bool ParseAddress(const std::string& textIn, std::string* host, unsigned short* 
 
 unsigned short DefaultPort(const std::string& game) {
     if (game == "cod4" || game == "cod2") return 28960;
+    if (game == "mw2") return 28961;  // IW4x's default server port
     if (game == "generals") return 8086;
     return 0;
 }

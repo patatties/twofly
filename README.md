@@ -191,7 +191,7 @@ What each game can do from TwoFly today:
 | FlatOut 2 | no | no | no | opens the game; pick the lobby in its LAN list | LAN or Steam (`FO2_STEAM=0\|1`); the game itself is made in its own menu |
 | Velvet Table | no | no | `-- --join ip[:port]` (47610) | no Steam | LAN: `-- --host --name --table-name` |
 | UT2004 | no | no | no | lobbies listed (Spacewar, `game=unreal-tournament-2004`); opens the game, join from its lobby list | no: host in the game (Steam: Host) |
-| MW2 | no | no | no | no (IW4x servers, in the game) | no: in the game |
+| MW2 | no | yes (IW4x master, protocol 153) | `--game-args "+connect ip:port"` | no (IW4x servers in TwoFly; no Steam lobbies) | no: in the game |
 | Left 4 Dead 2 | no | no | no | no (Steam's own lobbies, app 550) | no: in the game (Server Type: Local Server) |
 | R6 Vegas 2 | no | no | no | lobbies listed (Spacewar, `game=rainbow-six-vegas-2`); `+connect_lobby <id>` | no: F8 in the game |
 | Half-Life | no | no | no | no Steam (LAN only) | yes: `+hostname`, `+maxplayers N`, optional `+sv_password`, `+map <map>` start a LAN server at once |
@@ -273,8 +273,9 @@ redistributable, as in the game repos.
 - SWAT 4 and FlatOut 2 (up to 0.1.2): their LAN list, joining straight into a game and hosting from the form; the games
   have no switches for them yet.
 - Velvet Table's LAN tables in JOIN (its UDP beacon on 47611), Steam lobbies of Left 4 Dead 2 (app 550), which TwoFly
-  as Spacewar cannot see, and hosting or joining UT2004, MW2, Left 4 Dead 2 and R6 Vegas 2 from TwoFly: they have no
-  switches for that yet (Half-Life hosts from the form, LAN only).
+  as Spacewar cannot see, hosting UT2004, MW2, Left 4 Dead 2 and R6 Vegas 2 from TwoFly, and joining UT2004, Left 4
+  Dead 2 and R6 Vegas 2 straight from TwoFly: they have no switches for that yet (MW2 joins IW4x servers from JOIN;
+  Half-Life hosts from the form, LAN only).
 - Downloading and unpacking the mod zip of these games into a folder (their `type: mod` and `type: game` manifests):
   put the repack exe (with its .bin parts) or the unpacked mod in the games folder.
 - Invite-only for CoD2, GTA2 and Generals (CoD4, Death Rally and FIFA 98 0.4.0 have it).
