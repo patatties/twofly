@@ -23,9 +23,13 @@ const std::vector<Profile>& Profiles() {
          L"Opens the CoD4 launcher: choose SERVERS there, then HOST.",
          L"Call of Duty 4 - Modern Warfare\\logs;Call of Duty 4 - Modern Warfare\\main",
          L"Call of Duty 4 - Modern Warfare\\mod-version.txt"},
+        // CoD2 (#57): the VFS repack is CoD2Online.exe + .bin + .bin.001..., and the launcher updates itself at start
+        // and has a production --update-only switch (--no-ui: no window). The exe's file properties carry the
+        // launcher version (0.3.x), not the mod version: SelfVersion takes the mod version from mod-version.txt.
         {"cod2", L"Call of Duty 2 Online", L"CoD2*.exe", "cod2-online", "game", "cod2online", L"",
          L"+connect_lobby {lobby}", L"", L"Opens the CoD2 launcher: host a server there.",
-         L"CoD2-Online\\logs;CoD2-Online;CoD2-Online\\main", nullptr, nullptr},
+         L"CoD2-Online\\logs;CoD2-Online;CoD2-Online\\main", L"CoD2-Online\\mod-version.txt", nullptr, L"Settings", nullptr,
+         nullptr, true, nullptr, 0, false, L"--update-only --no-ui"},
         {"deathrally", L"Death Rally", L"DeathRally*.exe", "death-rally-online", "game", "death-rally-online",
          L"-nolauncher", L"+connect_lobby {lobby}", L"-nolauncher",
          L"Starts Death Rally: choose Multiplayer and host there.", L"Death Rally;Death Rally\\update", nullptr,
@@ -419,6 +423,12 @@ std::string SelfVersion(const Game& g) {
     // The newest of what the exe says (file properties; Half-Life's repack: the mod part it carries) and what the
     // game keeps in My Games. A repack updates only its mod part, which the stub's own version does not show, and
     // a mod's launcher updates itself in place: the highest one is what starts.
+    if (g.profile->id == std::string("cod2")) {
+        // CoD2's exe FileVersion is the launcher version (0.3.x); the mod version is only in mod-version.txt, which
+        // the launcher writes at every start and on --update-only. Without the file (fresh install, never started)
+        // the version is unknown: the launcher version is not a fallback (it would look newer than every release).
+        return g.profile->versionFile ? KeptVersion(MyGames() + L"\\" + g.profile->versionFile) : std::string();
+    }
     std::string best;
     auto take = [&best](const std::string& v) {
         if (!v.empty() && (best.empty() || CompareVersions(v, best) > 0)) best = v;

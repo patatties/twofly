@@ -53,6 +53,11 @@
   vergelijk het resultaat opnieuw met dat van de echte starter (`FO2_APPLY` met `--update-only` start het spel niet). Geen
   `--update-only` op de exe zelf gebruiken: die is al klaar voordat het schrijven gebeurt. Tot en met 0.1.2 zijn er geen
   schakelaars om te hosten of mee te doen, en de lobby stuurt alleen `game`, `proto` en `owner`.
+- CoD2 (gamesdev-tracker #57): `CoD2Online.exe` is een VFS-repack van exe + `.bin` + `.bin.001` en werkt zichzelf bij met
+  `--update-only --no-ui` (launcher 0.2.3+), dus `selfUpdating` met `updateArgs` als Left 4 Dead 2. De ouwe
+  `C2Payload`/`Cod2Run`-route is weg. De versie op de kaart is de modversie uit `My Games\CoD2-Online\mod-version.txt`
+  (de bestandseigenschappen van de exe zijn de launcherversie, 0.3.x, en worden voor CoD2 niet gebruikt). `Blocker`
+  controleert de exe en alle `.bin`-delen op aanwezigheid, OneDrive-online en nog aan het kopiëren.
 - Velvet Table, UT2004, MW2, Left 4 Dead 2, R6 Vegas 2 en Half-Life (gamesdev-tracker #45-#50): profielen met
   `selfUpdating` (hun eigen launcher werkt ze bij bij het starten, dus geen UPDATE en geen tweede knop). Het patroon pakt de
   repack-exe en een eventuele launcher uit de mod-zip, nooit de exe van het originele spel. Versie: de hoogste van de
