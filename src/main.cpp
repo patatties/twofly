@@ -27,6 +27,7 @@
 #include <vector>
 
 #include "feedback.h"
+#include "fps.h"
 #include "gameupdate.h"
 #include "games.h"
 #include "join.h"
@@ -67,7 +68,7 @@ enum Action {
     kNone, kAccept, kTabGames, kTabJoin, kTabHost, kTabSettings, kPlay, kSettingsGame, kUpdateGame, kFilter, kSource,
     kRow, kJoinBtn, kRefresh, kFavBtn, kAddrBtn, kHostPick, kHostGo, kCheckUpdate, kDoUpdate, kLogPick, kLogDefault,
     kLogOpen, kSend, kSortCol, kFilterMenu, kToggle, kClearFilters, kModInstall, kModRemove, kHideRun, kOpenGames,
-    kCheckGames, kNotes, kOwnNotes, kCheckOne
+    kCheckGames, kNotes, kOwnNotes, kCheckOne, kFpsToggle
 };
 
 constexpr UINT WM_STEAMLINE = WM_APP + 1;    // LPARAM std::string*
@@ -86,7 +87,7 @@ constexpr UINT WM_MODPLAN = WM_APP + 13;     // LPARAM ModPlan*
 
 // Timers: 1 screenshot, 2 the running time, 3 repaint after a burst of rows, and for the games folder:
 constexpr UINT_PTR kTimerHourly = 4, kTimerFolder = 5, kTimerApply = 6, kTimerPlan = 7, kTimerTestPlay = 8,
-    kTimerCheck = 9, kTimerTestNotes = 10;
+    kTimerCheck = 9, kTimerTestNotes = 10, kTimerFps = 11;
 
 enum ControlId {
     IDC_H_NAME = 200, IDC_H_MAP, IDC_H_TYPE, IDC_H_MAX, IDC_H_PASS, IDC_H_WHO, IDC_H_NET,
@@ -202,11 +203,20 @@ struct Running {
     std::wstring name;
     std::string what;
     DWORD start = 0;
+    DWORD pid = 0;          // the process TwoFly started; fps.cpp follows it and the children it spawns
     bool playing = true;    // false: closed, but something of it is still open in the background
     bool hidden = false;    // the user took it off the bar
 };
 std::vector<Running> g_runs;
 std::atomic<bool> g_gameRunning{false};  // one is in the bar
+bool g_showFps = true;                   // discreet FPS counter over games started here (SETTINGS; twofly.ini showfps)
+
+std::vector<DWORD> RunRoots() {
+    std::vector<DWORD> roots;
+    for (const auto& r : g_runs)
+        if (r.pid) roots.push_back(r.pid);
+    return roots;
+}
 
 // The newest game in the bar, nullptr = none.
 const Running* Playing(int* count = nullptr) {
@@ -682,10 +692,12 @@ bool StartGame(int index, const std::wstring& args, const games::Env& env, const
     r.name = g.name;
     r.what = what;
     r.start = GetTickCount();
+    r.pid = GetProcessId(h);
     g_runs.push_back(r);
     g_gameRunning = true;
     LayoutControls();  // the bar under the tabs moves everything down
     SetTimer(g_wnd, 2, 1000, nullptr);
+    if (g_showFps && g_runs.size() == 1) SetTimer(g_wnd, kTimerFps, 500, nullptr);
     util::Log(std::string(what) + ": " + util::N(g.name) + " #" + std::to_string(r.id));
     running::Follow(h, job, g.profile ? g.profile->id : "", g.plain != games::Plain::No, g.exe, g.name, g_wnd, WM_GAMESTATE, r.id);
     return true;
@@ -1916,7 +1928,7 @@ void LayoutControls() {
     }
     bool set = g_screen == kSettings;
     int pad = S(20), top = Top();
-    int y2 = top + S(232);
+    int y2 = top + S(304);
     SetWindowPos(g_sGame, nullptr, pad + S(70), y2 + S(26), S(240), S(300), SWP_NOZORDER | SWP_NOACTIVATE);
     SetWindowPos(g_sLogs, nullptr, pad + S(330), y2 + S(28), S(200), S(24), SWP_NOZORDER | SWP_NOACTIVATE);
     int msgTop = y2 + S(84), msgBottom = cr.bottom - S(76);
@@ -2114,8 +2126,15 @@ void PaintSettings(HDC dc, const RECT& cr) {
     Button(dc, Rc(pad, y + S(52), pad + S(130), y + S(88)), L"Change...", false, kLogPick, 0, g_fBody);
     Button(dc, Rc(pad + S(138), y + S(52), pad + S(268), y + S(88)), L"Default", false, kLogDefault, 0, g_fBody);
     Button(dc, Rc(pad + S(276), y + S(52), pad + S(406), y + S(88)), L"Open logs", false, kLogOpen, 0, g_fBody);
+    // In-game FPS counter
+    y += S(114);
+    Text(dc, L"IN-GAME FPS", Rc(pad, y, r, y + S(18)), g_fSmall, kAccent);
+    Button(dc, Rc(pad, y + S(24), pad + S(190), y + S(60)), g_showFps ? L"In-game FPS: ON" : L"In-game FPS: OFF",
+           g_showFps, kFpsToggle, 0, g_fBody);
+    Text(dc, L"Discreet counter at the top of the screen while a game started by TwoFly is running.",
+         Rc(pad + S(202), y + S(24), r, y + S(60)), g_fSmall, kMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    y += S(78);
     // Send debug logs (controls: game choice, checkbox, message)
-    y += S(120);
     Text(dc, L"SEND DEBUG LOGS", Rc(pad, y, r, y + S(18)), g_fSmall, kAccent);
     Text(dc, L"About", Rc(pad, y + S(26), pad + S(66), y + S(54)), g_fBody, kMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
     Text(dc, L"Message to the makers (max 1,800 characters): what went wrong, what were you doing?",
@@ -2986,6 +3005,14 @@ void DoAction(const Hit& h, bool dbl) {
             util::SetLogDir(L"");
             break;
         case kLogOpen: ShellExecuteW(g_wnd, L"open", util::LogDir().c_str(), nullptr, nullptr, SW_SHOWNORMAL); break;
+        case kFpsToggle:
+            g_showFps = !g_showFps;
+            util::IniSet(L"twofly.ini", L"twofly", L"showfps", g_showFps ? L"1" : L"0");
+            fps::SetEnabled(g_showFps);
+            if (g_showFps && !g_runs.empty()) SetTimer(g_wnd, kTimerFps, 500, nullptr);
+            if (!g_showFps) KillTimer(g_wnd, kTimerFps);
+            g_status = g_showFps ? "In-game FPS counter on" : "In-game FPS counter off";
+            break;
         case kSend: SendFeedback(); break;
         default: break;
     }
@@ -3481,6 +3508,10 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             } else {
                 const int game = r->game;
                 g_runs.erase(r);
+                if (g_runs.empty()) {
+                    KillTimer(h, kTimerFps);
+                    fps::Hide();
+                }
                 ReadVersionsAsync({game});
             }
             InvalidateRect(h, nullptr, FALSE);
@@ -3546,6 +3577,7 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 DestroyWindow(h);
             }
             if (wp == 2) InvalidateRect(h, nullptr, FALSE);  // the running time in the bar
+            if (wp == kTimerFps && g_showFps) fps::Tick(RunRoots());
             if (wp == kTimerHourly) Rescan(true);
             if (wp == kTimerCheck) {  // the seconds on the button, and then the end of GitHub's limit
                 if (!CheckWait()) {
@@ -3594,6 +3626,7 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             }
             return 0;
         case WM_DESTROY:
+            fps::Shutdown();
             StopSteam();
             PostQuitMessage(0);
             return 0;
@@ -3748,6 +3781,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
 
     std::wstring tab = Env(L"TWOFLY_TAB");
     LoadJoinPrefs();
+    g_showFps = util::IniGet(L"twofly.ini", L"twofly", L"showfps", L"1") != L"0";
+    fps::SetEnabled(g_showFps);
     // Background tests: the JOIN game, and its sort and filters (saved only when the test clicks something):
     // TWOFLY_JOIN_GAME=<game id|all>, TWOFLY_SORT=<column key>[:d], TWOFLY_JOIN_FILTER=<key>=<value>;...
     std::string joinGame = util::N(Env(L"TWOFLY_JOIN_GAME"));
