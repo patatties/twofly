@@ -57,10 +57,10 @@ const std::vector<Profile>& Profiles() {
          "game", "flatout2-online", L"", L"", L"", L"Starts FlatOut 2: create a LAN game in its own multiplayer menu.",
          L"FlatOut 2", nullptr, nullptr, nullptr},
         // December 2026, gamesdev-tracker #45 to #50: each has its own launcher that updates the game at start (no
-        // second button), and the one-file repacks carry their game data in .bin parts next to the exe. UPDATE is
-        // there for Velvet Table (TwoFly does the update itself) and for a game with a production --update-only
-        // switch (Left 4 Dead 2, updateArgs); the others are Check-only (gameupdate::Blocker). The patterns take the
-        // repack exe and the launcher of the mod zip, never the original game's exe.
+        // second button), and the one-file repacks carry their game data in .bin parts next to the exe. UPDATE works
+        // for all of them: Velvet Table natively, the others through their own hidden headless switch (updateArgs:
+        // UT2004/R6V2/Half-Life --test --extract-only, MW2 --test --dry-run --no-input-capture, L4D2 --update-only).
+        // The patterns take the repack exe and the launcher of the mod zip, never the original game's exe.
         // Velvet Table (#45): our own game, one exe (Godot, version in its file properties). LAN only; its options
         // come after "--" (Godot's own come before). TwoFly cannot list its tables (UDP beacon on 47611) yet.
         {"velvet", L"Velvet Table", L"Velvet Table*.exe;VelvetTable*.exe", "velvet-table-online", nullptr, nullptr,
@@ -72,13 +72,14 @@ const std::vector<Profile>& Profiles() {
         {"ut2004", L"Unreal Tournament 2004 Online", L"Unreal Tournament 2004*.exe;UT2004Online*.exe",
          "unreal-tournament-2004-online", "game", "unreal-tournament-2004", L"", L"", L"",
          L"Starts UT2004: host from its main menu (Steam: Host).", L"Unreal Tournament 2004\\logs",
-         L"Unreal Tournament 2004\\cache\\modversion.txt", nullptr, nullptr, nullptr, nullptr, true, nullptr},
+         L"Unreal Tournament 2004\\cache\\modversion.txt", nullptr, nullptr, nullptr, nullptr, true, nullptr, 0, false,
+         L"--test --extract-only"},
         // Call of Duty: Modern Warfare 2 (#47): mw2-launcher.exe (mod) or the repack; plays through IW4x on top of
         // the Steam game (app 10190). Its internet servers come from master.iw4x.io (servers.cpp); no Steam lobbies.
         {"mw2", L"Call of Duty MW2 Online", L"Call of Duty Modern Warfare 2*.exe;mw2-launcher*.exe",
          "call-of-duty-mw2-online", nullptr, nullptr, L"", L"", L"",
          L"Starts MW2: host in its own multiplayer menu.", L"Call of Duty Modern Warfare 2\\logs", nullptr, nullptr,
-         nullptr, nullptr, nullptr, true, nullptr, 10190},
+         nullptr, nullptr, nullptr, true, nullptr, 10190, false, L"--test --dry-run --no-input-capture"},
         // Left 4 Dead 2 (#48): launcher\left-4-dead-2.exe (mod) or the repack; Steam's own game (app 550), always
         // -insecure. Its updater keeps mod_version= in cache\updater.state and has a production --update-only
         // switch: UPDATE runs the exe hidden with it (updateArgs), so the game is never started.
@@ -93,13 +94,13 @@ const std::vector<Profile>& Profiles() {
          "rainbow-six-vegas-2-online", "game", "rainbow-six-vegas-2", L"", L"+connect_lobby {lobby}", L"",
          L"Starts R6 Vegas 2: F8 opens Steam online, then Versus, LAN, Host a match.",
          L"Tom Clancy's Rainbow Six Vegas 2\\logs", L"Tom Clancy's Rainbow Six Vegas 2\\cache\\mod\\R6V2Launcher.exe",
-         nullptr, nullptr, nullptr, nullptr, true, nullptr, 15120, true},
+         nullptr, nullptr, nullptr, nullptr, true, nullptr, 15120, true, L"--test --extract-only"},
         // Half-Life (#50): the non-Steam line. One self-updating Half-Life.exe: the stub with the mod zip and the
         // vanilla bin inside, and a 512-byte trailer (HLCPEXE ... HLCPEND) that carries the mod's version. No Steam:
         // it starts without the client and plays on LAN only, through the game's own server browser.
         {"halflife", L"Half-Life Online", L"Half-Life*.exe", "half-life-online", nullptr, nullptr, L"", L"",
          L"", L"Starts Half-Life and hosts a LAN server on the chosen map.", L"Half-Life\\logs", nullptr, nullptr,
-         nullptr, nullptr, nullptr, true, L"LAN games: in the game (Multiplayer)"},
+         nullptr, nullptr, nullptr, true, L"LAN games: in the game (Multiplayer)", 0, false, L"--test --extract-only"},
     };
     return p;
 }

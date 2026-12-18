@@ -37,16 +37,16 @@ struct Profile {
     const wchar_t* secondLabel = L"Settings";
     const wchar_t* playLabel = nullptr;     // the PLAY button, when "PLAY" alone does not say what starts ...
     const wchar_t* playShort = nullptr;     //   ... and when that does not fit
-    // The games of December 2026 (gamesdev-tracker #45 to #50): TwoFly finds, starts and compares them; their own
-    // launcher updates them at start. TwoFly has UPDATE for Velvet Table itself (gameupdate.cpp) and for a game
-    // with updateArgs (a production --update-only switch); the others stay Check-only (gameupdate::Blocker).
+    // The games of December 2026 (gamesdev-tracker #45 to #50): TwoFly finds, starts and compares them; they update
+    // themselves through UPDATE (gameupdate.cpp): Velvet Table natively, the others through updateArgs (their own
+    // hidden headless update switch). No game is left Check-only while its launcher can run headless.
     bool selfUpdating = false;
     const wchar_t* cardNote = nullptr;  // on the card instead of "No games open", when TwoFly cannot list its games
     unsigned steamApp = 0;              // runs on this Steam app (not Spacewar): a start first checks Steam (SteamProblem)
     bool steamStarts = false;           //   ... but its launcher starts Steam itself when it is not running
-    // A production --update-only switch of the game's own updater (Left 4 Dead 2). UPDATE runs the exe hidden with
-    // these arguments in its own folder and waits: exit 0 = updated or up to date, 2 = updates off, else failed.
-    // Null: the game has no UPDATE through itself.
+    // A headless update switch of the game's own updater (e.g. Left 4 Dead 2 --update-only, UT2004/R6V2/Half-Life
+    // --test --extract-only, MW2 --test --dry-run). UPDATE runs the exe hidden with these arguments in its own folder
+    // and waits: exit 0 = updated or up to date, 2 = updates off, else failed. Null: the game has no UPDATE through itself.
     const wchar_t* updateArgs = nullptr;
 };
 
