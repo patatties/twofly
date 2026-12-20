@@ -287,7 +287,9 @@ redistributable, as in the game repos.
 ## macOS
 
 `TwoFly.dmg` runs this same Windows `TwoFly.exe` on a Mac: `TwoFly.app` carries the released exe and a Wine to run it
-(and the Windows games it starts), in its own Wine prefix. Games go in `~/Games/TwoFly`. It is built and smoke-tested
+(and the Windows games it starts), in its own Wine prefix. It uses the same games folder as the Windows TwoFly when
+this Mac has the synced OneDrive `games\Games` folder (or a mounted share with that layout); only without one it falls
+back to `~/Games/TwoFly`. It is built and smoke-tested
 by GitHub Actions (`.github/workflows/macos-dmg.yml`); installing, the Gatekeeper step, limits and the build are in
 [macos/README.md](macos/README.md). On a Mac TwoFly has an extra **MAC** tab: what it needs there (Rosetta 2, its
 Windows environment, Windows Steam) with INSTALL and UNDO, where UNDO only ever removes what TwoFly installed itself.

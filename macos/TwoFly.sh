@@ -4,7 +4,9 @@
 # Runs the Windows TwoFly.exe with the Wine that ships inside this app, in TwoFly's own Wine prefix:
 #   ~/Library/Application Support/TwoFly/prefix      the Wine prefix ("C:" is prefix/drive_c)
 #   C:\TwoFly\TwoFly.exe                             the exe; TwoFly updates it there itself
-#   C:\TwoFly\Games  ->  ~/Games/TwoFly              your Windows game folders (a symlink, so Finder sees them)
+#   C:\TwoFly\Games  ->  games folder of TwoFly.exe             your Windows game folders (a symlink, so Finder sees them)
+#                       (the shared OneDrive\games\Games folder when this Mac has it, else ~/Games/TwoFly:
+#                        no second games folder next to the Windows one)
 #   ~/Documents/My Games/TwoFly                      TwoFly's settings, logs and cache (Wine maps Documents)
 #   ~/Library/Logs/TwoFly/launcher.log               what this script and Wine said
 #   ~/Library/Application Support/TwoFly/prereqs.state   what was on this Mac before TwoFly, and what TwoFly installed
@@ -21,7 +23,6 @@ set -u
 contents="$(cd "$(dirname "$0")/.." && pwd)"
 res="$contents/Resources"
 support="${TWOFLY_MAC_SUPPORT:-$HOME/Library/Application Support/TwoFly}"
-games="${TWOFLY_MAC_GAMES:-$HOME/Games/TwoFly}"
 logs="${TWOFLY_MAC_LOGS:-$HOME/Library/Logs/TwoFly}"
 quiet=0
 [ "${TWOFLY_TESTMODE:-}" = 1 ] && quiet=1
@@ -137,16 +138,45 @@ if [ ! -f "$dest/TwoFly.exe" ] || [ "$(cat "$support/bundled-exe.sha256" 2>/dev/
 fi
 
 # --- The games folder ---------------------------------------------------------------------------------------------
-mkdir -p "$games"
-if [ ! -f "$games/Put your Windows game folders here.txt" ]; then
-    cat >"$games/Put your Windows game folders here.txt" <<'EOF'
+# No second games folder next to the Windows one: when this Mac syncs the OneDrive folder that Windows TwoFly.exe runs
+# from (OneDrive\games with TwoFly.exe and Games\ in it), use that Games\ folder. The same for a mounted share with
+# the same layout. Only when there is none, use ~/Games/TwoFly as before. TWOFLY_MAC_GAMES sets the folder directly.
+games_shared=""
+if [ -n "${TWOFLY_MAC_GAMES:-}" ]; then
+    games="$TWOFLY_MAC_GAMES"
+else
+    for base in "$HOME"/OneDrive* "$HOME"/Library/CloudStorage/OneDrive* /Volumes/*; do
+        if [ -d "$base/games/Games" ]; then
+            games="$base/games/Games"
+            games_shared="$base/games"
+            break
+        fi
+        # The contents of Windows' games folder synced as the top folder (TwoFly.exe and Games next to each other).
+        if [ -f "$base/TwoFly.exe" ] && [ -d "$base/Games" ]; then
+            games="$base/Games"
+            games_shared="$base"
+            break
+        fi
+    done
+    if [ -z "$games_shared" ]; then
+        games="$HOME/Games/TwoFly"
+    fi
+fi
+if [ -n "$games_shared" ]; then
+    say "games folder: $games (the shared OneDrive/Windows games folder in $games_shared)"
+    mkdir -p "$games" || exit 6
+else
+    mkdir -p "$games"
+    if [ ! -f "$games/Put your Windows game folders here.txt" ]; then
+        cat >"$games/Put your Windows game folders here.txt" <<'EOF'
 Put your Windows game folders in this folder, one folder per game, for example:
 
-    ~/Games/TwoFly/CoD4 MW Online/CoD4 MW Online.exe
+    Games/CoD4 MW Online/CoD4 MW Online.exe
 
 TwoFly looks two folders deep, finds the exes and shows each game as a card on GAMES.
 CHECK FOR UPDATES (or F5) looks again right away.
 EOF
+    fi
 fi
 # C:\TwoFly\Games is a symlink to the games folder. A real folder that is already there is left alone.
 if [ -L "$dest/Games" ] || [ ! -e "$dest/Games" ]; then
