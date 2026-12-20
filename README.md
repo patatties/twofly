@@ -276,6 +276,13 @@ powershell -ExecutionPolicy Bypass -File tools\make-manifest.ps1
 Result: `dist\TwoFly.exe` and `dist\twofly-manifest.txt`. `res\steam_api.dll` is Valve's 32-bit Steamworks
 redistributable, as in the game repos.
 
+## macOS
+
+`TwoFly.dmg` runs this same Windows `TwoFly.exe` on a Mac: `TwoFly.app` carries the released exe and a Wine to run it
+(and the Windows games it starts), in its own Wine prefix. Games go in `~/Games/TwoFly`. It is built and smoke-tested
+by GitHub Actions (`.github/workflows/macos-dmg.yml`); installing, the Gatekeeper step, limits and the build are in
+[macos/README.md](macos/README.md).
+
 ## Not yet
 
 - INSTALL MOD on an original folder of Call of Duty 4, Call of Duty 2, Generals Zero Hour, FIFA 98, SWAT 4 and
