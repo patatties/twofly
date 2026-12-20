@@ -1,0 +1,89 @@
+name: macOS dmg
+
+# TwoFly.dmg: the released TwoFly.exe plus a pinned Wine in TwoFly.app, built and smoke-tested on GitHub's macOS
+# runners. See macos/README.md.
+
+on:
+  push:
+    branches: [feat/macos-dmg]
+  workflow_dispatch:
+    inputs:
+      twofly_tag:
+        description: "TwoFly release to put in the dmg: latest, or a tag like v0.4.17"
+        required: false
+        default: latest
+  workflow_call:
+    inputs:
+      twofly_tag:
+        type: string
+        required: false
+        default: latest
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-dmg-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      TWOFLY_TAG: ${{ inputs.twofly_tag || 'latest' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Released TwoFly.exe (checked against twofly-manifest.txt)
+        run: bash macos/fetch-twofly.sh "$TWOFLY_TAG" build/exe
+
+      - name: Wine download cache
+        uses: actions/cache@v4
+        with:
+          path: build/wine-cache
+          key: wine-${{ hashFiles('macos/build-dmg.sh') }}
+
+      - name: Build TwoFly.dmg
+        env:
+          WINE_CACHE: build/wine-cache
+        run: bash macos/build-dmg.sh build/exe build
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TwoFly-dmg
+          path: |
+            build/TwoFly.dmg
+            build/TwoFly.dmg.sha256
+          compression-level: 0
+          if-no-files-found: error
+
+  smoke-test:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15        # Apple Silicon: Wine through Rosetta 2
+            name: apple-silicon
+          - runner: macos-15-intel  # Intel: Wine natively
+            name: intel
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: TwoFly-dmg
+          path: dmg
+
+      - name: Smoke test (TwoFly test mode, no focus, no update, no game started)
+        run: bash macos/smoke-test.sh dmg/TwoFly.dmg evidence
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoke-test-${{ matrix.name }}
+          path: evidence
+          if-no-files-found: warn

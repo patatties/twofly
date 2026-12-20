@@ -1,0 +1,102 @@
+#!/bin/bash
+# Builds TwoFly.dmg on macOS: TwoFly.app = launcher script + released TwoFly.exe + pinned Wine.
+#   macos/build-dmg.sh <dir with TwoFly.exe, TwoFly.exe.sha256 and version from fetch-twofly.sh> [out dir]
+# Needs: curl, shasum, tar, python3, sips, iconutil, codesign, hdiutil, plutil (all on a stock Mac / GitHub runner).
+# WINE_CACHE=<dir> keeps the Wine download between runs.
+set -euo pipefail
+
+# Pinned Wine: Gcenx's macOS build of Wine Devel 11.23 (upstream Wine plus a few upstream merge requests, x86_64 with WoW64, so it runs 32-bit
+# Windows exes; Apple Silicon through Rosetta 2). https://github.com/Gcenx/macOS_Wine_builds/releases/tag/11.23
+# Not Wine Stable 11.0 (11.0_1): its wineboot hangs on Intel Macs with macOS 15 (stuck in setupapi PreInstall);
+# 11.23 gets through on Intel and Apple Silicon alike.
+WINE_VERSION="11.23"
+WINE_URL="https://github.com/Gcenx/macOS_Wine_builds/releases/download/11.23/wine-devel-11.23-macos-x64.tar.xz"
+WINE_SHA256="65b8b5c9a3efce2c9048e3f1210d2e16800266fd641b4ed608a74332fad23a40"
+
+here="$(cd "$(dirname "$0")" && pwd)"
+repo="$(cd "$here/.." && pwd)"
+exe_dir="$(cd "${1:?dir with TwoFly.exe}" && pwd)"
+out="${2:-$repo/build}"
+mkdir -p "$out"
+out="$(cd "$out" && pwd)"
+work="$out/work"
+rm -rf "$work"
+mkdir -p "$work"
+
+version="$(cat "$exe_dir/version")"
+exe_sha="$(cat "$exe_dir/TwoFly.exe.sha256")"
+[ "$(shasum -a 256 "$exe_dir/TwoFly.exe" | cut -d' ' -f1)" = "$exe_sha" ] || { echo "TwoFly.exe hash changed" >&2; exit 1; }
+echo "build-dmg: TwoFly $version (repo VERSION $(cat "$repo/VERSION")), Wine $WINE_VERSION"
+
+# --- Wine ---------------------------------------------------------------------------------------------------------
+cache="${WINE_CACHE:-$out/cache}"
+mkdir -p "$cache"
+tarball="$cache/$(basename "$WINE_URL")"
+if [ ! -f "$tarball" ] || [ "$(shasum -a 256 "$tarball" | cut -d' ' -f1)" != "$WINE_SHA256" ]; then
+    curl -fsSL --retry 3 -o "$tarball.part" "$WINE_URL"
+    mv -f "$tarball.part" "$tarball"
+fi
+got="$(shasum -a 256 "$tarball" | cut -d' ' -f1)"
+if [ "$got" != "$WINE_SHA256" ]; then
+    echo "build-dmg: Wine tarball SHA-256 $got, expected $WINE_SHA256" >&2
+    exit 1
+fi
+mkdir -p "$work/wine-unpacked"
+tar -xJf "$tarball" -C "$work/wine-unpacked"
+wine_src="$(find "$work/wine-unpacked" -maxdepth 4 -type d -path '*/Contents/Resources/wine' | head -n 1)"
+[ -x "$wine_src/bin/wine" ] || { echo "build-dmg: no bin/wine in the Wine tarball" >&2; exit 1; }
+[ -d "$wine_src/lib/wine/i386-windows" ] || { echo "build-dmg: this Wine has no 32-bit (i386-windows) support" >&2; exit 1; }
+
+# --- TwoFly.app ---------------------------------------------------------------------------------------------------
+app="$work/dmg/TwoFly.app"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+cp "$here/TwoFly.sh" "$app/Contents/MacOS/TwoFly"
+chmod 755 "$app/Contents/MacOS/TwoFly"
+sed -e "s/@VERSION@/$version/g" -e "s/@WINE_VERSION@/$WINE_VERSION/g" "$here/Info.plist.in" >"$app/Contents/Info.plist"
+printf 'APPL????' >"$app/Contents/PkgInfo"
+plutil -lint "$app/Contents/Info.plist"
+cp "$exe_dir/TwoFly.exe" "$app/Contents/Resources/TwoFly.exe"
+printf '%s\n' "$exe_sha" >"$app/Contents/Resources/TwoFly.exe.sha256"
+ditto "$wine_src" "$app/Contents/Resources/wine"
+printf 'Wine Devel %s\n%s\nsha256 %s\n' "$WINE_VERSION" "$WINE_URL" "$WINE_SHA256" >"$app/Contents/Resources/wine-version.txt"
+cp "$here/NOTICE" "$app/Contents/Resources/NOTICE"
+mkdir -p "$app/Contents/Resources/wine-licenses"
+cp "$here/wine-licenses/"* "$app/Contents/Resources/wine-licenses/"
+
+# Icon: the 256x256 PNG inside res/twofly.ico, scaled into an iconset.
+python3 -I - "$repo/res/twofly.ico" "$work/icon-256.png" <<'EOF'
+import struct, sys
+data = open(sys.argv[1], 'rb').read()
+count = struct.unpack('<HHH', data[:6])[2]
+best = None
+for i in range(count):
+    w, h, _, _, _, _, size, offset = struct.unpack('<BBBBHHII', data[6 + 16 * i:22 + 16 * i])
+    w = w or 256
+    if best is None or w > best[0]:
+        best = (w, data[offset:offset + size])
+if not best[1].startswith(b'\x89PNG'):
+    sys.exit('largest icon is not a PNG')
+open(sys.argv[2], 'wb').write(best[1])
+EOF
+iconset="$work/TwoFly.iconset"
+mkdir -p "$iconset"
+for s in 16 32 128 256 512; do
+    sips -z "$s" "$s" "$work/icon-256.png" --out "$iconset/icon_${s}x${s}.png" >/dev/null
+    d=$((s * 2))
+    sips -z "$d" "$d" "$work/icon-256.png" --out "$iconset/icon_${s}x${s}@2x.png" >/dev/null
+done
+iconutil -c icns "$iconset" -o "$app/Contents/Resources/TwoFly.icns"
+
+# --- Sign (ad hoc: no Apple Developer ID) -------------------------------------------------------------------------
+# Wine's own Mach-O files are already ad-hoc signed by Gcenx and stay as they are; this seals the bundle.
+codesign --force --deep -s - "$app"
+codesign --verify --deep --verbose=2 "$app"
+
+# --- dmg ----------------------------------------------------------------------------------------------------------
+ln -s /Applications "$work/dmg/Applications"
+cp "$here/README.md" "$work/dmg/README.md"
+rm -f "$out/TwoFly.dmg"
+hdiutil create -volname TwoFly -srcfolder "$work/dmg" -ov -format UDZO "$out/TwoFly.dmg"
+shasum -a 256 "$out/TwoFly.dmg" | tee "$out/TwoFly.dmg.sha256"
+du -sh "$app" "$out/TwoFly.dmg"
+echo "build-dmg: $out/TwoFly.dmg"
