@@ -158,6 +158,128 @@ else
     fail "screenshot after open(1) missing or empty"
 fi
 
+# --- The MAC tab, its reminders and its helper (only with an exe built from these sources) ------------------------
+# TWOFLY_SMOKE_PREREQS=1 (the workflow sets it when TwoFly.exe was built from the branch). Steam is never really
+# installed: the helper's test mode swaps Valve's download for a local file and its installer for a fake steam.exe.
+# Rosetta 2 is the real one. Requests go the real way: TwoFly.exe -> requests\ -> watcher -> macprereqs.sh.
+if [ "${TWOFLY_SMOKE_PREREQS:-}" = 1 ]; then
+    note ""
+    note "--- MAC tab and prerequisites ---"
+    app_run() {  # app_run <name> <tab> <seconds> [VAR=value ...]: one start through the launcher, TwoFly's screenshot
+        local name="$1" tab="$2" secs="$3"
+        shift 3
+        rm -f "$ev/$name.bmp" "$ev/$name.bmp.txt"
+        (
+            for kv in "$@"; do export "$kv"; done
+            export TWOFLY_TAB="$tab" TWOFLY_SCREENSHOT="$ev/$name.bmp" TWOFLY_SCREENSHOT_SECONDS="$secs"
+            limit 300 "$app/Contents/MacOS/TwoFly"
+        ) >>"$ev/commands.log" 2>&1
+        local c=$?
+        [ -f "$ev/$name.bmp" ] && sips -s format png "$ev/$name.bmp" --out "$ev/$name.png" >/dev/null 2>&1
+        [ -f "$ev/$name.bmp.txt" ] && { note "      $name.bmp.txt:"; sed 's/^/        /' "$ev/$name.bmp.txt" | tee -a "$report" >/dev/null; }
+        return "$c"
+    }
+    dump_has() { grep -q -- "$2" "$ev/$1.bmp.txt" 2>/dev/null; }
+    st_get() { TWOFLY_MAC_SUPPORT="$1" /bin/bash "$app/Contents/Resources/mac/macprereqs.sh" get "$2"; }
+    sup="$t/support"
+    steamdir="$sup/prefix/drive_c/Program Files (x86)/Steam"
+    printf 'fake SteamSetup.exe for the smoke test\n' >"$t/FakeSteamSetup.exe"
+    fake=(TWOFLY_PREREQ_TEST=1 TWOFLY_PREREQ_FAKE_STEAM_RUN=1 "TWOFLY_PREREQ_STEAM_URL=file://$t/FakeSteamSetup.exe"
+          "TWOFLY_PREREQ_STEAM_SHA256=$(shasum -a 256 "$t/FakeSteamSetup.exe" | cut -d' ' -f1)")
+
+    check "helper is in the bundle" test -x "$app/Contents/Resources/mac/macprereqs.sh"
+    check "prereqs.state written at the first start (init)" test -n "$(st_get "$sup" init_done)"
+    note "      prereqs.state: $(tr '\n' ' ' <"$sup/prereqs.state")"
+    check "steam.existed_before=no (fresh prefix)" test "$(st_get "$sup" steam.existed_before)" = no
+    check "status.txt written by the launcher" test -s "$sup/prereqs/status.txt"
+
+    # 1 MAC tab, Steam missing
+    app_run twofly-mac 'mac' 14
+    check "MAC tab: start exit code 0" test $? = 0
+    check "MAC tab: text dump written" test -s "$ev/twofly-mac.bmp.txt"
+    check "MAC tab: status.txt read" dump_has twofly-mac '^status_file|ok'
+    check "MAC tab: watcher alive (exe sees the host helper)" dump_has twofly-mac '^watcher|alive'
+    check "MAC tab: buttons enabled" dump_has twofly-mac '^buttons|enabled'
+    check "MAC tab: marker on the tab (Steam missing)" dump_has twofly-mac '^marker|yes'
+    if [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ]; then
+        check "MAC tab: Rosetta 2 installed, no UNDO, macOS-managed reason" dump_has twofly-mac '^item|rosetta|Rosetta 2|installed|.*|-|Rosetta 2 is part of macOS'
+    else
+        check "MAC tab: Rosetta 2 not needed on Intel" dump_has twofly-mac '^item|rosetta|Rosetta 2|not_needed|'
+    fi
+    check "MAC tab: prefix ready with REMOVE" dump_has twofly-mac '^item|prefix|Windows environment|ready|Ready.*|REMOVE|'
+    check "MAC tab: Steam missing with INSTALL" dump_has twofly-mac '^item|steam|Steam for Windows|missing|Not installed|INSTALL|'
+    check "MAC tab: bundled informational, no buttons" dump_has twofly-mac '^item|bundled|Included in TwoFly.app|included|Included|-|'
+    check "a refresh request went exe -> watcher -> helper" grep -q 'prereqs: request [0-9-]*: refresh' "$ev/logs/launcher.log"
+    check "MAC tab screenshot" eval 'out="$(bmp_check "$ev/twofly-mac.bmp")" && note "      $out"'
+
+    # 2 reminders while Steam is missing
+    app_run twofly-host-nosteam host 8
+    check "HOST: reminder while Steam is missing" dump_has twofly-host-nosteam '^reminder|Steam lobbies need Windows Steam'
+    check "JOIN (open(1) start above): reminder while Steam is missing" dump_has twofly-join-open '^reminder|Steam lobbies need Windows Steam'
+    app_run twofly-games-nosteam games 8
+    check "GAMES: text dump written, no reminder" eval '[ -f "$ev/twofly-games-nosteam.bmp.txt" ] && ! grep -q "^reminder|" "$ev/twofly-games-nosteam.bmp.txt"'
+
+    # 3 INSTALL Steam from the MAC tab (fake installer), the real request round trip
+    app_run twofly-mac-install mac 25 "${fake[@]}" "TWOFLY_MAC_TEST_ACTION=install steam"
+    check "install steam: exit code 0" test $? = 0
+    check "install steam: request handled by the watcher" grep -q 'prereqs: request [0-9-]*: exit 0: Steam for Windows is installed' "$ev/logs/launcher.log"
+    check "install steam: steam.exe in the prefix" test -f "$steamdir/steam.exe"
+    check "install steam: state steam.installed_by_us=yes" test "$(st_get "$sup" steam.installed_by_us)" = yes
+    check "install steam: MAC tab shows it with UNDO" dump_has twofly-mac-install '^item|steam|Steam for Windows|installed|Installed by TwoFly|UNDO|'
+    check "install steam: no marker any more" dump_has twofly-mac-install '^marker|no'
+    check "install steam: TwoFly.exe logged the answer" eval 'grep -rq "mac: install steam finished: exit=0" "$t/data"'
+
+    # 4 reminders gone with Steam there
+    app_run twofly-host-steam host 8
+    check "HOST: no reminder with Steam" eval '[ -f "$ev/twofly-host-steam.bmp.txt" ] && ! grep -q "^reminder|" "$ev/twofly-host-steam.bmp.txt"'
+    app_run twofly-join-steam join 8
+    check "JOIN: no reminder with Steam" eval '[ -f "$ev/twofly-join-steam.bmp.txt" ] && ! grep -q "^reminder|" "$ev/twofly-join-steam.bmp.txt"'
+
+    # 5 UNDO Steam (TwoFly installed it): confirmed, removed, the rest of the prefix stays
+    app_run twofly-mac-undo mac 25 "${fake[@]}" "TWOFLY_MAC_TEST_ACTION=undo steam" TWOFLY_TEST_ANSWER=yes
+    check "undo steam: Steam folder removed" test ! -e "$steamdir"
+    check "undo steam: prefix still there" test -f "$sup/prefix/system.reg" -a -f "$sup/prefix/drive_c/TwoFly/TwoFly.exe"
+    check "undo steam: state steam.installed_by_us=no" test "$(st_get "$sup" steam.installed_by_us)" = no
+    check "undo steam: MAC tab offers INSTALL again" dump_has twofly-mac-undo '^item|steam|Steam for Windows|missing|Not installed|INSTALL|'
+
+    # 6 an install from an older dmg: a prefix with Steam, no prereqs.state -> Steam is theirs, never undone
+    sup2="$t/support-old"
+    mkdir -p "$sup2"
+    ditto "$sup/prefix" "$sup2/prefix"
+    mkdir -p "$sup2/prefix/drive_c/Program Files (x86)/Steam"
+    printf 'their own Steam\n' >"$sup2/prefix/drive_c/Program Files (x86)/Steam/steam.exe"
+    cp "$sup/bundled-exe.sha256" "$sup2/"
+    app_run twofly-mac-preexisting mac 25 TWOFLY_MAC_SUPPORT="$sup2" "${fake[@]}" "TWOFLY_MAC_TEST_ACTION=!undo steam" TWOFLY_TEST_ANSWER=yes
+    check "older install: steam.existed_before=yes" test "$(st_get "$sup2" steam.existed_before)" = yes
+    check "older install: Steam row without UNDO, with the reason" dump_has twofly-mac-preexisting '^item|steam|Steam for Windows|installed|Installed (already here before TwoFly)|-|Already here before TwoFly'
+    check "older install: a forced undo request is refused by the helper" grep -q 'prereqs: request [0-9-]*: exit 2: Steam was already here before TwoFly' "$ev/logs/launcher.log"
+    check "older install: their Steam is still there" test -f "$sup2/prefix/drive_c/Program Files (x86)/Steam/steam.exe"
+    check "older install: no reminder (Steam is there)" eval '! grep -q "^steam_ready|no" "$ev/twofly-mac-preexisting.bmp.txt"'
+
+    # 7 REMOVE the Windows environment: confirmed on the tab, removed by the launcher after TwoFly closed
+    app_run twofly-mac-remove mac 20 TWOFLY_MAC_SUPPORT="$sup2" "TWOFLY_MAC_TEST_ACTION=undo prefix" TWOFLY_TEST_ANSWER=yes
+    check "remove prefix: MAC tab showed KEEP while pending" dump_has twofly-mac-remove '^item|prefix|Windows environment|remove_pending|.*|KEEP|'
+    check "remove prefix: prefix gone after TwoFly closed" test ! -e "$sup2/prefix"
+    check "remove prefix: games folder untouched" test -f "$t/games/Wine Notepad/notepad.exe"
+    check "remove prefix: settings untouched" test -d "$t/data"
+    check "remove prefix: logged" grep -q "removed $sup2/prefix" "$ev/logs/launcher.log"
+    check "remove prefix: state remove_pending=no, Steam not claimed" test "$(st_get "$sup2" prefix.remove_pending)/$(st_get "$sup2" steam.installed_by_us)" = no/no
+    # Could a Windows program run a macOS script directly? Wine's "start /unix" (ShellExecute on a Unix path) is the
+    # usual candidate; record what it does here. Information only: TwoFly uses the watcher.
+    probe="$t/probe.sh"
+    printf '#!/bin/bash\ntouch "%s"\n' "$t/probe-ran" >"$probe"
+    chmod 755 "$probe"
+    WINEPREFIX="$sup/prefix" WINEDEBUG=-all limit 30 "$app/Contents/Resources/wine/bin/wine" start /wait /unix "$probe" >>"$ev/commands.log" 2>&1
+    pc=$?
+    sleep 5
+    if [ -e "$t/probe-ran" ]; then note "INFO  wine start /unix <script>: the script ran (exit $pc)"
+    else note "INFO  wine start /unix <script>: the script did not run (exit $pc)"; fi
+    ps -axo pid,command | grep -E 'Terminal|TextEdit|Xcode' | grep -v grep | sed 's/^/        open after start \/unix: /' | tee -a "$report" >/dev/null
+    cp "$sup/prereqs.state" "$ev/prereqs.state" 2>/dev/null
+    cp "$sup/prereqs/status.txt" "$ev/status.txt" 2>/dev/null
+    cp "$sup2/prereqs.state" "$ev/prereqs-older-install.state" 2>/dev/null
+fi
+
 # --- Without a window: Wine itself in the same prefix -------------------------------------------------------------
 wine="$app/Contents/Resources/wine/bin/wine"
 out="$(WINEPREFIX="$t/support/prefix" WINEDEBUG=-all limit 120 "$wine" cmd /c echo twofly-smoke-ok 2>>"$ev/commands.log" | tr -d '\r')"

@@ -1,24 +1,40 @@
 name: macOS dmg
 
-# TwoFly.dmg: the released TwoFly.exe plus a pinned Wine in TwoFly.app, built and smoke-tested on GitHub's macOS
-# runners. See macos/README.md.
+# TwoFly.dmg: TwoFly.exe plus a pinned Wine in TwoFly.app, built and smoke-tested on GitHub's macOS runners.
+# See macos/README.md.
+#   push to main, v* tags      -> the released TwoFly.exe (checked against twofly-manifest.txt), as before
+#   other pushes, pull requests -> TwoFly.exe built from these sources (macos/build-exe.sh, llvm-mingw, "-dev"),
+#                                 and the smoke test also checks the MAC tab, its reminders and its helper
+#   workflow_dispatch           -> input exe: release or source
 
 on:
   push:
-    branches: [main]
+    branches: [main, "feat/macos-*"]
     tags: ["v*"]
+  pull_request:
+    paths: ["macos/**", "src/**", "res/**", ".github/workflows/macos-dmg.yml", "VERSION"]
   workflow_dispatch:
     inputs:
       twofly_tag:
-        description: "TwoFly release to put in the dmg: latest, or a tag like v0.4.17"
+        description: "With exe=release: the TwoFly release to put in the dmg (latest, or a tag like v0.4.17)"
         required: false
         default: latest
+      exe:
+        description: "release (the released TwoFly.exe) or source (built from this ref)"
+        required: false
+        default: release
+        type: choice
+        options: [release, source]
   workflow_call:
     inputs:
       twofly_tag:
         type: string
         required: false
         default: latest
+      exe:
+        type: string
+        required: false
+        default: release
 
 permissions:
   contents: read
@@ -28,16 +44,68 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  prereqs-helper:
+    # Unit test of macos/macprereqs.sh with fakes (never installs Rosetta or Steam), on both kinds of Mac.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            name: apple-silicon
+          - runner: macos-15-intel
+            name: intel
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: macprereqs.sh unit test (macOS /bin/bash 3.2)
+        run: /bin/bash macos/test-prereqs.sh evidence
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: prereqs-helper-${{ matrix.name }}
+          path: evidence
+          if-no-files-found: warn
+
   build:
     runs-on: macos-15
     timeout-minutes: 30
+    outputs:
+      exe: ${{ steps.mode.outputs.exe }}
     env:
       TWOFLY_TAG: ${{ inputs.twofly_tag || 'latest' }}
     steps:
       - uses: actions/checkout@v4
 
+      - name: Which TwoFly.exe
+        id: mode
+        env:
+          INPUT_EXE: ${{ inputs.exe }}
+        run: |
+          case "$GITHUB_EVENT_NAME:$GITHUB_REF" in
+            push:refs/heads/main | push:refs/tags/v*) exe=release ;;
+            workflow_dispatch:* | workflow_call:*) exe="${INPUT_EXE:-release}" ;;
+            *) exe=source ;;
+          esac
+          case "$exe" in release | source) ;; *) echo "exe must be release or source, not $exe" >&2; exit 1 ;; esac
+          echo "exe=$exe" | tee -a "$GITHUB_OUTPUT"
+
       - name: Released TwoFly.exe (checked against twofly-manifest.txt)
+        if: steps.mode.outputs.exe == 'release'
         run: bash macos/fetch-twofly.sh "$TWOFLY_TAG" build/exe
+
+      - name: llvm-mingw cache
+        if: steps.mode.outputs.exe == 'source'
+        uses: actions/cache@v4
+        with:
+          path: build/llvm-mingw-cache
+          key: llvm-mingw-${{ hashFiles('macos/build-exe.sh') }}
+
+      - name: TwoFly.exe from these sources (llvm-mingw)
+        if: steps.mode.outputs.exe == 'source'
+        env:
+          LLVM_MINGW_CACHE: build/llvm-mingw-cache
+        run: bash macos/build-exe.sh build/exe
 
       - name: Wine download cache
         uses: actions/cache@v4
@@ -48,7 +116,9 @@ jobs:
       - name: Build TwoFly.dmg
         env:
           WINE_CACHE: build/wine-cache
-        run: bash macos/build-dmg.sh build/exe build
+        run: |
+          rm -rf build/exe/toolchain build/exe/obj build/exe/cache
+          bash macos/build-dmg.sh build/exe build
 
       - uses: actions/upload-artifact@v4
         with:
@@ -70,7 +140,7 @@ jobs:
           - runner: macos-15-intel  # Intel: Wine natively
             name: intel
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
 
@@ -80,6 +150,9 @@ jobs:
           path: dmg
 
       - name: Smoke test (TwoFly test mode, no focus, no update, no game started)
+        env:
+          # The released exe has no MAC tab yet; its checks run with an exe built from these sources.
+          TWOFLY_SMOKE_PREREQS: ${{ needs.build.outputs.exe == 'source' && '1' || '' }}
         run: bash macos/smoke-test.sh dmg/TwoFly.dmg evidence
 
       - uses: actions/upload-artifact@v4

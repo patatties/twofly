@@ -1,0 +1,522 @@
+#!/bin/bash
+# TwoFly for macOS: the prerequisites on the MAC tab (TwoFly.app/Contents/Resources/mac/macprereqs.sh).
+# Runs on the Mac side (not in Wine), with macOS's /bin/bash 3.2. TwoFly.exe never runs it itself: it writes a
+# request file that the watcher (started by TwoFly.sh) picks up. Contract and test switches: macos/README.md.
+#
+#   macprereqs.sh init                remember what is already on this Mac, before TwoFly changes anything
+#   macprereqs.sh status              write <support>/prereqs/status.txt and print it
+#   macprereqs.sh install <item>      rosetta | steam   (prefix: same as keep while a removal is pending)
+#   macprereqs.sh undo <item>         steam (only one TwoFly installed) | prefix (marks it for removal)
+#   macprereqs.sh keep <item>         prefix: cancel a pending removal
+#   macprereqs.sh watch <pid>         serve requests/ while <pid> runs (TwoFly.sh starts it)
+#   macprereqs.sh finish-remove       remove the prefix if a removal is pending (TwoFly.sh, while TwoFly.exe is closed)
+#   macprereqs.sh get <key>           one value from prereqs.state (for TwoFly.sh)
+#   macprereqs.sh fetch-steam <dir>   download Valve's installer to <dir> and check its pinned SHA-256 (never runs it)
+#
+# Items: rosetta (Rosetta 2, Apple Silicon only), prefix (TwoFly's Wine prefix), steam (Windows Steam in that prefix),
+# bundled (what TwoFly.app brings: Wine and TwoFly.exe; information only).
+#
+# prereqs.state (key=value) remembers per item whether it was there before TwoFly (existed_before) and whether TwoFly
+# installed it (installed_by_us). UNDO only ever removes what TwoFly installed itself.
+#
+# Exit codes: 0 done, 1 failed, 2 refused (not allowed / nothing TwoFly may do), 3 the download is not the pinned file.
+
+set -u
+
+# Valve's Windows Steam installer (the "Install Steam" button on store.steampowered.com/about links here). The
+# SHA-256 is pinned: a different file is refused, so a changed installer needs a TwoFly update. It is Authenticode
+# signed by Valve Corp.; Last-Modified 2024-05-20, 2380800 bytes.
+STEAM_URL="https://cdn.akamai.steamstatic.com/client/installer/SteamSetup.exe"
+STEAM_SHA256="7d3654531c32d941b8cae81c4137fc542172bfa9635f169cb392f245a0a12bcb"
+
+self="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
+here="$(dirname "$self")"
+support="${TWOFLY_MAC_SUPPORT:-$HOME/Library/Application Support/TwoFly}"
+logs="${TWOFLY_MAC_LOGS:-$HOME/Library/Logs/TwoFly}"
+prefix="$support/prefix"
+state="$support/prereqs.state"
+dir="$support/prereqs"
+reqdir="$dir/requests"
+log="$logs/launcher.log"
+wine_dir="${TWOFLY_MAC_WINE:-$here/../wine}"
+items="rosetta,prefix,steam,bundled"
+
+# Test switches, only with TWOFLY_PREREQ_TEST=1 (see macos/README.md).
+t=0
+[ "${TWOFLY_PREREQ_TEST:-}" = 1 ] && t=1
+tv() { [ "$t" = 1 ] && eval "printf '%s' \"\${$1:-}\""; }  # value of a test switch, "" outside test mode
+if [ "$t" = 1 ]; then
+    [ -n "$(tv TWOFLY_PREREQ_STEAM_URL)" ] && STEAM_URL="$(tv TWOFLY_PREREQ_STEAM_URL)"
+    [ -n "$(tv TWOFLY_PREREQ_STEAM_SHA256)" ] && STEAM_SHA256="$(tv TWOFLY_PREREQ_STEAM_SHA256)"
+fi
+
+mkdir -p "$logs" 2>/dev/null
+say() { printf '%s prereqs: %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >>"$log" 2>/dev/null; }
+info() { printf '%s\n' "$*"; say "$*"; }
+result() { printf 'result: %s\n' "$*"; say "result: $*"; }
+now() { date '+%Y-%m-%d %H:%M:%S'; }
+# Runs a command with a time limit (macOS has no timeout(1)).
+limit() { local s="$1"; shift; perl -e 'alarm shift @ARGV; exec @ARGV or die "exec: $!"' "$s" "$@"; }
+
+# --- prereqs.state ------------------------------------------------------------------------------------------------
+state_get() {
+    [ -f "$state" ] || return 0
+    awk -v k="$1" 'index($0, k "=") == 1 { v = substr($0, length(k) + 2); f = 1 } END { if (f) print v }' "$state"
+}
+# state_set key value [key value ...]: one atomic write (tmp file, then mv).
+state_set() {
+    local keys="" pairs="" tmp
+    while [ $# -ge 2 ]; do
+        keys="$keys $1"
+        pairs="$pairs$1=$2"$'\n'
+        shift 2
+    done
+    mkdir -p "$support" || return 1
+    tmp="$state.tmp.$$"
+    {
+        if [ -f "$state" ]; then
+            awk -v keys="$keys" 'BEGIN { n = split(keys, a, " "); for (i = 1; i <= n; i++) drop[a[i]] = 1 }
+                { e = index($0, "="); if (e > 0 && (substr($0, 1, e - 1) in drop)) next; print }' "$state"
+        fi
+        printf '%s' "$pairs"
+    } >"$tmp" && mv -f "$tmp" "$state"
+}
+
+# --- What is on this Mac ------------------------------------------------------------------------------------------
+apple_silicon() {
+    local a
+    a="$(tv TWOFLY_PREREQ_FAKE_ARCH)"
+    if [ -n "$a" ]; then [ "$a" = arm64 ]; return; fi
+    [ "$(/usr/sbin/sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ]
+}
+rosetta_present() {
+    local f
+    f="$(tv TWOFLY_PREREQ_FAKE_ROSETTA)"
+    if [ -n "$f" ]; then [ -e "$f" ]; return; fi
+    /usr/bin/arch -x86_64 /usr/bin/true 2>/dev/null || [ -e /Library/Apple/usr/share/rosetta/rosetta ]
+}
+prefix_ready() { [ -f "$prefix/.twofly-ready" ]; }
+# The Steam folder in the prefix ("" = none).
+steam_dir() {
+    local d
+    for d in "$prefix/drive_c/Program Files (x86)/Steam" "$prefix/drive_c/Program Files/Steam"; do
+        [ -f "$d/steam.exe" ] && { printf '%s' "$d"; return 0; }
+    done
+    return 1
+}
+steam_present() { steam_dir >/dev/null; }
+# The Windows path of a path inside drive_c.
+winpath() { printf 'C:%s' "$(printf '%s' "${1#"$prefix/drive_c"}" | tr '/' '\\')"; }
+# A Windows Steam of this prefix is running (its processes show their Windows path).
+steam_running() { ps -axo command 2>/dev/null | grep -i -e 'Steam\\steam\.exe' -e 'steamwebhelper' | grep -v grep >/dev/null; }
+prefix_size() {
+    local k
+    k="$(du -sk "$prefix" 2>/dev/null | cut -f1)"
+    [ -n "$k" ] || return 0
+    if [ "$k" -ge 1048576 ]; then awk -v k="$k" 'BEGIN { printf "%.1f GB", k / 1048576 }'
+    else printf '%s MB' "$(( (k + 1023) / 1024 ))"; fi
+}
+yn() { if "$@"; then printf yes; else printf no; fi; }
+
+# --- init: before TwoFly changes anything -------------------------------------------------------------------------
+# Records per item whether it is already here. Idempotent: what is recorded stays. Without a state file but with a
+# prefix (an older TwoFly.dmg), everything that is there counts as already here: TwoFly never claims it.
+cmd_init() {
+    local rec=() legacy=0
+    if [ -z "$(state_get init_done)" ] && [ -d "$prefix" ]; then
+        legacy=1
+        say "init: no $state yet, but a prefix from an older TwoFly.dmg: what is there counts as already here"
+    fi
+    if [ -z "$(state_get rosetta.existed_before)" ]; then
+        if apple_silicon; then rec+=(rosetta.existed_before "$(yn rosetta_present)")
+        else rec+=(rosetta.existed_before no); fi
+        rec+=(rosetta.installed_by_us no)
+    fi
+    if [ -z "$(state_get steam.existed_before)" ]; then
+        rec+=(steam.existed_before "$(yn steam_present)" steam.installed_by_us no)
+    fi
+    if [ -z "$(state_get prefix.existed_before)" ]; then
+        rec+=(prefix.existed_before "$(yn test -d "$prefix")" prefix.created_by_us yes prefix.remove_pending no)
+    fi
+    if [ -z "$(state_get init_done)" ]; then
+        rec+=(state_version 1 init_done "$(now)")
+        [ "$legacy" = 1 ] && rec+=(init_legacy_prefix yes)
+    fi
+    if [ ${#rec[@]} -gt 0 ]; then
+        state_set "${rec[@]}" || { say "init: cannot write $state"; return 1; }
+        say "init: recorded ${rec[*]}"
+    fi
+    return 0
+}
+
+# --- status.txt ---------------------------------------------------------------------------------------------------
+out=""
+kv() { out="$out$1=$2"$'\n'; }
+# item <id> title detail status status_text existed_before installed_by_us can_install can_undo attention reason
+#      [install_label] [undo_label] [undo_confirm]
+item() {
+    local p="$1."
+    kv "${p}title" "$2"; kv "${p}detail" "$3"; kv "${p}status" "$4"; kv "${p}status_text" "$5"
+    kv "${p}existed_before" "$6"; kv "${p}installed_by_us" "$7"; kv "${p}can_install" "$8"; kv "${p}can_undo" "$9"
+    kv "${p}attention" "${10}"; kv "${p}reason" "${11}"
+    kv "${p}install_label" "${12:-INSTALL}"; kv "${p}undo_label" "${13:-UNDO}"; kv "${p}undo_confirm" "${14:-}"
+}
+# The item a request is working on right now (set by the watcher): status "working" with this text.
+working_item="${PREREQ_WORKING_ITEM:-}"
+working_text="${PREREQ_WORKING_TEXT:-}"
+
+status_rosetta() {
+    local eb by title="Rosetta 2" detail="Apple's translator that lets the Intel build of Wine in TwoFly run on Apple Silicon."
+    eb="$(state_get rosetta.existed_before)"; by="$(state_get rosetta.installed_by_us)"
+    eb="${eb:-unknown}"; by="${by:-no}"
+    if ! apple_silicon; then
+        item rosetta "$title" "$detail" not_needed "Not needed on an Intel Mac" "$eb" "$by" no no no \
+            "Only Apple Silicon Macs need Rosetta 2."
+    elif rosetta_present; then
+        local text="Installed"
+        if [ "$by" = yes ]; then text="Installed by TwoFly; managed by macOS"
+        elif [ "$eb" = yes ]; then text="Installed (already on this Mac)"; fi
+        item rosetta "$title" "$detail" installed "$text" "$eb" "$by" no no no \
+            "Rosetta 2 is part of macOS; TwoFly cannot remove it."
+    else
+        item rosetta "$title" "$detail" missing "Missing: Wine needs it on Apple Silicon" "$eb" "$by" yes no yes \
+            "Rosetta 2 is part of macOS; TwoFly cannot remove it."
+    fi
+}
+
+status_prefix() {
+    local eb pending size title="Windows environment" steam_note=""
+    local detail="TwoFly's own Wine prefix (its C: drive) in ~/Library/Application Support/TwoFly/prefix."
+    eb="$(state_get prefix.existed_before)"; pending="$(state_get prefix.remove_pending)"
+    eb="${eb:-unknown}"
+    if [ "$pending" = yes ]; then
+        item prefix "$title" "$detail" remove_pending "Will be removed when TwoFly closes" "$eb" yes no yes yes \
+            "KEEP cancels the removal." INSTALL KEEP ""
+    elif [ -d "$prefix" ]; then
+        size="$(prefix_size)"
+        if steam_present; then
+            steam_note=" Windows Steam in it goes too, with every game installed through that Steam."
+        fi
+        item prefix "$title" "$detail" ready "Ready${size:+, $size}" "$eb" yes no yes no \
+            "" INSTALL REMOVE \
+            "Remove TwoFly's Windows environment${size:+ ($size)} when TwoFly closes?${steam_note} Your settings in ~/Documents/My Games/TwoFly and your games in ~/Games/TwoFly stay. The next start of TwoFly sets it up again (about a minute)."
+    else
+        item prefix "$title" "$detail" missing "Not set up; TwoFly sets it up when it starts" "$eb" yes no no no \
+            "TwoFly sets it up by itself when it starts."
+    fi
+}
+
+status_steam() {
+    local eb by err title="Steam for Windows"
+    local detail="Optional: Steam lobbies and the Steam list on JOIN. LAN and direct IP work without it. The macOS Steam app does not count."
+    eb="$(state_get steam.existed_before)"; by="$(state_get steam.installed_by_us)"; err="$(state_get steam.last_error)"
+    eb="${eb:-unknown}"; by="${by:-no}"
+    if steam_present; then
+        if [ "$by" = yes ] && [ "$eb" != yes ]; then
+            item steam "$title" "$detail" installed "Installed by TwoFly" "$eb" "$by" no yes no "" INSTALL UNDO \
+                "Remove the Windows Steam that TwoFly installed? Games you installed through this Steam are removed too. Your settings in ~/Documents/My Games/TwoFly and your games in ~/Games/TwoFly stay."
+        elif [ "$eb" = yes ]; then
+            item steam "$title" "$detail" installed "Installed (already here before TwoFly)" "$eb" "$by" no no no \
+                "Already here before TwoFly; TwoFly leaves it alone."
+        else
+            item steam "$title" "$detail" installed "Installed (not by TwoFly)" "$eb" "$by" no no no \
+                "Not installed by TwoFly; TwoFly leaves it alone."
+        fi
+    elif [ "$(state_get prefix.remove_pending)" = yes ]; then
+        item steam "$title" "$detail" missing "Not installed" "$eb" "$by" no no no \
+            "The Windows environment will be removed when TwoFly closes."
+    elif ! prefix_ready; then
+        item steam "$title" "$detail" missing "Not installed" "$eb" "$by" no no yes \
+            "TwoFly sets up its Windows environment first; start TwoFly again."
+    elif [ -n "$err" ]; then
+        item steam "$title" "$detail" error "Not installed: $err" "$eb" "$by" yes no yes ""
+    else
+        item steam "$title" "$detail" missing "Not installed" "$eb" "$by" yes no yes ""
+    fi
+}
+
+status_bundled() {
+    local wv
+    wv="$(head -n 1 "$here/../wine-version.txt" 2>/dev/null)"
+    item bundled "Included in TwoFly.app" \
+        "${wv:-Wine} (with MoltenVK and GStreamer) and TwoFly.exe come with the app; nothing to install." \
+        included "Included" no no no no no "Part of TwoFly.app: deleting the app removes it."
+}
+
+cmd_status() {
+    local i st
+    out=""
+    kv version 1
+    kv updated "$(date +%s)"
+    kv items "$items"
+    status_rosetta; status_prefix; status_steam; status_bundled
+    kv steam_ready "$(yn steam_present)"
+    if [ -n "$working_item" ]; then
+        # The request that is running: its item shows "working", without buttons.
+        out="$(printf '%s' "$out" | awk -v p="$working_item." -v txt="$working_text" '
+            index($0, p "status=") == 1 { print p "status=working"; next }
+            index($0, p "status_text=") == 1 { print p "status_text=" txt; next }
+            index($0, p "can_install=") == 1 { print p "can_install=no"; next }
+            index($0, p "can_undo=") == 1 { print p "can_undo=no"; next }
+            { print }')"$'\n'
+    fi
+    mkdir -p "$dir" || return 1
+    st="$dir/status.txt.tmp.$$"
+    printf '%s' "$out" >"$st" && mv -f "$st" "$dir/status.txt" || { say "status: cannot write $dir/status.txt"; return 1; }
+    printf '%s' "$out"
+}
+
+# --- Rosetta 2 ----------------------------------------------------------------------------------------------------
+install_rosetta() {
+    if ! apple_silicon; then result "Rosetta 2 is not needed on an Intel Mac."; return 0; fi
+    if rosetta_present; then result "Rosetta 2 is already installed."; return 0; fi
+    info "Installing Rosetta 2 (macOS asks for your password)"
+    local f
+    f="$(tv TWOFLY_PREREQ_FAKE_ROSETTA)"
+    if [ -n "$f" ]; then
+        [ "$(tv TWOFLY_PREREQ_FAKE_ROSETTA_FAIL)" = 1 ] || touch "$f"
+    else
+        /usr/bin/osascript -e 'do shell script "/usr/sbin/softwareupdate --install-rosetta --agree-to-license" with administrator privileges' >>"$log" 2>&1
+    fi
+    if rosetta_present; then
+        state_set rosetta.installed_by_us yes rosetta.installed_at "$(now)"
+        result "Rosetta 2 is installed."
+        return 0
+    fi
+    result "Rosetta 2 could not be installed. In Terminal: softwareupdate --install-rosetta"
+    return 1
+}
+
+# --- Steam --------------------------------------------------------------------------------------------------------
+# Downloads Valve's installer to <dir>/SteamSetup.exe and checks the pinned SHA-256. Never runs it.
+fetch_steam() {
+    local to="$1" got
+    mkdir -p "$to" || return 1
+    info "Downloading $STEAM_URL"
+    if ! curl -fsSL --retry 3 --connect-timeout 15 --max-time 300 -o "$to/SteamSetup.exe.part" "$STEAM_URL" 2>>"$log"; then
+        rm -f "$to/SteamSetup.exe.part"
+        result "Could not download the Steam installer from Valve. Check the internet connection and try again."
+        return 1
+    fi
+    got="$(shasum -a 256 "$to/SteamSetup.exe.part" | cut -d' ' -f1)"
+    if [ "$got" != "$STEAM_SHA256" ]; then
+        rm -f "$to/SteamSetup.exe.part"
+        say "Steam installer SHA-256 $got, expected $STEAM_SHA256 ($STEAM_URL)"
+        result "Valve's Steam installer has changed (SHA-256 $got), so TwoFly does not run it. Update TwoFly, or install Steam yourself."
+        return 3
+    fi
+    mv -f "$to/SteamSetup.exe.part" "$to/SteamSetup.exe"
+    info "Steam installer SHA-256 $got matches"
+    return 0
+}
+
+install_steam() {
+    local tmp code d
+    if steam_present; then result "Steam is already installed."; return 0; fi
+    if [ "$(state_get prefix.remove_pending)" = yes ]; then
+        result "The Windows environment will be removed when TwoFly closes; KEEP it first."; return 2
+    fi
+    if ! prefix_ready; then result "TwoFly's Windows environment is not set up yet; start TwoFly again."; return 2; fi
+    tmp="$(mktemp -d "${TMPDIR:-/tmp}/twofly-steam.XXXXXX")" || { result "No temporary folder for the download."; return 1; }
+    fetch_steam "$tmp"
+    code=$?
+    if [ "$code" != 0 ]; then
+        rm -rf "$tmp"
+        state_set steam.last_error "$( [ "$code" = 3 ] && echo "Valve's installer changed; update TwoFly" || echo "download failed")"
+        return "$code"
+    fi
+    info "Running the Steam installer silently in TwoFly's Windows environment"
+    if [ "$(tv TWOFLY_PREREQ_FAKE_STEAM_RUN)" = 1 ]; then
+        d="$prefix/drive_c/Program Files (x86)/Steam"
+        mkdir -p "$d" && printf 'fake steam\n' >"$d/steam.exe" && printf 'fake uninstall\n' >"$d/uninstall.exe"
+    else
+        # Wait for the installer itself (not wineserver -w: TwoFly.exe runs in the same Wine). At most 10 minutes.
+        WINEPREFIX="$prefix" WINEDEBUG="${WINEDEBUG:--all}" limit 600 "$wine_dir/bin/wine" "$tmp/SteamSetup.exe" /S >>"$log" 2>&1
+        info "Steam installer ended with $?"
+    fi
+    rm -rf "$tmp"
+    if steam_present; then
+        state_set steam.installed_by_us yes steam.installed_at "$(now)" steam.last_error ""
+        result "Steam for Windows is installed in TwoFly's Windows environment."
+        return 0
+    fi
+    state_set steam.last_error "the installer did not finish"
+    result "The Steam installer ended, but Steam is not there. See ~/Library/Logs/TwoFly/launcher.log"
+    return 1
+}
+
+undo_steam() {
+    local d eb by u
+    eb="$(state_get steam.existed_before)"; by="$(state_get steam.installed_by_us)"
+    if ! d="$(steam_dir)"; then result "Steam is not installed."; return 0; fi
+    if [ "$eb" = yes ]; then result "Steam was already here before TwoFly; TwoFly leaves it alone."; return 2; fi
+    if [ "$by" != yes ]; then result "Steam was not installed by TwoFly; TwoFly leaves it alone."; return 2; fi
+    if steam_running; then result "Steam is running. Quit Steam first, then try again."; return 2; fi
+    info "Removing the Windows Steam that TwoFly installed: $d"
+    if [ "$(tv TWOFLY_PREREQ_FAKE_STEAM_RUN)" != 1 ] && [ -f "$d/uninstall.exe" ]; then
+        # _?= keeps the NSIS uninstaller in place, so wine returns when it is done.
+        u="$(winpath "$d")"
+        WINEPREFIX="$prefix" WINEDEBUG="${WINEDEBUG:--all}" limit 300 "$wine_dir/bin/wine" "$u\\uninstall.exe" /S "_?=$u" >>"$log" 2>&1
+        info "Steam uninstaller ended with $?"
+    fi
+    rm -rf "$d"
+    if [ -e "$d" ]; then result "Steam could not be removed completely: $d"; return 1; fi
+    state_set steam.installed_by_us no steam.installed_at "" steam.removed_at "$(now)" steam.last_error ""
+    result "The Windows Steam that TwoFly installed is removed."
+    return 0
+}
+
+# --- The prefix ---------------------------------------------------------------------------------------------------
+undo_prefix() {
+    if [ ! -d "$prefix" ]; then result "There is no Windows environment to remove."; return 0; fi
+    state_set prefix.remove_pending yes prefix.remove_asked_at "$(now)"
+    result "TwoFly's Windows environment will be removed when TwoFly closes. KEEP cancels that."
+}
+keep_prefix() {
+    state_set prefix.remove_pending no
+    result "TwoFly's Windows environment stays."
+}
+
+# Removes the prefix when a removal is pending. Only TwoFly.sh calls this, while TwoFly.exe is closed.
+cmd_finish_remove() {
+    local games_link had_steam
+    [ "$(state_get prefix.remove_pending)" = yes ] || return 0
+    case "$prefix" in */prefix) ;; *) say "finish-remove: unexpected prefix path $prefix"; return 1 ;; esac
+    if [ -L "$prefix" ]; then say "finish-remove: $prefix is a symlink; not removed"; return 1; fi
+    if [ ! -d "$prefix" ]; then
+        state_set prefix.remove_pending no
+        return 0
+    fi
+    had_steam="$(yn steam_present)"
+    say "removing TwoFly's Windows environment $prefix ($(prefix_size)), as asked on the MAC tab"
+    [ -x "$wine_dir/bin/wineserver" ] && WINEPREFIX="$prefix" "$wine_dir/bin/wineserver" -k >>"$log" 2>&1
+    # C:\TwoFly\Games is normally a symlink to ~/Games/TwoFly. A real folder there holds a player's games: keep it.
+    games_link="$prefix/drive_c/TwoFly/Games"
+    if [ -d "$games_link" ] && [ ! -L "$games_link" ]; then
+        local keep="$support/Kept from the Windows environment $(date '+%Y-%m-%d %H%M%S')"
+        mkdir -p "$keep" && mv "$games_link" "$keep/Games" && say "kept the games folder in $keep"
+    fi
+    rm -rf "$prefix"
+    if [ -e "$prefix" ]; then
+        say "finish-remove: $prefix could not be removed completely"
+        return 1
+    fi
+    # Steam (any Steam) went with the prefix. What existed before referred to that prefix; a new prefix starts empty.
+    state_set prefix.remove_pending no prefix.removed_at "$(now)" prefix.existed_before no \
+        steam.installed_by_us no steam.installed_at "" steam.existed_before no steam.last_error "" \
+        steam.removed_with_prefix "$( [ "$had_steam" = yes ] && now || printf no)"
+    rm -f "$support/bundled-exe.sha256"
+    say "removed $prefix; the next start of TwoFly sets it up again"
+    return 0
+}
+
+# --- One command --------------------------------------------------------------------------------------------------
+run_cmd() {
+    local verb="$1" what="${2:-}"
+    case "$verb:$what" in
+        install:rosetta) install_rosetta ;;
+        install:steam) install_steam ;;
+        install:prefix)
+            if [ "$(state_get prefix.remove_pending)" = yes ]; then keep_prefix
+            else result "TwoFly sets up its Windows environment by itself when it starts."; return 2; fi ;;
+        undo:rosetta) result "Rosetta 2 is part of macOS; TwoFly cannot remove it."; return 2 ;;
+        undo:steam) undo_steam ;;
+        undo:prefix) undo_prefix ;;
+        keep:prefix) keep_prefix ;;
+        install:bundled | undo:bundled) result "Part of TwoFly.app: deleting the app removes it."; return 2 ;;
+        keep:*) result "Nothing to keep for $what."; return 2 ;;
+        *) result "Unknown request: $verb $what"; return 2 ;;
+    esac
+}
+
+# --- The watcher: requests from TwoFly.exe ------------------------------------------------------------------------
+last_beat=0
+beat() {
+    local n
+    n="$(date +%s)"
+    [ "$((n - last_beat))" -ge 2 ] || return 0
+    last_beat="$n"
+    printf '%s\n' "$n" >"$dir/watcher.alive.tmp" && mv -f "$dir/watcher.alive.tmp" "$dir/watcher.alive"
+}
+
+handle() {
+    local f="$1" id line verb what extra code msg reqlog cpid
+    id="$(basename "$f" .req)"
+    case "$id" in '' | *[!A-Za-z0-9._-]*) say "request with an unusable name ignored: $f"; rm -f "$f"; return ;; esac
+    mv -f "$f" "$reqdir/$id.work" 2>/dev/null || return 0  # claimed: never twice
+    line="$(head -n 1 "$reqdir/$id.work" | tr -d '\r')"
+    reqlog="$reqdir/$id.log"
+    : >"$reqlog"
+    set -f
+    # shellcheck disable=SC2086
+    set -- $line
+    set +f
+    verb="${1:-}"; what="${2:-}"; extra="${3:-}"
+    say "request $id: $line"
+    code=0
+    local valid=0
+    case "$verb" in
+        install | undo | keep) case ",$items," in *",$what,"*) [ -z "$extra" ] && [ -n "$what" ] && valid=1 ;; esac ;;
+    esac
+    if [ "$verb" = refresh ] && [ -z "$what" ]; then
+        msg="Status refreshed."
+        printf 'result: %s\n' "$msg" >>"$reqlog"
+    elif [ "$valid" = 0 ]; then
+        code=2
+        msg="Unknown request: $line"
+        printf 'result: %s\n' "$msg" >>"$reqlog"
+        say "request $id: refused, unknown"
+    else
+        local text="Working..."
+        case "$verb" in install) text="Installing..." ;; undo) text="Removing..." ;; keep) text="Keeping..." ;; esac
+        PREREQ_WORKING_ITEM="$what" PREREQ_WORKING_TEXT="$text" /bin/bash "$self" status >/dev/null 2>&1
+        /bin/bash "$self" "$verb" "$what" >>"$reqlog" 2>&1 &
+        cpid=$!
+        while kill -0 "$cpid" 2>/dev/null; do beat; sleep 0.5; done
+        wait "$cpid"
+        code=$?
+        msg="$(grep '^result: ' "$reqlog" | tail -n 1 | cut -c9-)"
+        [ -n "$msg" ] || msg="$( [ "$code" = 0 ] && echo Done. || echo "Failed (exit $code); see ~/Library/Logs/TwoFly/launcher.log")"
+    fi
+    cmd_status >/dev/null
+    printf 'exit=%s\nmessage=%s\n' "$code" "$msg" >"$reqdir/$id.done.tmp" && mv -f "$reqdir/$id.done.tmp" "$reqdir/$id.done"
+    rm -f "$reqdir/$id.work"
+    say "request $id: exit $code: $msg"
+}
+
+cmd_watch() {
+    local pid="${1:?pid}" f
+    mkdir -p "$reqdir" || { say "watcher: cannot create $reqdir"; return 1; }
+    # Whatever a previous session left behind is not run.
+    rm -f "$reqdir"/* 2>/dev/null
+    say "watcher: started (pid $$) for pid $pid"
+    last_beat=0
+    beat
+    while kill -0 "$pid" 2>/dev/null; do
+        beat
+        for f in "$reqdir"/*.req; do
+            [ -e "$f" ] || break
+            handle "$f"
+        done
+        sleep 0.5
+    done
+    rm -f "$dir/watcher.alive"
+    say "watcher: stopped (pid $pid has ended)"
+}
+
+# --- Main ---------------------------------------------------------------------------------------------------------
+cmd="${1:-}"
+[ $# -gt 0 ] && shift
+case "$cmd" in
+    init) cmd_init ;;
+    status) cmd_status ;;
+    install | undo | keep) run_cmd "$cmd" "${1:-}" ;;
+    watch) cmd_watch "${1:-}" ;;
+    finish-remove) cmd_finish_remove ;;
+    get) state_get "${1:?key}" ;;
+    fetch-steam) fetch_steam "${1:?dir}" ;;
+    *)
+        echo "usage: macprereqs.sh init | status | install|undo|keep <item> | watch <pid> | finish-remove | get <key> | fetch-steam <dir>" >&2
+        exit 64
+        ;;
+esac

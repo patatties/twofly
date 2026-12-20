@@ -23,6 +23,48 @@ The first start sets up a Windows environment for TwoFly (a Wine prefix). That t
 and TwoFly opens by itself when it is ready. A Finder window opens on your games folder. Every next start is quick
 and silent.
 
+## The MAC tab
+
+On a Mac TwoFly has an extra tab, **MAC**, with everything it needs on this Mac and what it put there:
+
+| Item | INSTALL | UNDO |
+| --- | --- | --- |
+| **Rosetta 2** (Apple Silicon only) | when missing; macOS asks for your password | never: Rosetta 2 is part of macOS and cannot be removed safely |
+| **Windows environment** (the Wine prefix, `~/Library/Application Support/TwoFly/prefix`) | TwoFly sets it up by itself | **REMOVE**, after a confirmation: it goes when TwoFly closes (after games started from it have ended); **KEEP** cancels. The next start sets it up again |
+| **Steam for Windows** (optional, for Steam lobbies; LAN and direct IP work without it) | downloads Valve's installer, checks its pinned SHA-256 and runs it silently in the prefix | only when TwoFly installed it; asks first, and games installed through that Steam go too |
+| **Included in TwoFly.app** (Wine, MoltenVK, GStreamer, TwoFly.exe) | - | deleting the app removes it |
+
+While Steam for Windows is not set up, JOIN and HOST say so in one line, and the MAC tab has a dot. GAMES does not:
+LAN and offline play work without Steam.
+
+**What was here before.** At its first start (before it changes anything) TwoFly writes down what is already on this
+Mac in `~/Library/Application Support/TwoFly/prereqs.state`, and later what it installed itself. UNDO only removes
+what TwoFly installed: a Rosetta 2 or a Steam that was already there stays, and so does a Steam you installed in the
+prefix yourself. An install from an older TwoFly.dmg (a prefix but no `prereqs.state`) counts everything in it as
+already there. The buttons never touch `~/Documents/My Games/TwoFly` or `~/Games/TwoFly`.
+
+`prereqs.state` (key=value): `init_done`, `rosetta.existed_before`, `rosetta.installed_by_us`,
+`prefix.existed_before`, `prefix.remove_pending`, `steam.existed_before`, `steam.installed_by_us`,
+`steam.installed_at`, `steam.last_error`, and a few timestamps. When the prefix is removed, Steam went with it:
+`steam.*` start over for the new prefix.
+
+How the Windows exe asks the Mac: through files and a watcher. (Wine 11.23's `start /unix <script>` does run a macOS
+script from a Windows program, on both kinds of runner; the smoke test records it. TwoFly does not use it: the script
+would run inside Wine's environment, give no exit code or progress back to the exe, and could not do the prefix
+removal that has to wait until TwoFly.exe has closed.) The launcher runs `Contents/Resources/mac/macprereqs.sh watch <pid>` next to TwoFly.exe. In
+`~/Library/Application Support/TwoFly/prereqs` TwoFly.exe reads `status.txt` (written only by the helper) and writes
+`requests/<id>.req` with one line (`refresh`, `install <item>`, `undo <item>`, `keep <item>`); the watcher runs the
+helper, writes `<id>.log`, rewrites `status.txt` and then `<id>.done` (`exit=<code>`, `message=<text>`), and touches
+`watcher.alive` every 2 s. Without a fresh `watcher.alive` the tab says the helper is not running. Requests left from
+an earlier session are dropped, not run. Everything goes to `~/Library/Logs/TwoFly/launcher.log` too.
+
+Helper test switches (only with `TWOFLY_PREREQ_TEST=1`): `TWOFLY_PREREQ_FAKE_ARCH=arm64|x86_64`,
+`TWOFLY_PREREQ_FAKE_ROSETTA=<file>` (exists = installed; installing creates it, `TWOFLY_PREREQ_FAKE_ROSETTA_FAIL=1`
+makes that fail), `TWOFLY_PREREQ_FAKE_STEAM_RUN=1` (a fake `steam.exe` instead of running the installer),
+`TWOFLY_PREREQ_STEAM_URL` and `TWOFLY_PREREQ_STEAM_SHA256` (another installer and pin). `macos/test-prereqs.sh` tests
+the helper with these; `macos/smoke-test.sh` with `TWOFLY_SMOKE_PREREQS=1` tests the tab, its requests and the
+reminders in the real app.
+
 ## Where your games go
 
 Put your Windows game folders in **`~/Games/TwoFly`** (the folder `Games` in your home folder, then `TwoFly`), one
@@ -41,9 +83,11 @@ TwoFly looks two folders deep, and each game becomes a card on GAMES. After addi
 | The Windows environment ("C:" drive) | `~/Library/Application Support/TwoFly/prefix` |
 | TwoFly.exe (updates itself there, as on Windows) | `~/Library/Application Support/TwoFly/prefix/drive_c/TwoFly` |
 | Launcher and Wine messages | `~/Library/Logs/TwoFly/launcher.log` |
+| What was here before TwoFly, and what it installed (MAC tab) | `~/Library/Application Support/TwoFly/prereqs.state` |
 
-To start over completely, quit TwoFly and delete `~/Library/Application Support/TwoFly`. Your games and your settings in
-Documents stay.
+To remove what TwoFly put on this Mac: on the MAC tab UNDO the Steam it installed and REMOVE the Windows environment,
+close TwoFly, then delete TwoFly.app and `~/Library/Application Support/TwoFly` (or, to start over completely, quit
+TwoFly and delete that folder). Your games and your settings in Documents stay.
 
 ## How it works
 
@@ -71,6 +115,8 @@ later; the license, the authors and where to get the source are in `TwoFly.app/C
 
 - **Steam**: Steam lobbies (hosting and joining through Steam, the Steam column on JOIN) need the Windows Steam client
   running in the same Wine prefix; the macOS Steam app does not count. LAN and direct-IP play do not need Steam.
+  INSTALL on the MAC tab puts it there. Valve's installer is pinned by SHA-256 (`macos/macprereqs.sh`); when Valve
+  changes it, INSTALL refuses with a message until TwoFly is updated. Steam updates itself inside the prefix after that.
 - **Games**: every game runs in Wine. Whether a game works on a Mac depends on Wine, not on TwoFly; the
   [Wine AppDB](https://appdb.winehq.org) is a good place to look. Games using DirectX 10/11/12 or anti-cheat are the
   most likely to have trouble.
@@ -87,5 +133,6 @@ later; the license, the authors and where to get the source are in `TwoFly.app/C
 On a Mac (or GitHub Actions, `.github/workflows/macos-dmg.yml`):
 
     macos/fetch-twofly.sh latest build/exe      # the released TwoFly.exe, checked against twofly-manifest.txt
+    macos/build-exe.sh build/exe                # or: TwoFly.exe from these sources (llvm-mingw, version X.Y.Z-dev)
     macos/build-dmg.sh build/exe build           # -> build/TwoFly.dmg
     macos/smoke-test.sh build/TwoFly.dmg build/evidence

@@ -31,6 +31,7 @@
 #include "gameupdate.h"
 #include "games.h"
 #include "join.h"
+#include "mac.h"
 #include "modfolder.h"
 #include "rescan.h"
 #include "resource.h"
@@ -63,12 +64,13 @@ const wchar_t* const kFeatures[] = {
 
 // ---------------------------------------------------------------- state
 
-enum Screen { kSplash, kGames, kJoin, kHost, kSettings };
+enum Screen { kSplash, kGames, kJoin, kHost, kSettings, kMac };
 enum Action {
     kNone, kAccept, kTabGames, kTabJoin, kTabHost, kTabSettings, kPlay, kSettingsGame, kUpdateGame, kFilter, kSource,
     kRow, kJoinBtn, kRefresh, kFavBtn, kAddrBtn, kHostPick, kHostGo, kCheckUpdate, kDoUpdate, kLogPick, kLogDefault,
     kLogOpen, kSend, kSortCol, kFilterMenu, kToggle, kClearFilters, kModInstall, kModRemove, kHideRun, kOpenGames,
-    kCheckGames, kNotes, kOwnNotes, kCheckOne, kFpsToggle, kGamesView
+    kCheckGames, kNotes, kOwnNotes, kCheckOne, kFpsToggle, kGamesView,
+    kTabMac, kMacInstall, kMacUndo, kMacRefresh
 };
 
 constexpr UINT WM_STEAMLINE = WM_APP + 1;    // LPARAM std::string*
@@ -84,10 +86,11 @@ constexpr UINT WM_GAMEUPDPROG = WM_APP + 10; // LPARAM GameUpd* (percent)
 constexpr UINT WM_FOLDER = WM_APP + 11;      // something changed in the games folder
 constexpr UINT WM_SCANNED = WM_APP + 12;     // LPARAM Scanned*
 constexpr UINT WM_MODPLAN = WM_APP + 13;     // LPARAM ModPlan*
+constexpr UINT WM_MACDONE = WM_APP + 14;     // LPARAM MacDone* (the macOS helper answered a request)
 
 // Timers: 1 screenshot, 2 the running time, 3 repaint after a burst of rows, and for the games folder:
 constexpr UINT_PTR kTimerHourly = 4, kTimerFolder = 5, kTimerApply = 6, kTimerPlan = 7, kTimerTestPlay = 8,
-    kTimerCheck = 9, kTimerTestNotes = 10, kTimerFps = 11;
+    kTimerCheck = 9, kTimerTestNotes = 10, kTimerFps = 11, kTimerMac = 12, kTimerMacTest = 13;
 
 enum ControlId {
     IDC_H_NAME = 200, IDC_H_MAP, IDC_H_TYPE, IDC_H_MAX, IDC_H_PASS, IDC_H_WHO, IDC_H_NET,
@@ -130,6 +133,18 @@ HBITMAP g_head;
 HFONT g_fTitle, g_fTab, g_fCard, g_fBody, g_fSmall, g_fButton, g_fBig, g_fSerif, g_fSerifBold, g_fCourier,
     g_fSerifU, g_fLink;
 HBRUSH g_brEdit, g_brBg;
+
+// The MAC tab (macOS only, TWOFLY_MAC=1; mac.h): the last status.txt, and the request that is running.
+struct MacResult {
+    std::string verb, item, message;
+    bool timedOut;
+    int exitCode;
+};
+bool g_macOn = false;
+mac::Snapshot g_mac;
+bool g_macBusy = false, g_macRefreshing = false;
+std::string g_macWorkId, g_macWorkItem, g_macProgress, g_macMsg;
+ULONGLONG g_macMsgUntil = 0;
 
 std::wstring g_folder;
 std::vector<games::Game> g_games;
@@ -280,6 +295,123 @@ bool AskYesNo(const std::wstring& text, const wchar_t* title, UINT icon) {
 }
 
 std::string RowId(const Row& r) { return r.game + "|" + r.key; }
+
+// ---------------------------------------------------------------- MAC tab: requests to the macOS helper (mac.h)
+
+std::string MacReminder() { return g_macOn ? mac::ReminderFor(g_mac) : std::string(); }
+
+void MacSay(const std::string& text) {
+    g_macMsg = text;
+    g_macMsgUntil = GetTickCount64() + 15000;
+}
+
+// Reads status.txt and the heartbeat again; repaints only when something is different.
+void MacReload() {
+    mac::Snapshot s = mac::Load();
+    const bool same = s.raw == g_mac.raw && s.alive == g_mac.alive && s.ok == g_mac.ok && s.error == g_mac.error;
+    g_mac = std::move(s);
+    if (!same) InvalidateRect(g_wnd, nullptr, FALSE);
+}
+
+// Sends one request and waits for its .done on a thread; the answer comes back as WM_MACDONE.
+bool MacSend(const std::string& verb, const std::string& item) {
+    const std::string id = mac::Send(item.empty() ? verb : verb + " " + item);
+    if (id.empty()) {
+        MacSay("Could not write the request for the macOS helper");
+        return false;
+    }
+    util::Log("mac: request " + id + ": " + verb + (item.empty() ? "" : " " + item));
+    if (verb != "refresh") g_macBusy = true, g_macWorkId = id, g_macWorkItem = item, g_macProgress.clear();
+    HWND wnd = g_wnd;
+    std::thread([wnd, id, verb, item] {
+        auto* r = new MacResult{verb, item, "", false, -1};
+        r->timedOut = !mac::WaitDone(id, verb == "refresh" ? 30000 : 30 * 60000, &r->exitCode, &r->message);
+        if (!PostMessageW(wnd, WM_MACDONE, 0, (LPARAM)r)) delete r;
+    }).detach();
+    return true;
+}
+
+// Asks the helper to write status.txt again. user = the REFRESH button: also say so.
+void MacRefresh(bool user) {
+    MacReload();
+    if (g_macRefreshing || g_macBusy) return;
+    if (!g_mac.alive) {
+        if (user) MacSay("The macOS helper is not running. Restart TwoFly.");
+        return;
+    }
+    g_macRefreshing = true;
+    if (!MacSend("refresh", "")) g_macRefreshing = false;
+    else if (user) MacSay("Refreshing...");
+}
+
+// install / undo / keep an item. force = a test only: ask even when status.txt does not offer it (the helper decides).
+void MacDo(const std::string& verb, const std::string& item, bool force) {
+    const mac::Item* it = nullptr;
+    for (const auto& i : g_mac.items)
+        if (i.id == item) it = &i;
+    const bool known = verb == "install" || verb == "undo" || verb == "keep";
+    if (!known || !it) {
+        MacSay("Nothing to do");
+        util::Log("mac: not sent: " + verb + " " + item + " (unknown)");
+        return;
+    }
+    const bool offered = verb == "install" ? it->canInstall : it->canUndo;
+    if (g_macBusy) return;
+    if (!force && !g_mac.alive) {
+        MacSay("The macOS helper is not running. Restart TwoFly.");
+        return;
+    }
+    if (!force && !offered) {
+        MacSay(it->reason.empty() ? "Not available" : it->reason);
+        util::Log("mac: not sent: " + verb + " " + item + " (not offered)");
+        return;
+    }
+    if (verb == "undo" && !it->undoConfirm.empty()) {
+        const bool test = Env(L"TWOFLY_TESTMODE") == L"1";
+        const bool yes = test ? Env(L"TWOFLY_TEST_ANSWER") == L"yes" : AskYesNo(W(it->undoConfirm), L"TwoFly", MB_ICONQUESTION);
+        if (!yes) {
+            MacSay("Nothing was changed");
+            util::Log("mac: " + verb + " " + item + " declined");
+            return;
+        }
+    }
+    MacSend(verb, item);
+    InvalidateRect(g_wnd, nullptr, FALSE);
+}
+
+void MacFinished(MacResult* raw) {
+    std::unique_ptr<MacResult> r(raw);
+    const bool refresh = r->verb == "refresh";
+    if (refresh) g_macRefreshing = false;
+    else g_macBusy = false, g_macWorkItem.clear(), g_macProgress.clear();
+    MacReload();
+    std::string text = r->message;
+    if (r->timedOut) text = "The macOS helper did not answer";
+    else if (text.empty()) text = r->exitCode == 0 ? "Done" : "Failed (exit " + std::to_string(r->exitCode) + ")";
+    util::Log("mac: " + r->verb + (r->item.empty() ? "" : " " + r->item) + " finished: exit=" +
+              std::to_string(r->exitCode) + " " + text);
+    if (!refresh) {
+        MacSay(text);
+        MacRefresh(false);  // after every action: a fresh look at everything
+    } else if (g_macMsg == "Refreshing...") {
+        MacSay(r->timedOut ? text : "Up to date");
+    }
+    InvalidateRect(g_wnd, nullptr, FALSE);
+}
+
+// Every 2 s: the helper's files, and the last line of the log of the running request.
+void MacTick() {
+    MacReload();
+    if (g_macBusy && !g_macWorkId.empty()) {
+        const std::string tail = mac::LogTail(g_macWorkId);
+        if (tail != g_macProgress) g_macProgress = tail, InvalidateRect(g_wnd, nullptr, FALSE);
+    }
+    if (g_macMsgUntil && GetTickCount64() > g_macMsgUntil) {
+        g_macMsgUntil = 0;
+        g_macMsg.clear();
+        InvalidateRect(g_wnd, nullptr, FALSE);
+    }
+}
 
 // ---------------------------------------------------------------- Steam worker process
 
@@ -995,15 +1127,29 @@ void PaintBand(HDC dc, const RECT& cr) {
     struct T { const wchar_t* label; Screen s; Action a; };
     int joinCount = (int)g_lobbies.size();
     for (const auto& r : g_servers) joinCount += r.source == servers::kLan;
-    for (T t : {T{L"GAMES", kGames, kTabGames}, T{L"JOIN", kJoin, kTabJoin}, T{L"HOST", kHost, kTabHost},
-                T{L"SETTINGS", kSettings, kTabSettings}}) {
+    std::vector<T> tabs = {T{L"GAMES", kGames, kTabGames}, T{L"JOIN", kJoin, kTabJoin}, T{L"HOST", kHost, kTabHost},
+                           T{L"SETTINGS", kSettings, kTabSettings}};
+    if (g_macOn) tabs.push_back(T{L"MAC", kMac, kTabMac});
+    for (T t : tabs) {
         std::wstring label = t.label;
         if (t.s == kJoin && joinCount) label += L"  " + std::to_wstring(joinCount);
-        int tw = TextWidth(dc, label, g_fTab) + S(32);
+        const bool dot = t.s == kMac && g_mac.attention;  // something on the MAC tab wants a look
+        int tw = TextWidth(dc, label, g_fTab) + S(32) + (dot ? S(14) : 0);
         RECT r = Rc(x, S(14), x + tw, S(50));
         bool on = g_screen == t.s;
         Round(dc, r, on ? kAccent : kPanel, kAccent, 8);
-        Text(dc, label, r, g_fTab, on ? kDarkText : kText, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        RECT tr = r;
+        if (dot) tr.right -= S(14);
+        Text(dc, label, tr, g_fTab, on ? kDarkText : kText, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        if (dot) {
+            const int cx = r.right - S(20), cy = (r.top + r.bottom) / 2, rad = S(4);
+            HBRUSH b = CreateSolidBrush(on ? RGB(200, 110, 0) : kAmber);
+            HGDIOBJ ob = SelectObject(dc, b), op = SelectObject(dc, GetStockObject(NULL_PEN));
+            Ellipse(dc, cx - rad, cy - rad, cx + rad + 1, cy + rad + 1);
+            SelectObject(dc, ob);
+            SelectObject(dc, op);
+            DeleteObject(b);
+        }
         AddHit(r, t.a);
         x += tw + S(8);
     }
@@ -1794,6 +1940,12 @@ void PaintJoin(HDC dc, const RECT& cr) {
     y += S(42);
 
     int listBottom = cr.bottom - S(70);
+    const std::string reminder = MacReminder();
+    if (!reminder.empty()) {  // macOS: Steam lobbies need Windows Steam; a calm line under the list
+        listBottom -= S(22);
+        Text(dc, W(reminder), Rc(pad, listBottom + S(4), cr.right - pad, listBottom + S(22)), g_fSmall, kAmber,
+             DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    }
     const int rowTop = y + S(8) + S(28);
     g_perPage = std::max(1, (int)(listBottom - rowTop) / S(30));
     const int maxScroll = std::max(0, (int)g_view.size() - g_perPage);
@@ -2176,6 +2328,10 @@ void PaintHost(HDC dc, const RECT& cr) {
     }
     HostLayout l = HostGeometry(cr);
     Round(dc, l.panel, kPanel, kPanel, 10);
+    const std::string reminder = MacReminder();  // macOS only, and only while Steam is not ready
+    if (!reminder.empty())
+        Text(dc, W(reminder), Rc(l.x, l.panel.bottom - S(22), l.panel.right - S(22), l.panel.bottom - S(4)), g_fSmall,
+             kAmber, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
     if (g_hostPick < 0) {
         Text(dc, g_hostSearch.empty() ? L"No known games found." : L"No game matches the search.",
              Rc(l.x, l.panel.top + S(20), l.panel.right, l.panel.top + S(50)), g_fBody, kMuted);
@@ -2279,6 +2435,78 @@ void AskOwnNotes() {
     }).detach();
 }
 
+// ---------------------------------------------------------------- MAC tab (macOS only)
+
+COLORREF MacStatusColor(const std::string& s) {
+    if (s == "installed" || s == "ready" || s == "included") return kGreen;
+    if (s == "missing" || s == "remove_pending") return kAmber;
+    if (s == "error") return kRed;
+    if (s == "working") return kAccent;
+    return kMuted;  // not_needed and anything new
+}
+
+void PaintMac(HDC dc, const RECT& cr) {
+    const int pad = S(20), r = cr.right - pad;
+    int y = Top() + S(4);
+    Text(dc, L"THIS MAC", Rc(pad, y, pad + S(90), y + S(18)), g_fSmall, kAccent);
+    Text(dc, L"What TwoFly needs to run Windows games here. UNDO only removes what TwoFly installed itself.",
+         Rc(pad + S(96), y, r, y + S(18)), g_fSmall, kMuted);
+    y += S(26);
+    const bool alive = g_mac.alive, actions = alive && !g_macBusy;
+    if (!alive) {
+        Text(dc, L"The macOS helper is not running. Restart TwoFly.", Rc(pad, y, r, y + S(22)), g_fBody, kAmber,
+             DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        y += S(26);
+    }
+    if (!g_mac.ok) {
+        Round(dc, Rc(pad, y, r, y + S(70)), kPanel, kPanel, 10);
+        Text(dc, L"No status from the macOS helper", Rc(pad + S(16), y + S(10), r - S(16), y + S(34)), g_fCard, kText);
+        Text(dc, W(g_mac.error.empty() ? "status.txt is missing" : g_mac.error),
+             Rc(pad + S(16), y + S(38), r - S(16), y + S(60)), g_fBody, kMuted);
+    }
+    const int w = r - pad, textW = w * 38 / 100, statW = w * 24 / 100;
+    for (size_t i = 0; i < g_mac.items.size(); ++i) {
+        const mac::Item& it = g_mac.items[i];
+        RECT row = Rc(pad, y, r, y + S(80));
+        Round(dc, row, kPanel, kPanel, 10);
+        const int x1 = pad + S(16), x2 = pad + textW + S(8), x3 = x2 + statW + S(8);
+        Text(dc, W(it.title), Rc(x1, y + S(8), x2 - S(8), y + S(32)), g_fCard, kText);
+        Text(dc, W(it.detail), Rc(x1, y + S(34), x2 - S(8), y + S(76)), g_fSmall, kMuted, DT_LEFT | DT_WORDBREAK);
+        const bool working = it.id == g_macWorkItem && g_macBusy;
+        std::wstring st = working ? L"Working..." : W(it.statusText);
+        Text(dc, st, Rc(x2, y + S(8), x3 - S(8), y + S(32)), g_fBody,
+             working ? kAccent : MacStatusColor(it.status), DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        if (working && !g_macProgress.empty())
+            Text(dc, W(g_macProgress), Rc(x2, y + S(34), x3 - S(8), y + S(76)), g_fSmall, kMuted, DT_LEFT | DT_WORDBREAK);
+        int bx = x3;
+        auto button = [&](const std::string& label, bool filled, Action a) {
+            const std::wstring l = W(label);
+            const int bw = std::max(S(96), TextWidth(dc, l, g_fButton) + S(28));
+            Button(dc, Rc(bx, y + S(23), bx + bw, y + S(57)), l, filled && actions, a, (int)i, g_fButton, actions);
+            bx += bw + S(8);
+        };
+        if (it.canInstall) button(it.installLabel, true, kMacInstall);
+        if (it.canUndo) button(it.undoLabel, false, kMacUndo);
+        if (!(it.canInstall && it.canUndo) && !it.reason.empty() && r - S(14) > bx + S(40)) {
+            const std::wstring why = W(it.reason);
+            RECT m = Rc(bx, 0, r - S(14), 0);  // centred on the row: measure it first
+            SelectObject(dc, g_fSmall);
+            DrawTextW(dc, why.c_str(), -1, &m, DT_LEFT | DT_WORDBREAK | DT_CALCRECT | DT_NOPREFIX);
+            const int top = y + std::max(S(4), (S(80) - (int)(m.bottom - m.top)) / 2);
+            Text(dc, why, Rc(bx, top, r - S(14), y + S(78)), g_fSmall, kMuted, DT_LEFT | DT_WORDBREAK);
+        }
+        y += S(86);
+    }
+    // below: REFRESH and what happened, then what these buttons never touch
+    const int by = cr.bottom - S(88);
+    Button(dc, Rc(pad, by, pad + S(120), by + S(34)), L"REFRESH", false, kMacRefresh, 0, g_fButton, true);
+    std::string line = g_macMsg;
+    if (line.empty() && g_macBusy) line = g_macProgress.empty() ? "Working..." : g_macProgress;
+    Text(dc, W(line), Rc(pad + S(132), by, r, by + S(34)), g_fBody, kText, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    Text(dc, L"Your settings in ~/Documents/My Games/TwoFly and your games in ~/Games/TwoFly are never touched by these buttons.",
+         Rc(pad, cr.bottom - S(46), r, cr.bottom - S(26)), g_fSmall, kMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+}
+
 void PaintSettings(HDC dc, const RECT& cr) {
     int pad = S(20), y = Top() + S(4), r = cr.right - pad;
     // TwoFly update
@@ -2339,6 +2567,7 @@ const wchar_t* TabName(Screen s) {
         case kJoin: return L"join";
         case kHost: return L"host";
         case kSettings: return L"settings";
+        case kMac: return L"mac";
         default: return L"games";
     }
 }
@@ -2982,6 +3211,7 @@ void Paint(HDC dc, const RECT& cr) {
     if (g_screen == kJoin) PaintJoin(dc, cr);
     if (g_screen == kHost) PaintHost(dc, cr);
     if (g_screen == kSettings) PaintSettings(dc, cr);
+    if (g_screen == kMac) PaintMac(dc, cr);
     PaintBand(dc, cr);  // last: the games grid scrolls under it
     if (g_screen == kGames || g_screen == kHost) {
         std::wstring foot = L"twofly v" + W(TWOFLY_VERSION) + L"  ·  " + g_folder;
@@ -2992,7 +3222,7 @@ void Paint(HDC dc, const RECT& cr) {
         Text(dc, foot, Rc(S(20), cr.bottom - S(28), cr.right - S(20), cr.bottom - S(6)), g_fSmall, kMuted,
              DT_LEFT | DT_VCENTER | DT_SINGLELINE);
     }
-    if (g_screen == kSettings)
+    if (g_screen == kSettings || g_screen == kMac)
         Text(dc, L"twofly v" + W(TWOFLY_VERSION), Rc(S(20), cr.bottom - S(22), cr.right - S(20), cr.bottom - S(4)),
              g_fSmall, kMuted, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 }
@@ -3066,6 +3296,18 @@ void DoAction(const Hit& h, bool dbl) {
         case kTabGames: Go(kGames); break;
         case kTabJoin: Go(kJoin); break;
         case kTabHost: Go(kHost); break;
+        case kTabMac:
+            Go(kMac);
+            MacRefresh(false);
+            break;
+        case kMacRefresh: MacRefresh(true); break;
+        case kMacInstall:
+        case kMacUndo:
+            if (h.arg >= 0 && h.arg < (int)g_mac.items.size()) {
+                const mac::Item& it = g_mac.items[h.arg];
+                MacDo(h.action == kMacInstall ? "install" : it.status == "remove_pending" ? "keep" : "undo", it.id, false);
+            }
+            break;
         case kTabSettings:
             Go(kSettings);
             if (g_latest.empty() && !g_startupUpdate) StartCheck();
@@ -3260,8 +3502,15 @@ void SaveScreenshot(const std::wstring& path, HWND dialog = nullptr) {
                 if (!g_unsent.count(c.col)) list += join::Value(r, c.col) + "\t";
             list += "\n";
         }
+        const std::string note = MacReminder();
+        if (!note.empty()) list += "reminder|" + note + "\n";
         util::WriteFile(path + L".txt", list);
     }
+    if (g_macOn && !dialog && (g_screen == kHost || g_screen == kGames)) {  // CI on the Mac reads these
+        const std::string note = g_screen == kHost ? MacReminder() : std::string();  // never on GAMES
+        util::WriteFile(path + L".txt", util::N(TabName(g_screen)) + "\n" + (note.empty() ? "" : "reminder|" + note + "\n"));
+    }
+    if (g_screen == kMac && !dialog) util::WriteFile(path + L".txt", mac::Dump(g_mac, g_mac.alive && !g_macBusy));
     SelectObject(m, old);
     DeleteObject(bmp);
     DeleteDC(m);
@@ -3605,6 +3854,9 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             InvalidateRect(h, nullptr, FALSE);
             return 0;
         }
+        case WM_MACDONE:
+            MacFinished((MacResult*)lp);
+            return 0;
         case WM_MODPLAN:
             g_modPlans.emplace_back((ModPlan*)lp);
             AskModPlan();
@@ -3764,6 +4016,17 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             if (wp == 2) InvalidateRect(h, nullptr, FALSE);  // the running time in the bar
             if (wp == kTimerFps && g_showFps) fps::Tick(RunRoots());
             if (wp == kTimerHourly) Rescan(true);
+            if (wp == kTimerMac) MacTick();
+            if (wp == kTimerMacTest) {  // TWOFLY_MAC_TEST_ACTION=[!]<install|undo|keep|refresh> [item], once
+                KillTimer(h, kTimerMacTest);
+                std::string a = util::N(Env(L"TWOFLY_MAC_TEST_ACTION"));
+                const bool force = !a.empty() && a[0] == '!';
+                if (force) a.erase(0, 1);
+                size_t sp = a.find(' ');
+                const std::string verb = a.substr(0, sp), item = sp == std::string::npos ? "" : a.substr(sp + 1);
+                if (verb == "refresh") MacRefresh(true);
+                else MacDo(verb, item, force);
+            }
             if (wp == kTimerCheck) {  // the seconds on the button, and then the end of GitHub's limit
                 if (!CheckWait()) {
                     if (releases::LimitedUntil()) SetTimer(h, kTimerCheck, 30000, nullptr);
@@ -3953,6 +4216,12 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
 
     LoadGames();
     FillSettingsGames();
+    g_macOn = mac::Enabled();
+    if (g_macOn) {  // the MAC tab: look at the helper's status now and every 2 s (two small files)
+        g_mac = mac::Load();
+        SetTimer(g_wnd, kTimerMac, 2000, nullptr);
+        if (!Env(L"TWOFLY_MAC_TEST_ACTION").empty()) SetTimer(g_wnd, kTimerMacTest, 1500, nullptr);
+    }
     // New games appear by themselves: a watch on the folder, a look when TwoFly gets the focus, and every hour
     // also the versions. Tests: TWOFLY_RESCAN_SECONDS=<n> instead of an hour, TWOFLY_NOWATCH=1 for only that.
     int every = _wtoi(Env(L"TWOFLY_RESCAN_SECONDS").c_str());
@@ -3994,6 +4263,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     if (tab == L"games") Go(kGames);
     if (tab == L"join") Go(kJoin);
     if (tab == L"host") Go(kHost);
+    if (tab == L"mac" && g_macOn) {
+        Go(kMac);
+        MacRefresh(false);
+    }
     if (tab == L"settings" || tab == L"instellingen") {  // 0.2.3 and older restart into "instellingen"
         Go(kSettings);
         if (!g_startupUpdate) StartCheck();

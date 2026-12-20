@@ -1,0 +1,303 @@
+#!/bin/bash
+# Unit test of macos/macprereqs.sh with fakes in temporary folders: never installs Rosetta or Steam for real.
+#   macos/test-prereqs.sh [evidence dir]
+# Runs the helper with macOS's /bin/bash (3.2) when there is one. Writes <evidence>/test-prereqs.txt.
+# NO_NETWORK=1 skips the check of Valve's real installer against the pinned SHA-256 (it is downloaded, never run).
+set -u
+
+here="$(cd "$(dirname "$0")" && pwd)"
+helper="$here/macprereqs.sh"
+ev="${1:-$here/../build/test-prereqs}"
+mkdir -p "$ev"
+ev="$(cd "$ev" && pwd)"
+report="$ev/test-prereqs.txt"
+: >"$report"
+sh_="/bin/bash"
+[ -x "$sh_" ] || sh_="bash"
+tmpbase="${TMPDIR:-/tmp}"
+root="$(mktemp -d "${tmpbase%/}/twofly-prereqs.XXXXXX")"
+failed=0
+n=0
+note() { printf '%s\n' "$*" | tee -a "$report"; }
+pass() { n=$((n + 1)); note "PASS  $*"; }
+fail() { n=$((n + 1)); note "FAIL  $*"; failed=1; }
+ok() { local what="$1"; shift; if "$@"; then pass "$what"; else fail "$what"; fi; }
+
+note "macprereqs.sh unit test, $(date -u '+%Y-%m-%d %H:%M:%S UTC'), $(uname -sm), $("$sh_" --version | head -n 1)"
+
+# A fresh Mac for one case: own support, logs, prefix and fakes. Sets S (support), P (prefix), L (log).
+case_no=0
+fresh() {
+    case_no=$((case_no + 1))
+    C="$root/case$case_no"
+    S="$C/support"; P="$S/prefix"; L="$C/logs/launcher.log"
+    mkdir -p "$C/logs"
+    export TWOFLY_MAC_SUPPORT="$S" TWOFLY_MAC_LOGS="$C/logs" TWOFLY_PREREQ_TEST=1
+    export TWOFLY_PREREQ_FAKE_ARCH="${1:-arm64}" TWOFLY_PREREQ_FAKE_ROSETTA="$C/rosetta-installed"
+    export TWOFLY_PREREQ_FAKE_STEAM_RUN=1
+    unset TWOFLY_PREREQ_STEAM_URL TWOFLY_PREREQ_STEAM_SHA256 TWOFLY_PREREQ_FAKE_ROSETTA_FAIL
+    note ""
+    note "--- case $case_no: $2"
+}
+h() { "$sh_" "$helper" "$@"; }
+hq() { "$sh_" "$helper" "$@" >>"$C/out.txt" 2>&1; }
+g() { h get "$1"; }
+sv() { awk -v k="$1" 'index($0, k "=") == 1 { print substr($0, length(k) + 2) }' "$S/prereqs/status.txt"; }
+eq() { [ "$1" = "$2" ] || { note "      got '$1', expected '$2'"; return 1; }; }
+make_prefix() { mkdir -p "$P/drive_c/users/me" && touch "$P/.twofly-ready" "$P/system.reg"; }
+put_steam() { mkdir -p "$P/drive_c/Program Files (x86)/Steam" && echo theirs >"$P/drive_c/Program Files (x86)/Steam/steam.exe"; }
+steam_exe() { [ -f "$P/drive_c/Program Files (x86)/Steam/steam.exe" ]; }
+fake_installer() {
+    printf 'not really SteamSetup.exe %s\n' "$1" >"$C/SteamSetup.exe"
+    export TWOFLY_PREREQ_STEAM_URL="file://$C/SteamSetup.exe"
+    export TWOFLY_PREREQ_STEAM_SHA256="$(shasum -a 256 "$C/SteamSetup.exe" | cut -d' ' -f1)"
+}
+# Git Bash (a quick run on Windows) has sha256sum but no shasum.
+if ! command -v shasum >/dev/null; then
+    mkdir -p "$root/bin"
+    printf '#!/bin/sh\nshift 2\nexec sha256sum "$@"\n' >"$root/bin/shasum"
+    chmod +x "$root/bin/shasum"
+    PATH="$root/bin:$PATH"
+fi
+
+ok "bash 3.2 syntax: macprereqs.sh" "$sh_" -n "$helper"
+for f in "$here"/*.sh; do ok "syntax: $(basename "$f")" "$sh_" -n "$f"; done
+
+# 1 fresh Apple Silicon Mac with Rosetta, no prefix yet
+fresh arm64 "fresh Apple Silicon Mac with Rosetta, first start"
+touch "$C/rosetta-installed"
+ok "init succeeds" hq init
+ok "rosetta.existed_before=yes" eq "$(g rosetta.existed_before)" yes
+ok "rosetta.installed_by_us=no" eq "$(g rosetta.installed_by_us)" no
+ok "steam.existed_before=no" eq "$(g steam.existed_before)" no
+ok "prefix.existed_before=no" eq "$(g prefix.existed_before)" no
+ok "init_done set" test -n "$(g init_done)"
+cp "$S/prereqs.state" "$C/state.1"
+sleep 1
+make_prefix  # the launcher creates the prefix after init
+ok "init again succeeds" hq init
+ok "init is idempotent (state unchanged byte for byte)" cmp -s "$S/prereqs.state" "$C/state.1"
+ok "status succeeds" hq status
+st="$S/prereqs/status.txt"
+ok "status.txt written" test -s "$st"
+cp "$st" "$ev/status-example.txt"
+ok "version=1" eq "$(sv version)" 1
+ok "updated is unix seconds" eval '[ "$(sv updated)" -gt 1700000000 ]'
+ok "items=rosetta,prefix,steam,bundled" eq "$(sv items)" rosetta,prefix,steam,bundled
+for it in rosetta prefix steam bundled; do
+    missing=""
+    for f in title detail status status_text existed_before installed_by_us can_install can_undo install_label \
+        undo_label undo_confirm reason attention; do
+        grep -q "^$it\.$f=" "$st" || missing="$missing $f"
+    done
+    ok "$it has every contract field${missing:+ (missing:$missing)}" test -z "$missing"
+    ok "$it.status is a contract value ($(sv "$it.status"))" eval \
+        'case "$(sv $it.status)" in installed|missing|not_needed|ready|remove_pending|included|working|error) true;; *) false;; esac'
+    for f in existed_before; do ok "$it.$f is yes|no|unknown" eval 'case "$(sv $it.$f)" in yes|no|unknown) true;; *) false;; esac'; done
+    for f in installed_by_us can_install can_undo attention; do ok "$it.$f is yes|no" eval 'case "$(sv $it.$f)" in yes|no) true;; *) false;; esac'; done
+done
+ok "status.txt has LF line ends only" eval '! grep -q $'"'"'\r'"'"' "$st"'
+ok "steam_ready=no" eq "$(sv steam_ready)" no
+ok "rosetta installed (already on this Mac), no undo" eq "$(sv rosetta.status)/$(sv rosetta.status_text)/$(sv rosetta.can_undo)" "installed/Installed (already on this Mac)/no"
+ok "steam missing, INSTALL offered, attention" eq "$(sv steam.status)/$(sv steam.can_install)/$(sv steam.attention)" missing/yes/yes
+ok "prefix ready, REMOVE with confirm" eq "$(sv prefix.status)/$(sv prefix.undo_label)/$(sv prefix.can_undo)" ready/REMOVE/yes
+ok "prefix confirm says settings and games stay" eval 'sv prefix.undo_confirm | grep -q "Documents/My Games/TwoFly.*Games/TwoFly stay"'
+ok "bundled included, no buttons" eq "$(sv bundled.status)/$(sv bundled.can_install)/$(sv bundled.can_undo)" included/no/no
+ok "status prints status.txt too" eval '[ "$(h status | grep -c =)" -eq "$(grep -c = "$st")" ]'
+
+# 2 Rosetta missing, installed by TwoFly, never undone
+fresh arm64 "Apple Silicon without Rosetta: TwoFly installs it"
+ok "init" hq init
+ok "rosetta.existed_before=no" eq "$(g rosetta.existed_before)" no
+hq status
+ok "rosetta missing, INSTALL offered, attention" eq "$(sv rosetta.status)/$(sv rosetta.can_install)/$(sv rosetta.attention)" missing/yes/yes
+TWOFLY_PREREQ_FAKE_ROSETTA_FAIL=1 hq install rosetta
+ok "failed Rosetta install: exit 1, state not claimed" eq "$?/$(g rosetta.installed_by_us)" 1/no
+ok "install rosetta (fake)" hq install rosetta
+ok "rosetta.installed_by_us=yes" eq "$(g rosetta.installed_by_us)" yes
+hq status
+ok "status: Installed by TwoFly; managed by macOS, no UNDO" eq "$(sv rosetta.status_text)/$(sv rosetta.can_undo)" "Installed by TwoFly; managed by macOS/no"
+cp "$S/prereqs.state" "$C/state.before"
+hq undo rosetta
+ok "undo rosetta refused (exit 2)" eq "$?" 2
+ok "undo rosetta: state untouched" cmp -s "$S/prereqs.state" "$C/state.before"
+ok "undo rosetta: Rosetta still there" test -e "$C/rosetta-installed"
+ok "init after a restart keeps installed_by_us" eval 'hq init && [ "$(g rosetta.installed_by_us)" = yes ]'
+
+# 3 Intel Mac
+fresh x86_64 "Intel Mac"
+hq init; hq status
+ok "rosetta not_needed, no buttons" eq "$(sv rosetta.status)/$(sv rosetta.can_install)/$(sv rosetta.can_undo)/$(sv rosetta.attention)" not_needed/no/no/no
+hq install rosetta; code=$?
+ok "install rosetta on Intel does nothing (exit 0, fake file not created)" eval '[ $code = 0 ] && [ ! -e "$C/rosetta-installed" ]'
+
+# 4 Steam installed by TwoFly, then undone: only Steam goes
+fresh arm64 "Steam installed by TwoFly, then UNDO"
+touch "$C/rosetta-installed"; hq init; make_prefix
+echo mine >"$P/drive_c/users/me/mine.txt"
+fake_installer good
+ok "install steam (fake installer, pinned hash override)" hq install steam
+ok "steam.exe in the prefix" steam_exe
+ok "steam.installed_by_us=yes, existed_before=no" eq "$(g steam.installed_by_us)/$(g steam.existed_before)" yes/no
+ok "steam.installed_at set" test -n "$(g steam.installed_at)"
+ok "the log says what happened" grep -q "result: Steam for Windows is installed" "$L"
+hq init; hq status
+ok "restart keeps installed_by_us=yes" eq "$(g steam.installed_by_us)" yes
+ok "status: Installed by TwoFly, UNDO offered with confirm" eval '[ "$(sv steam.status_text)/$(sv steam.can_undo)" = "Installed by TwoFly/yes" ] && [ -n "$(sv steam.undo_confirm)" ]'
+ok "steam undo_confirm warns about games installed through Steam" eval 'sv steam.undo_confirm | grep -q "Games you installed through this Steam are removed too"'
+ok "steam_ready=yes" eq "$(sv steam_ready)" yes
+ok "prefix REMOVE confirm mentions Steam goes too" eval 'sv prefix.undo_confirm | grep -q "Windows Steam in it goes too"'
+ok "undo steam" hq undo steam
+ok "Steam folder gone" eval '[ ! -e "$P/drive_c/Program Files (x86)/Steam" ]'
+ok "the rest of the prefix stays" eval '[ -f "$P/drive_c/users/me/mine.txt" ] && [ -f "$P/system.reg" ]'
+ok "steam.installed_by_us=no after undo" eq "$(g steam.installed_by_us)" no
+hq status
+ok "steam missing again, INSTALL offered" eq "$(sv steam.status)/$(sv steam.can_install)" missing/yes
+
+# 5 Steam already in the prefix before TwoFly's state: never claimed, never undone
+fresh arm64 "Steam already there (prefix from an older dmg, no state file)"
+touch "$C/rosetta-installed"; make_prefix; put_steam
+ok "init (legacy prefix)" hq init
+ok "steam.existed_before=yes" eq "$(g steam.existed_before)" yes
+ok "rosetta.existed_before=yes" eq "$(g rosetta.existed_before)" yes
+ok "prefix.existed_before=yes" eq "$(g prefix.existed_before)" yes
+ok "legacy prefix noted" eq "$(g init_legacy_prefix)" yes
+ok "log says what is there counts as already here" grep -q "counts as already here" "$L"
+hq status
+ok "status: Installed (already here before TwoFly), no UNDO, reason" eq "$(sv steam.status_text)/$(sv steam.can_undo)/$(sv steam.reason)" "Installed (already here before TwoFly)/no/Already here before TwoFly; TwoFly leaves it alone."
+cp "$S/prereqs.state" "$C/state.before"
+hq undo steam
+ok "undo of preexisting Steam refused (exit 2)" eq "$?" 2
+ok "preexisting Steam still there" steam_exe
+ok "state untouched" cmp -s "$S/prereqs.state" "$C/state.before"
+hq install steam
+ok "install steam when it is there: nothing claimed" eq "$(g steam.installed_by_us)" no
+
+# 6 Steam installed by someone else after init: not TwoFly's either
+fresh arm64 "Steam appeared later, not through TwoFly"
+touch "$C/rosetta-installed"; hq init; make_prefix; put_steam; hq status
+ok "status: Installed (not by TwoFly), no UNDO" eq "$(sv steam.status_text)/$(sv steam.can_undo)" "Installed (not by TwoFly)/no"
+hq undo steam; code=$?
+ok "undo refused (exit 2), Steam stays" eval '[ $code = 2 ] && steam_exe'
+
+# 7 Valve's installer changed: hash mismatch
+fresh arm64 "the downloaded installer does not match the pinned SHA-256"
+touch "$C/rosetta-installed"; hq init; make_prefix
+fake_installer changed
+export TWOFLY_PREREQ_STEAM_SHA256=0000000000000000000000000000000000000000000000000000000000000000
+cp "$S/prereqs.state" "$C/state.before"
+h install steam >"$C/out.txt" 2>&1
+ok "refused with exit 3" eq "$?" 3
+ok "no steam.exe" eval '! steam_exe'
+ok "installed_by_us stays no" eq "$(g steam.installed_by_us)" no
+ok "clear English message" grep -q "^result: Valve's Steam installer has changed (SHA-256 [0-9a-f]*), so TwoFly does not run it. Update TwoFly, or install Steam yourself." "$C/out.txt"
+ok "log line with both hashes" grep -q "Steam installer SHA-256 [0-9a-f]*, expected 0000" "$L"
+hq status
+ok "status shows the error, INSTALL offered again" eq "$(sv steam.status)/$(sv steam.can_install)" error/yes
+note "      steam.status_text=$(sv steam.status_text)"
+unset TWOFLY_PREREQ_STEAM_SHA256
+TWOFLY_PREREQ_STEAM_URL="file://$C/does-not-exist.exe" h install steam >"$C/out.txt" 2>&1; code=$?
+ok "download failure: exit 1 with a message" eval '[ $code = 1 ] && grep -q "Could not download" "$C/out.txt"'
+TWOFLY_PREREQ_TEST=0 TWOFLY_PREREQ_STEAM_SHA256=00 TWOFLY_PREREQ_STEAM_URL="file://$C/SteamSetup.exe" h fetch-steam "$C/dl" >"$C/out.txt" 2>&1
+code=$?
+if [ "${NO_NETWORK:-}" = 1 ]; then
+    note "SKIP  test overrides ignored outside test mode (NO_NETWORK=1)"
+else
+    ok "overrides ignored outside test mode: the real URL and pin are used (exit $code)" eval '[ $code = 0 ] && grep -q "Downloading https://cdn.akamai.steamstatic.com/client/installer/SteamSetup.exe" "$C/out.txt"'
+fi
+
+# 8 removing the prefix: pending, keep, finish
+fresh arm64 "REMOVE the Windows environment, KEEP, and the removal after TwoFly closed"
+touch "$C/rosetta-installed"; hq init; make_prefix
+mkdir -p "$C/games" "$C/settings" "$P/drive_c/TwoFly"
+echo game >"$C/games/game.exe"; echo ini >"$C/settings/twofly.ini"
+ln -s "$C/games" "$P/drive_c/TwoFly/Games"
+ln -s "$C/settings" "$P/drive_c/users/me/Documents"
+fake_installer good; hq install steam
+ok "undo prefix" hq undo prefix
+ok "prefix.remove_pending=yes" eq "$(g prefix.remove_pending)" yes
+ok "prefix still there until TwoFly closes" test -f "$P/system.reg"
+hq status
+ok "status remove_pending, KEEP via undo" eq "$(sv prefix.status)/$(sv prefix.undo_label)/$(sv prefix.can_undo)/$(sv prefix.undo_confirm)" remove_pending/KEEP/yes/
+ok "steam cannot be installed meanwhile" eq "$(sv steam.can_undo)$(sv steam.can_install)" yesno
+ok "keep prefix" hq keep prefix
+ok "prefix.remove_pending=no" eq "$(g prefix.remove_pending)" no
+ok "finish-remove without a pending removal does nothing" eval 'hq finish-remove && [ -f "$P/system.reg" ]'
+ok "install prefix while pending = keep" eval 'hq undo prefix && hq install prefix && [ "$(g prefix.remove_pending)" = no ]'
+hq undo prefix
+ok "finish-remove" hq finish-remove
+ok "prefix gone" test ! -e "$P"
+ok "games folder untouched (symlink not followed)" test -f "$C/games/game.exe"
+ok "settings untouched (symlink not followed)" test -f "$C/settings/twofly.ini"
+ok "state: remove_pending=no, steam.installed_by_us=no, steam.existed_before=no" eq "$(g prefix.remove_pending)/$(g steam.installed_by_us)/$(g steam.existed_before)" no/no/no
+ok "state remembers Steam went with the prefix" test "$(g steam.removed_with_prefix)" != no
+ok "log says the prefix was removed" grep -q "removed $P" "$L"
+hq status
+ok "status: prefix missing, no buttons" eq "$(sv prefix.status)/$(sv prefix.can_undo)" missing/no
+# A real games folder inside the prefix (not the symlink) is kept.
+make_prefix; mkdir -p "$P/drive_c/TwoFly/Games/Old Game"; echo x >"$P/drive_c/TwoFly/Games/Old Game/old.exe"
+hq undo prefix; hq finish-remove
+ok "a real C:\\TwoFly\\Games folder is kept" eval 'ls "$S"/Kept*/Games/"Old Game"/old.exe >/dev/null 2>&1'
+
+# 9 the watcher: requests from TwoFly.exe
+fresh arm64 "watcher round trip"
+touch "$C/rosetta-installed"; hq init; make_prefix; hq status
+fake_installer good
+sleep 600 &
+sleeper=$!
+"$sh_" "$helper" watch "$sleeper" >>"$C/watch.out" 2>&1 &
+watcher=$!
+R="$S/prereqs/requests"
+req() {  # req <id> <line>: like the exe, write .tmp then rename; wait for .done
+    local i
+    for i in $(seq 1 40); do [ -d "$R" ] && break; sleep 0.25; done
+    printf '%s\n' "$2" >"$R/$1.tmp" && mv "$R/$1.tmp" "$R/$1.req"
+    for i in $(seq 1 120); do [ -f "$R/$1.done" ] && return 0; sleep 0.25; done
+    return 1
+}
+ok "refresh: .done written" req 100-1 refresh
+ok "refresh: exit=0 and a message" eq "$(cat "$R/100-1.done")" $'exit=0\nmessage=Status refreshed.'
+ok "refresh: .log written" test -f "$R/100-1.log"
+ok "refresh: .req and .work gone" eval '[ ! -e "$R/100-1.req" ] && [ ! -e "$R/100-1.work" ]'
+ok "watcher.alive is fresh unix seconds" eval '[ $(( $(date +%s) - $(cat "$S/prereqs/watcher.alive") )) -le 10 ]'
+ok "install steam: .done" req 100-2 "install steam"
+ok "install steam: exit=0" eq "$(head -n 1 "$R/100-2.done")" exit=0
+ok "install steam: message" eq "$(sed -n 2p "$R/100-2.done")" "message=Steam for Windows is installed in TwoFly's Windows environment."
+ok "install steam: status.txt rewritten before .done" eq "$(sv steam.status)/$(sv steam_ready)" installed/yes
+ok "install steam: helper output in .log" grep -q "Downloading file://" "$R/100-2.log"
+ok "undo rosetta via request: refused" eval 'req 100-3 "undo rosetta" && [ "$(head -n 1 "$R/100-3.done")" = exit=2 ]'
+ok "unknown request refused" eval 'req 100-4 "rm -rf /" && [ "$(head -n 1 "$R/100-4.done")" = exit=2 ] && grep -q "Unknown request" "$R/100-4.done"'
+ok "unknown item refused" eval 'req 100-5 "install ../../x" && [ "$(head -n 1 "$R/100-5.done")" = exit=2 ]'
+ok "CRLF request works (written by a Windows program)" eval 'printf "refresh\r\n" >"$R/100-6.tmp" && mv "$R/100-6.tmp" "$R/100-6.req" && for i in $(seq 1 40); do [ -f "$R/100-6.done" ] && break; sleep 0.25; done; [ "$(head -n 1 "$R/100-6.done")" = exit=0 ]'
+ok "every request in launcher.log" eval '[ $(grep -c "prereqs: request 100-[0-9]*: exit" "$L") -ge 6 ]'
+kill "$sleeper"
+for i in $(seq 1 20); do kill -0 "$watcher" 2>/dev/null || break; sleep 0.25; done
+ok "watcher stops when the watched process ends" eval '! kill -0 $watcher 2>/dev/null'
+ok "watcher.alive removed" test ! -e "$S/prereqs/watcher.alive"
+ok "watcher start and stop logged" eval 'grep -q "watcher: started" "$L" && grep -q "watcher: stopped" "$L"'
+# stale requests of an earlier session are not run
+mkdir -p "$R"; printf 'undo steam\n' >"$R/old.req"
+sleep 600 & sleeper=$!
+"$sh_" "$helper" watch "$sleeper" >>"$C/watch.out" 2>&1 & watcher=$!
+sleep 2
+ok "a stale request from an earlier session is dropped, not run" eval '[ ! -e "$R/old.req" ] && [ ! -e "$R/old.done" ] && steam_exe'
+kill "$sleeper"; wait "$watcher" 2>/dev/null
+cp "$L" "$ev/launcher-watcher-case.log"
+
+# 10 the real Valve installer still matches the pin (downloaded, never run)
+note ""
+if [ "${NO_NETWORK:-}" = 1 ]; then
+    note "SKIP  Valve's installer against the pinned SHA-256 (NO_NETWORK=1)"
+else
+    unset TWOFLY_PREREQ_TEST
+    TWOFLY_MAC_SUPPORT="$root/real" TWOFLY_MAC_LOGS="$root/real" h fetch-steam "$root/real/dl" >"$root/real-fetch.txt" 2>&1
+    code=$?
+    cat "$root/real-fetch.txt" >>"$report"
+    ok "Valve's SteamSetup.exe still matches the pinned SHA-256 (exit $code)" test "$code" = 0
+fi
+
+note ""
+note "$n checks"
+if [ "$failed" = 0 ]; then note "RESULT: all checks passed"; else note "RESULT: some checks FAILED"; fi
+rm -rf "$root"
+exit "$failed"
