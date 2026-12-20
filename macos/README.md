@@ -77,7 +77,6 @@ later; the license, the authors and where to get the source are in `TwoFly.app/C
   macOS 27 and is limited after that; a later TwoFly.dmg may then need a native arm64 Wine.
 - **Not notarized**: there is no Apple Developer ID, so the first start needs the Gatekeeper step above, and again
   after installing a new TwoFly.dmg.
-- The Dock shows Wine's own icon next to TwoFly while TwoFly is open.
 - Tested automatically on GitHub's macOS runners (Apple Silicon with Rosetta 2, and Intel): the dmg, the app bundle,
   the first and a second start, and TwoFly's own screenshot of its window. Not tested on a real Mac with real games.
 

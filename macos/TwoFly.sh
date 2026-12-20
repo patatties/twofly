@@ -71,6 +71,7 @@ say "wine: $wine"
 
 export WINEPREFIX="$support/prefix"
 export WINEDEBUG="${WINEDEBUG:--all}"
+export MVK_CONFIG_LOG_LEVEL="${MVK_CONFIG_LOG_LEVEL:-0}"  # MoltenVK (Vulkan on Metal) lists all its extensions otherwise
 # No Windows menu entries or file associations from Wine on the Mac.
 export WINEDLLOVERRIDES="winemenubuilder.exe=d${WINEDLLOVERRIDES:+;$WINEDLLOVERRIDES}"
 

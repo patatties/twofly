@@ -9,7 +9,8 @@ dmg="$(cd "$(dirname "${1:?TwoFly.dmg}")" && pwd)/$(basename "$1")"
 ev="${2:?evidence dir}"
 mkdir -p "$ev"
 ev="$(cd "$ev" && pwd)"
-t="$(mktemp -d "${TMPDIR:-/tmp}/twofly-smoke.XXXXXX")"
+tmpbase="${TMPDIR:-/tmp}"
+t="$(mktemp -d "${tmpbase%/}/twofly-smoke.XXXXXX")"
 report="$ev/smoke-test.txt"
 : >"$report"
 failed=0
@@ -136,6 +137,25 @@ if [ -f "$ev/twofly-settings.bmp" ] && out="$(bmp_check "$ev/twofly-settings.bmp
     sips -s format png "$ev/twofly-settings.bmp" --out "$ev/twofly-settings.png" >/dev/null 2>&1
 else
     fail "second screenshot missing or empty"
+fi
+
+# --- Third start the way Finder does it: open(1) through Launch Services --------------------------------------------
+# Launch Services does not pass this shell's environment on, hence --env (macOS 13 and newer).
+start=$(date +%s)
+limit 300 open -n -W \
+    --env "TWOFLY_MAC_SUPPORT=$TWOFLY_MAC_SUPPORT" --env "TWOFLY_MAC_GAMES=$TWOFLY_MAC_GAMES" \
+    --env "TWOFLY_MAC_LOGS=$TWOFLY_MAC_LOGS" --env TWOFLY_TESTMODE=1 --env TWOFLY_NOUPDATE=1 --env TWOFLY_NOWATCH=1 \
+    --env "TWOFLY_TEST_DATA=$TWOFLY_TEST_DATA" --env TWOFLY_TAB=join \
+    --env "TWOFLY_SCREENSHOT=$ev/twofly-join-open.bmp" --env TWOFLY_SCREENSHOT_SECONDS=8 \
+    "$app" >>"$ev/commands.log" 2>&1
+code=$?
+note "INFO  start through open(1) took $(( $(date +%s) - start )) s, exit code $code"
+check "start through open(1) / Launch Services" test "$code" = 0
+if [ -f "$ev/twofly-join-open.bmp" ] && out="$(bmp_check "$ev/twofly-join-open.bmp")"; then
+    pass "screenshot after open(1): $out"
+    sips -s format png "$ev/twofly-join-open.bmp" --out "$ev/twofly-join-open.png" >/dev/null 2>&1
+else
+    fail "screenshot after open(1) missing or empty"
 fi
 
 # --- Without a window: Wine itself in the same prefix -------------------------------------------------------------
