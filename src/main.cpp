@@ -59,6 +59,7 @@ const wchar_t* const kFeatures[] = {
     L"hosts and joins, without digging through menus",
     L"keeps your games up to date",
     L"sends debug logs to Discord",
+    L"on a Mac: sets up what it needs (MAC tab)",
     L"0 CDs to burn",
 };
 
