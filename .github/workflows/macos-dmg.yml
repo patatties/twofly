@@ -5,7 +5,8 @@ name: macOS dmg
 
 on:
   push:
-    branches: [feat/macos-dmg]
+    branches: [main]
+    tags: ["v*"]
   workflow_dispatch:
     inputs:
       twofly_tag:
