@@ -169,8 +169,11 @@ if [ "${TWOFLY_SMOKE_PREREQS:-}" = 1 ]; then
         local name="$1" tab="$2" secs="$3"
         shift 3
         rm -f "$ev/$name.bmp" "$ev/$name.bmp.txt"
-        env "$@" TWOFLY_TAB="$tab" TWOFLY_SCREENSHOT="$ev/$name.bmp" TWOFLY_SCREENSHOT_SECONDS="$secs" \
-            limit 300 "$app/Contents/MacOS/TwoFly" >>"$ev/commands.log" 2>&1
+        (
+            for kv in "$@"; do export "$kv"; done
+            export TWOFLY_TAB="$tab" TWOFLY_SCREENSHOT="$ev/$name.bmp" TWOFLY_SCREENSHOT_SECONDS="$secs"
+            limit 300 "$app/Contents/MacOS/TwoFly"
+        ) >>"$ev/commands.log" 2>&1
         local c=$?
         [ -f "$ev/$name.bmp" ] && sips -s format png "$ev/$name.bmp" --out "$ev/$name.png" >/dev/null 2>&1
         [ -f "$ev/$name.bmp.txt" ] && { note "      $name.bmp.txt:"; sed 's/^/        /' "$ev/$name.bmp.txt" | tee -a "$report" >/dev/null; }

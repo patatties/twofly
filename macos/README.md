@@ -48,9 +48,10 @@ already there. The buttons never touch `~/Documents/My Games/TwoFly` or `~/Games
 `steam.installed_at`, `steam.last_error`, and a few timestamps. When the prefix is removed, Steam went with it:
 `steam.*` start over for the new prefix.
 
-How the Windows exe asks the Mac (Wine cannot run a macOS script from a Windows program in a dependable way:
-`start /unix` hands the file to macOS's `open`, which opens a script in an editor or Terminal instead of running it):
-the launcher runs `Contents/Resources/mac/macprereqs.sh watch <pid>` next to TwoFly.exe. In
+How the Windows exe asks the Mac: through files and a watcher. (Wine 11.23's `start /unix <script>` does run a macOS
+script from a Windows program, on both kinds of runner; the smoke test records it. TwoFly does not use it: the script
+would run inside Wine's environment, give no exit code or progress back to the exe, and could not do the prefix
+removal that has to wait until TwoFly.exe has closed.) The launcher runs `Contents/Resources/mac/macprereqs.sh watch <pid>` next to TwoFly.exe. In
 `~/Library/Application Support/TwoFly/prereqs` TwoFly.exe reads `status.txt` (written only by the helper) and writes
 `requests/<id>.req` with one line (`refresh`, `install <item>`, `undo <item>`, `keep <item>`); the watcher runs the
 helper, writes `<id>.log`, rewrites `status.txt` and then `<id>.done` (`exit=<code>`, `message=<text>`), and touches
