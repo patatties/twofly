@@ -230,6 +230,14 @@ Test switches: `TWOFLY_GAMES_DIR=<folder>`, `TWOFLY_TAB=games|join|host|settings
 when `%OneDrive%` points above it),
 `TWOFLY_FEEDBACK_DRYRUN=1` (writes the request to `My Games\TwoFly\feedback-dryrun.txt` instead of sending;
 `TwoFly.exe --feedback-dryrun` builds one without UI).
+macOS only (set by the Mac launcher, see [macos/README.md](macos/README.md)): `TWOFLY_MAC=1` adds the MAC tab
+(`TWOFLY_TAB=mac`) and the Steam reminders on JOIN and HOST, `TWOFLY_MAC_DIR=<folder>` is where the helper's
+`status.txt`, `requests\` and `watcher.alive` are. `TWOFLY_MAC_TEST_ACTION=[!]install|undo|keep|refresh <item>` sends
+that request 1.5 s after the start (`!` = also when the tab does not offer it, to test that the helper refuses it;
+a confirmation is answered by `TWOFLY_TEST_ANSWER=yes`). With `TWOFLY_MAC=1` a screenshot also writes
+`<file.bmp>.txt` on MAC (`item|<id>|<title>|<status>|<status text>|<buttons or ->|<reason>` and the lines
+`status_file|`, `watcher|`, `steam_ready|`, `marker|`, `buttons|`), on HOST and GAMES, and the line
+`reminder|<text>` on JOIN and HOST while Steam is not set up.
 `TWOFLY_JOIN_GAME=<game id|all>`, `TWOFLY_SORT=<column>[:d]` and `TWOFLY_JOIN_FILTER=<key>=<value>;...` (JOIN game,
 sort and filters for a test; keys as in `ColKey` and `Toggles` in `src/join.cpp`, plus `search`; the Dutch names of 0.2.3 still work), `TWOFLY_TEST_DATA=<folder>` (replaces
 `Documents\My Games\TwoFly`, so a test never touches the real favourites and settings), `TWOFLY_TEST_LOBBIES=<file>`
@@ -281,7 +289,8 @@ redistributable, as in the game repos.
 `TwoFly.dmg` runs this same Windows `TwoFly.exe` on a Mac: `TwoFly.app` carries the released exe and a Wine to run it
 (and the Windows games it starts), in its own Wine prefix. Games go in `~/Games/TwoFly`. It is built and smoke-tested
 by GitHub Actions (`.github/workflows/macos-dmg.yml`); installing, the Gatekeeper step, limits and the build are in
-[macos/README.md](macos/README.md).
+[macos/README.md](macos/README.md). On a Mac TwoFly has an extra **MAC** tab: what it needs there (Rosetta 2, its
+Windows environment, Windows Steam) with INSTALL and UNDO, where UNDO only ever removes what TwoFly installed itself.
 
 ## Not yet
 

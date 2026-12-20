@@ -7,6 +7,9 @@
 #   C:\TwoFly\Games  ->  ~/Games/TwoFly              your Windows game folders (a symlink, so Finder sees them)
 #   ~/Documents/My Games/TwoFly                      TwoFly's settings, logs and cache (Wine maps Documents)
 #   ~/Library/Logs/TwoFly/launcher.log               what this script and Wine said
+#   ~/Library/Application Support/TwoFly/prereqs.state   what was on this Mac before TwoFly, and what TwoFly installed
+# The MAC tab in TwoFly.exe (TWOFLY_MAC=1) shows the prerequisites; Resources/mac/macprereqs.sh does the work, through
+# a watcher this script runs next to TwoFly.exe (requests and status in <support>/prereqs, see macos/README.md).
 # Arguments given to the app go to TwoFly.exe. Any TWOFLY_* variable whose value starts with "/" is turned into the
 # matching Windows path (Z:\...), so the test switches from the README work with macOS paths too.
 #
@@ -40,7 +43,18 @@ end run
 EOF
 }
 
+# The prerequisites helper. It gets the macOS paths (the TWOFLY_* conversion below is only for TwoFly.exe).
+prereqs="$res/mac/macprereqs.sh"
+prereq() {
+    [ -f "$prereqs" ] || return 0
+    TWOFLY_MAC_SUPPORT="$support" TWOFLY_MAC_LOGS="$logs" TWOFLY_MAC_WINE="${wine_dir:-$res/wine}" /bin/bash "$prereqs" "$@"
+}
+
 say "start: TwoFly.app $(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$contents/Info.plist" 2>/dev/null), macOS $(sw_vers -productVersion 2>/dev/null), $(uname -m)"
+
+# Before anything changes: remember what is already on this Mac (Rosetta 2, the prefix, Steam in it). Once only; an
+# install from an older TwoFly.dmg (a prefix, no state yet) counts as already here, so UNDO never claims it.
+prereq init || say "prereqs: init failed"
 
 # --- Wine for this CPU --------------------------------------------------------------------------------------------
 # Resources/wine is the x86_64 Wine (Intel Macs natively, Apple Silicon through Rosetta 2). A native arm64 Wine in
@@ -55,7 +69,8 @@ elif [ "$apple_silicon" = 1 ] && ! /usr/bin/arch -x86_64 /usr/bin/true 2>/dev/nu
     if [ "$quiet" = 1 ]; then exit 3; fi
     answer="$(/usr/bin/osascript -e 'display dialog "TwoFly runs Windows programs with Wine, which needs Rosetta 2 on this Mac.\n\nInstall Rosetta 2 now? (Apple asks for your password.)" with title "TwoFly" buttons {"Cancel", "Install"} default button "Install" with icon caution' -e 'button returned of result' 2>/dev/null)"
     [ "$answer" = Install ] || exit 3
-    /usr/bin/osascript -e 'do shell script "/usr/sbin/softwareupdate --install-rosetta --agree-to-license" with administrator privileges' >>"$log" 2>&1
+    # Through the helper, so prereqs.state remembers that TwoFly installed it (it is never undone: macOS manages it).
+    prereq install rosetta >/dev/null 2>&1
     if ! /usr/bin/arch -x86_64 /usr/bin/true 2>/dev/null; then
         alert "Rosetta 2 could not be installed. In Terminal: softwareupdate --install-rosetta"
         exit 3
@@ -70,6 +85,13 @@ fi
 say "wine: $wine"
 
 export WINEPREFIX="$support/prefix"
+
+# A removal of the prefix asked on the MAC tab that did not happen (TwoFly did not close normally): do it now, after
+# every Wine program in it has ended.
+if [ "$(prereq get prefix.remove_pending)" = yes ]; then
+    "$wineserver" -w >>"$log" 2>&1
+    prereq finish-remove || say "prereqs: the prefix could not be removed"
+fi
 export WINEDEBUG="${WINEDEBUG:--all}"
 export MVK_CONFIG_LOG_LEVEL="${MVK_CONFIG_LOG_LEVEL:-0}"  # MoltenVK (Vulkan on Metal) lists all its extensions otherwise
 # No Windows menu entries or file associations from Wine on the Mac.
@@ -134,11 +156,16 @@ if [ "$first_run" = 1 ] && [ "$quiet" = 0 ]; then
     /usr/bin/open "$games"
 fi
 
-# --- macOS paths in TWOFLY_* variables become Windows paths ------------------------------------------------------
+# --- The MAC tab: status now, and the watcher for its requests while TwoFly runs ---------------------------------
+export TWOFLY_MAC=1 TWOFLY_MAC_DIR="$support/prereqs"
+prereq status >/dev/null 2>&1 || say "prereqs: status failed"
+
+# --- macOS paths in TWOFLY_* variables become Windows paths (for TwoFly.exe only) --------------------------------
+winenv=()
 while IFS= read -r name; do
     value="${!name}"
     case "$value" in
-        /*) export "$name=Z:$(printf '%s' "$value" | tr '/' '\\')" ;;
+        /*) winenv+=("$name=Z:$(printf '%s' "$value" | tr '/' '\\')") ;;
     esac
 done < <(compgen -e | grep '^TWOFLY_')
 
@@ -149,7 +176,26 @@ for a in "$@"; do
 done
 say "run: C:\\TwoFly\\TwoFly.exe ${args[*]:-}"
 cd "$dest" || exit 1
-"$wine" 'C:\TwoFly\TwoFly.exe' ${args[@]+"${args[@]}"} >>"$log" 2>&1
+env ${winenv[@]+"${winenv[@]}"} "$wine" 'C:\TwoFly\TwoFly.exe' ${args[@]+"${args[@]}"} >>"$log" 2>&1 &
+twofly_pid=$!
+watcher_pid=""
+if [ -f "$prereqs" ]; then
+    prereq watch "$twofly_pid" >/dev/null 2>&1 &
+    watcher_pid=$!
+fi
+wait "$twofly_pid"
 code=$?
 say "TwoFly.exe ended with $code"
+if [ -n "$watcher_pid" ]; then
+    # The watcher stops by itself when TwoFly.exe has ended; give a running request a moment, then stop it.
+    for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$watcher_pid" 2>/dev/null || break; sleep 0.5; done
+    kill "$watcher_pid" 2>/dev/null
+fi
+# REMOVE on the MAC tab: the prefix goes now that TwoFly.exe is closed, after the Wine programs in it (a game started
+# from TwoFly) have ended.
+if [ "$(prereq get prefix.remove_pending)" = yes ]; then
+    say "removing the Windows environment as asked on the MAC tab; waiting for Wine programs in it to end"
+    "$wineserver" -w >>"$log" 2>&1
+    prereq finish-remove || say "prereqs: the prefix could not be removed"
+fi
 exit "$code"
