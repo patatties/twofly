@@ -5,6 +5,7 @@
 #include <windows.h>
 
 #include <string>
+#include <vector>
 
 namespace running {
 
@@ -24,5 +25,9 @@ void Follow(HANDLE process, HANDLE job, const std::string& id, bool plain, const
 // game runs from another folder than the exe. folder: only a program that runs from there (or of which Windows does not
 // say where it runs from); "" = from anywhere.
 std::string GameProcess(const std::string& id, const std::wstring& folder = L"");
+
+// Process numbers of this run that are still known to its watcher: the started program, its children and the game
+// itself when Steam or another program outside the job started it (found by name). For overlays that follow the game.
+std::vector<DWORD> Processes(unsigned run);
 
 }  // namespace running

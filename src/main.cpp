@@ -214,8 +214,12 @@ bool g_showFps = true;                   // discreet FPS counter over games star
 
 std::vector<DWORD> RunRoots() {
     std::vector<DWORD> roots;
-    for (const auto& r : g_runs)
+    for (const auto& r : g_runs) {
         if (r.pid) roots.push_back(r.pid);
+        // Steam and other programs outside our job start the game themselves; the watcher knows that process by name.
+        for (DWORD pid : running::Processes(r.id))
+            if (pid && std::find(roots.begin(), roots.end(), pid) == roots.end()) roots.push_back(pid);
+    }
     return roots;
 }
 

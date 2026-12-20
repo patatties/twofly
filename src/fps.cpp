@@ -266,6 +266,8 @@ void Tick(const std::vector<DWORD>& roots) {
                   " fg=" + std::to_string(fgPid) + (gameForeground ? " (game)" : " (other)") + " best=" +
                   std::to_string((int)best));
     if (!gameForeground || best < 1.0) {
+        if (g_shown)
+            util::Log(std::string("fps overlay: hidden (") + (!gameForeground ? "game not in front" : "no frames measured") + ")");
         Hide();
         return;
     }

@@ -216,7 +216,7 @@ struct Watch {
                 // handed over to a process outside the job (by Steam, or a restart): known by its name
                 const bool byName = !mine && named && p.born && p.born >= started && !others;
                 if (!mine && !byName) continue;
-                if (mine) g_owner[p.pid] = {run, p.born};
+                g_owner[p.pid] = {run, p.born};
                 Member m;
                 m.p = p;
                 m.active = now;
@@ -351,6 +351,19 @@ std::string GameProcess(const std::string& id, const std::wstring& folder) {
         if (in.empty() || kv.second.path.empty() || kv.second.path.compare(0, in.size(), in) == 0) return util::N(kv.second.name);
     }
     return {};
+}
+
+std::vector<DWORD> Processes(unsigned run) {
+    std::vector<DWORD> out;
+    std::map<DWORD, Proc> all;
+    if (!Snapshot(&all)) return out;
+    std::lock_guard<std::mutex> hold(g_lock);
+    for (const auto& kv : g_owner) {
+        if (kv.second.first != run || !kv.first) continue;
+        auto it = all.find(kv.first);
+        if (it != all.end() && !HelperName(it->second.name)) out.push_back(kv.first);
+    }
+    return out;
 }
 
 }  // namespace running
