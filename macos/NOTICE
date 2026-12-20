@@ -6,22 +6,23 @@ TwoFly.app contains:
 1. TwoFly.exe, the Windows build of TwoFly from https://github.com/patatties/twofly (the same file as in the
    GitHub release; its SHA-256 is in Contents/Resources/TwoFly.exe.sha256).
 
-2. Wine, unmodified, as built for macOS by Gcenx:
-     Wine Stable 11.0 (build 11.0_1), x86_64 with WoW64
-     https://github.com/Gcenx/macOS_Wine_builds/releases/tag/11.0_1
-     wine-stable-11.0_1-macos-x64.tar.xz, SHA-256 b50dc50ec7f41d58b115a6b685d4d1315ba3c797bd3aa0f49213f2703cb82388
-   It is in Contents/Resources/wine. That build also carries wine-mono and wine-gecko (in wine/share/wine).
+2. Wine, as built for macOS by Gcenx (upstream Wine with the upstream merge requests listed in that release):
+     Wine Devel 11.23, x86_64 with WoW64
+     https://github.com/Gcenx/macOS_Wine_builds/releases/tag/11.23
+     wine-devel-11.23-macos-x64.tar.xz, SHA-256 65b8b5c9a3efce2c9048e3f1210d2e16800266fd641b4ed608a74332fad23a40
+   It is in Contents/Resources/wine, unchanged. That build also carries wine-mono and wine-gecko (in
+   wine/share/wine) and GStreamer.framework.
 
    Wine is free software, licensed under the GNU Lesser General Public License, version 2.1 or later.
    Copyright (c) 1993-2026 the Wine project authors. The license, the copyright notice and the list of authors are
-   in Contents/Resources/wine-licenses (LICENSE, COPYING.LIB, AUTHORS), taken from the wine-11.0 tag of
+   in Contents/Resources/wine-licenses (LICENSE, COPYING.LIB, AUTHORS), taken from the wine-11.23 tag of
    https://gitlab.winehq.org/wine/wine.
 
-   Source code: Wine 11.0 at https://gitlab.winehq.org/wine/wine/-/tree/wine-11.0 (also
-   https://dl.winehq.org/wine/source/11.0/), and the macOS build scripts at https://github.com/Gcenx/macOS_Wine_builds.
+   Source code: Wine 11.23 at https://gitlab.winehq.org/wine/wine/-/tree/wine-11.23 (also
+   https://dl.winehq.org/wine/source/11.x/), and the macOS build scripts at https://github.com/Gcenx/macOS_Wine_builds.
    You may replace the Wine in Contents/Resources/wine with your own build of Wine.
 
-   wine-mono (https://gitlab.winehq.org/mono/wine-mono) and wine-gecko (https://gitlab.winehq.org/wine/wine-gecko)
-   come with their own licenses; see those projects.
+   wine-mono (https://gitlab.winehq.org/mono/wine-mono), wine-gecko (https://gitlab.winehq.org/wine/wine-gecko) and
+   GStreamer (https://gstreamer.freedesktop.org, LGPL) come with their own licenses; see those projects.
 
 TwoFly does not contain, ship or download any games. You bring your own.

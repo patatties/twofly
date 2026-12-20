@@ -5,11 +5,13 @@
 # WINE_CACHE=<dir> keeps the Wine download between runs.
 set -euo pipefail
 
-# Pinned Wine: Gcenx's macOS build of Wine Stable 11.0 (x86_64 with WoW64, so it runs 32-bit Windows exes; Apple
-# Silicon through Rosetta 2). https://github.com/Gcenx/macOS_Wine_builds/releases/tag/11.0_1
-WINE_VERSION="11.0_1"
-WINE_URL="https://github.com/Gcenx/macOS_Wine_builds/releases/download/11.0_1/wine-stable-11.0_1-macos-x64.tar.xz"
-WINE_SHA256="b50dc50ec7f41d58b115a6b685d4d1315ba3c797bd3aa0f49213f2703cb82388"
+# Pinned Wine: Gcenx's macOS build of Wine Devel 11.23 (upstream Wine plus a few upstream merge requests, x86_64 with WoW64, so it runs 32-bit
+# Windows exes; Apple Silicon through Rosetta 2). https://github.com/Gcenx/macOS_Wine_builds/releases/tag/11.23
+# Not Wine Stable 11.0 (11.0_1): its wineboot hangs on Intel Macs with macOS 15 (stuck in setupapi PreInstall);
+# 11.23 gets through on Intel and Apple Silicon alike.
+WINE_VERSION="11.23"
+WINE_URL="https://github.com/Gcenx/macOS_Wine_builds/releases/download/11.23/wine-devel-11.23-macos-x64.tar.xz"
+WINE_SHA256="65b8b5c9a3efce2c9048e3f1210d2e16800266fd641b4ed608a74332fad23a40"
 
 here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$here/.." && pwd)"
@@ -56,7 +58,7 @@ plutil -lint "$app/Contents/Info.plist"
 cp "$exe_dir/TwoFly.exe" "$app/Contents/Resources/TwoFly.exe"
 printf '%s\n' "$exe_sha" >"$app/Contents/Resources/TwoFly.exe.sha256"
 ditto "$wine_src" "$app/Contents/Resources/wine"
-printf 'Wine %s\n%s\nsha256 %s\n' "$WINE_VERSION" "$WINE_URL" "$WINE_SHA256" >"$app/Contents/Resources/wine-version.txt"
+printf 'Wine Devel %s\n%s\nsha256 %s\n' "$WINE_VERSION" "$WINE_URL" "$WINE_SHA256" >"$app/Contents/Resources/wine-version.txt"
 cp "$here/NOTICE" "$app/Contents/Resources/NOTICE"
 mkdir -p "$app/Contents/Resources/wine-licenses"
 cp "$here/wine-licenses/"* "$app/Contents/Resources/wine-licenses/"
@@ -86,12 +88,7 @@ done
 iconutil -c icns "$iconset" -o "$app/Contents/Resources/TwoFly.icns"
 
 # --- Sign (ad hoc: no Apple Developer ID) -------------------------------------------------------------------------
-# Every Mach-O file of Wine first, then the bundle.
-find "$app/Contents/Resources/wine" -type f ! -name '*.dll' ! -name '*.exe' ! -name '*.drv' ! -name '*.sys' \
-    ! -name '*.nls' ! -name '*.inf' ! -name '*.msi' ! -name '*.cab' ! -name '*.ttf' ! -name '*.ttc' \
-    -print0 | xargs -0 file | grep 'Mach-O' | cut -d: -f1 | while IFS= read -r f; do
-        codesign --force -s - "$f"
-    done
+# Wine's own Mach-O files are already ad-hoc signed by Gcenx and stay as they are; this seals the bundle.
 codesign --force --deep -s - "$app"
 codesign --verify --deep --verbose=2 "$app"
 

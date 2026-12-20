@@ -60,9 +60,10 @@ Documents stay.
 The `TWOFLY_*` test switches from the main [README](../README.md) work on a Mac too; a value that is a macOS path
 (`/Users/...`) is turned into the Windows path for TwoFly.
 
-Bundled Wine: Gcenx's macOS build of **Wine Stable 11.0** (`11.0_1`, x86_64 with WoW64 for 32-bit programs),
-[release](https://github.com/Gcenx/macOS_Wine_builds/releases/tag/11.0_1), SHA-256
-`b50dc50ec7f41d58b115a6b685d4d1315ba3c797bd3aa0f49213f2703cb82388`. Wine is free software under the GNU LGPL 2.1 or
+Bundled Wine: Gcenx's macOS build of **Wine Devel 11.23** (upstream Wine, x86_64 with WoW64 for 32-bit programs,
+with GStreamer), [release](https://github.com/Gcenx/macOS_Wine_builds/releases/tag/11.23), SHA-256
+`65b8b5c9a3efce2c9048e3f1210d2e16800266fd641b4ed608a74332fad23a40`. Wine Stable 11.0 was tried first, but setting up
+its prefix hangs on Intel Macs with macOS 15. Wine is free software under the GNU LGPL 2.1 or
 later; the license, the authors and where to get the source are in `TwoFly.app/Contents/Resources/NOTICE` and
 `wine-licenses`.
 
@@ -72,9 +73,10 @@ later; the license, the authors and where to get the source are in `TwoFly.app/C
   running in the same Wine prefix; the macOS Steam app does not count. LAN and direct-IP play do not need Steam.
 - **Games**: every game runs in Wine. Whether a game works on a Mac depends on Wine, not on TwoFly; the
   [Wine AppDB](https://appdb.winehq.org) is a good place to look. Games using DirectX 10/11/12 or anti-cheat are the
-  most likely to have trouble. GStreamer is not included, so in-game videos of some games may stay black.
+  most likely to have trouble.
 - **Apple Silicon** runs Wine through Rosetta 2. Apple has announced that Rosetta 2 stays fully available up to
   macOS 27 and is limited after that; a later TwoFly.dmg may then need a native arm64 Wine.
+- The star of favorites on JOIN shows as an empty box: Wine's own fonts have no star.
 - **Not notarized**: there is no Apple Developer ID, so the first start needs the Gatekeeper step above, and again
   after installing a new TwoFly.dmg.
 - Tested automatically on GitHub's macOS runners (Apple Silicon with Rosetta 2, and Intel): the dmg, the app bundle,
