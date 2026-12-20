@@ -158,6 +158,18 @@ else
             break
         fi
     done
+    # OneDrive (or a share) synced to a custom place: let Spotlight find the TwoFly.exe of Windows and use its Games.
+    if [ -z "$games_shared" ] && command -v mdfind >/dev/null 2>&1; then
+        shared="$(mdfind -name 'TwoFly.exe' 2>/dev/null | while IFS= read -r exe; do
+            dir="$(dirname "$exe")"
+            case "$dir" in *"/Library/Application Support/TwoFly"*) continue ;; esac
+            if [ -d "$dir/Games" ]; then printf '%s\n' "$dir"; break; fi
+        done)"
+        if [ -n "$shared" ]; then
+            games="$shared/Games"
+            games_shared="$shared"
+        fi
+    fi
     if [ -z "$games_shared" ]; then
         games="$HOME/Games/TwoFly"
     fi

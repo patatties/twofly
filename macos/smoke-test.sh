@@ -139,6 +139,19 @@ else
     fail "second screenshot missing or empty"
 fi
 
+# --- Shared games folder: without TWOFLY_MAC_GAMES the Windows OneDrive games/Games folder is used -----------------
+shared_home="$t/shared-home"
+mkdir -p "$shared_home/OneDrive/games/Games"
+( unset TWOFLY_MAC_GAMES
+  HOME="$shared_home" TWOFLY_TAB=games TWOFLY_SCREENSHOT="$ev/twofly-shared.bmp" TWOFLY_SCREENSHOT_SECONDS=8 \
+      limit 120 "$app/Contents/MacOS/TwoFly" >>"$ev/commands.log" 2>&1 )
+code=$?
+check "shared games start: launcher exit code 0" test "$code" = 0
+check "C:\\\\TwoFly\\\\Games links to the shared Windows games folder" test \
+    "$(readlink "$t/support/prefix/drive_c/TwoFly/Games")" = "$shared_home/OneDrive/games/Games"
+check "launcher log names the shared games folder" grep -q 'shared OneDrive/Windows games folder' "$ev/logs/launcher.log"
+check "no Mac-only how-to file in the shared games folder" test ! -f "$shared_home/OneDrive/games/Games/Put your Windows game folders here.txt"
+
 # --- Third start the way Finder does it: open(1) through Launch Services --------------------------------------------
 # Launch Services does not pass this shell's environment on, hence --env (macOS 13 and newer).
 start=$(date +%s)
