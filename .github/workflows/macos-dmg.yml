@@ -156,8 +156,7 @@ jobs:
           path: |
             build/TwoFly.dmg
             build/TwoFly.dmg.sha256
-            build/TwoFly.app.zip
-            build/TwoFly.app.zip.sha256
+            build/TwoFly.app
           compression-level: 0
           if-no-files-found: error
 

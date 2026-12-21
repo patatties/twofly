@@ -17,9 +17,10 @@ TwoFly does not contain, ship or download any games: you bring your own Windows 
 3. On an Apple Silicon Mac (M1 and newer) Wine needs **Rosetta 2**. If it is missing TwoFly offers to install it
    (macOS asks for your password).
 
-**Prefer the `.app` directly?** The CI build also gives **`TwoFly.app.zip`** next to `TwoFly.dmg`: unzip it, drag
-`TwoFly.app` onto Applications, done. It is the exact same app as in the dmg (a `.app` is a folder, so it can only be
-downloaded as a zip; GitHub cannot store a bare `.app`). The same first-time Gatekeeper step below applies.
+**Prefer the `.app` directly?** The CI artifact `TwoFly-dmg` carries **`TwoFly.app`** as a folder next to
+`TwoFly.dmg` — no separate zip is made: unpack the artifact (GitHub always packs artifacts as a zip for download),
+drag `TwoFly.app` onto Applications, done. It is the exact same app as in the dmg. The same first-time Gatekeeper
+step below applies.
 
 ## First start
 

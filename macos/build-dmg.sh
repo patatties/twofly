@@ -138,19 +138,12 @@ rm -f "$out/TwoFly.dmg"
 hdiutil create -volname TwoFly -srcfolder "$work/dmg" -ov -format UDZO "$out/TwoFly.dmg"
 shasum -a 256 "$out/TwoFly.dmg" | tee "$out/TwoFly.dmg.sha256"
 
-# The app on its own too, for Mac users who want the .app directly (a .app is a folder, so it goes in a zip):
-# unzip, drag TwoFly.app to Applications, same app as inside the dmg.
-rm -f "$out/TwoFly.app.zip"
-ditto -c -k --sequesterRsrc --keepParent "$app" "$out/TwoFly.app.zip"
-shasum -a 256 "$out/TwoFly.app.zip" | tee "$out/TwoFly.app.zip.sha256"
-zipcheck="$work/zip-check"
-rm -rf "$zipcheck"
-mkdir -p "$zipcheck"
-ditto -x -k "$out/TwoFly.app.zip" "$zipcheck"
-[ -x "$zipcheck/TwoFly.app/Contents/MacOS/TwoFly" ] || { echo "build-dmg: TwoFly.app.zip has no TwoFly.app launcher" >&2; exit 1; }
-codesign --verify --deep --strict "$zipcheck/TwoFly.app"
-rm -rf "$zipcheck"
+# The .app on its own too, as a folder (no zip of it): the CI artifact carries TwoFly.app next to TwoFly.dmg.
+rm -rf "$out/TwoFly.app"
+ditto "$app" "$out/TwoFly.app"
+codesign --verify --deep --strict "$out/TwoFly.app"
+[ -x "$out/TwoFly.app/Contents/MacOS/TwoFly" ] || { echo "build-dmg: TwoFly.app has no launcher" >&2; exit 1; }
 
-du -sh "$app" "$out/TwoFly.dmg" "$out/TwoFly.app.zip"
+du -sh "$app" "$out/TwoFly.dmg" "$out/TwoFly.app"
 echo "build-dmg: $out/TwoFly.dmg"
-echo "build-dmg: $out/TwoFly.app.zip"
+echo "build-dmg: $out/TwoFly.app"
