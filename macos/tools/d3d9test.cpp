@@ -133,7 +133,8 @@ int main(int argc, char** argv) {
         return (int)code;
     }
     Say("d3d9test: %d-bit, frames=%d draws=%d size=%dx%d", (int)sizeof(void*) * 8, frames, draws, width, height);
-    for (const char* n : {"WINEDLLOVERRIDES", "VK_ICD_FILENAMES", "VK_DRIVER_FILES", "DXVK_STATE_CACHE_PATH"})
+    // Not VK_ICD_FILENAMES: Wine passes VK_* on to its own Vulkan code but hides them from Windows programs.
+    for (const char* n : {"WINEDLLOVERRIDES", "DXVK_STATE_CACHE_PATH"})
         Say("env %s=%s", n, GetEnvironmentVariableA(n, env, sizeof env) ? env : "");
 
     WNDCLASSA wc = {};

@@ -138,7 +138,7 @@ note ""
 note "--- Direct3D 9: DXVK ($(head -n 1 "$dx/version.txt"), expected here: $expect) ---"
 sed 's/^/      /' "$dx/SHA256SUMS" | tee -a "$report"
 ls -l "$dx" | sed 's/^/      /' | tee -a "$report"
-note "      GPU: $(system_profiler SPDisplaysDataType 2>/dev/null | grep -E 'Chipset|Metal|Vendor' | tr -s ' \n' ' ')"
+note "      GPU: $(system_profiler SPDisplaysDataType 2>/dev/null | grep -E 'Chipset|Metal|Vendor' | tr -s ' \n' ' ' | grep . || echo 'system_profiler names none')"
 check "DXVK files in the app match SHA256SUMS" eval '( cd "$dx" && shasum -a 256 -c SHA256SUMS )'
 grep -a 'prereqs: dxvk\|prereqs: result: DXVK\|prereqs: Checking Direct3D' "$ev/logs/launcher.log" | sed 's/^/      /' | tee -a "$report"
 hget() { /bin/bash "$helper" get "$1"; }
@@ -163,12 +163,18 @@ if [ "$expect" = on ]; then
     # A dummy game: TwoFly.exe -> d3d9test.exe (as prelauncher) -> d3d9test.exe (as the game).
     mkdir -p "$t/games/D3D9 Dummy"
     cp "$dx/d3d9test.exe" "$t/games/D3D9 Dummy/d3d9test.exe"
-    TWOFLY_TAB=games TWOFLY_TEST_PLAY=d3d9test TWOFLY_D3D9TEST_CHILD=1 TWOFLY_D3D9TEST_LOG="$ev/d3d9-from-twofly.txt" \
+    # MoltenVK writes its version to launcher.log here: Wine hides VK_* from Windows programs, so the game cannot tell.
+    mvk_lines() { grep -a 'MoltenVK version' "$ev/logs/launcher.log" | tr -d '\r'; }
+    before="$(mvk_lines | wc -l | tr -d ' ')"
+    MVK_CONFIG_LOG_LEVEL=3 TWOFLY_TAB=games TWOFLY_TEST_PLAY=d3d9test TWOFLY_D3D9TEST_CHILD=1 TWOFLY_D3D9TEST_LOG="$ev/d3d9-from-twofly.txt" \
         TWOFLY_SCREENSHOT="$ev/twofly-dummy.bmp" TWOFLY_SCREENSHOT_SECONDS=30 \
         limit 120 "$app/Contents/MacOS/TwoFly" >>"$ev/commands.log" 2>&1
     grep -aE '^env|^d3d9|^adapter|^D3D9TEST' "$ev/d3d9-from-twofly.txt" 2>/dev/null | tr -d '\r' | sed 's/^/      /' | tee -a "$report"
-    check "TwoFly.exe -> prelauncher -> game: the overrides and the Vulkan driver arrive" eval \
-        'grep -q "d3d9test: prelauncher" "$ev/d3d9-from-twofly.txt" && grep -q "^env WINEDLLOVERRIDES=.*d3d9=n,b" "$ev/d3d9-from-twofly.txt" && grep -q "^env VK_ICD_FILENAMES=.*Resources/dxvk/MoltenVK_icd.json" "$ev/d3d9-from-twofly.txt"'
+    mvk_lines | tail -n +"$((before + 1))" | cut -c1-120 | sed 's/^/      launcher.log: /' | tee -a "$report"
+    check "TwoFly.exe -> prelauncher -> game: the overrides arrive" eval \
+        'grep -q "d3d9test: prelauncher" "$ev/d3d9-from-twofly.txt" && grep -q "^env WINEDLLOVERRIDES=.*d3d9=n,b" "$ev/d3d9-from-twofly.txt"'
+    check "TwoFly.exe -> prelauncher -> game: the game loads MoltenVK 1.4.2, no other" eval \
+        '[ "$(mvk_lines | tail -n +"$((before + 1))" | grep -o "MoltenVK version [0-9.]*" | sort -u)" = "MoltenVK version 1.4.2" ]'
     check "TwoFly.exe -> prelauncher -> game: DXVK draws the right pictures" grep -q '^D3D9TEST: DONE' "$ev/d3d9-from-twofly.txt"
     check "shader cache in C:\\TwoFly\\dxvk-cache, not in the game folder" eval \
         'ls "$t/support/prefix/drive_c/TwoFly/dxvk-cache/"*.dxvk-cache >/dev/null && [ "$(ls "$t/games/D3D9 Dummy")" = d3d9test.exe ]'
