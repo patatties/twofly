@@ -286,7 +286,8 @@ redistributable, as in the game repos.
 
 ## macOS
 
-`TwoFly.dmg` runs this same Windows `TwoFly.exe` on a Mac: `TwoFly.app` carries the released exe and a Wine to run it
+`TwoFly.dmg` (and `TwoFly.app.zip`, the same app for dragging straight into Applications) runs this same Windows
+`TwoFly.exe` on a Mac: `TwoFly.app` carries the released exe and a Wine to run it
 (and the Windows games it starts), in its own Wine prefix. It uses the `Games` folder next to `TwoFly.app` — or next
 to the `TwoFly.dmg` when you run it from the mounted image — like next to `TwoFly.exe` on Windows; without one it
 falls back to the shared OneDrive games folder, then `~/Games/TwoFly`. It is built and smoke-tested
