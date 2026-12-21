@@ -34,7 +34,8 @@ fresh() {
     mkdir -p "$C/logs"
     export TWOFLY_MAC_SUPPORT="$S" TWOFLY_MAC_LOGS="$C/logs" TWOFLY_PREREQ_TEST=1
     export TWOFLY_PREREQ_FAKE_ARCH="${1:-arm64}" TWOFLY_PREREQ_FAKE_ROSETTA="$C/rosetta-installed"
-    export TWOFLY_PREREQ_FAKE_STEAM_RUN=1
+    export TWOFLY_PREREQ_FAKE_STEAM_RUN=1 TWOFLY_PREREQ_FAKE_DXVK_CHECK=ok
+    export TWOFLY_PREREQ_DXVK_DIR="$C/dxvk" TWOFLY_MAC_WINE="$C/wine"
     unset TWOFLY_PREREQ_STEAM_URL TWOFLY_PREREQ_STEAM_SHA256 TWOFLY_PREREQ_FAKE_ROSETTA_FAIL
     note ""
     note "--- case $case_no: $2"
@@ -47,6 +48,23 @@ eq() { [ "$1" = "$2" ] || { note "      got '$1', expected '$2'"; return 1; }; }
 make_prefix() { mkdir -p "$P/drive_c/users/me" && touch "$P/.twofly-ready" "$P/system.reg"; }
 put_steam() { mkdir -p "$P/drive_c/Program Files (x86)/Steam" && echo theirs >"$P/drive_c/Program Files (x86)/Steam/steam.exe"; }
 steam_exe() { [ -f "$P/drive_c/Program Files (x86)/Steam/steam.exe" ]; }
+# A Wine with its own two d3d9.dll, the same in the prefix, and a TwoFly.app with DXVK files (named after $1).
+sys32() { printf '%s' "$P/drive_c/windows/syswow64/d3d9.dll"; }
+sys64() { printf '%s' "$P/drive_c/windows/system32/d3d9.dll"; }
+make_wine_d3d9() {
+    mkdir -p "$C/wine/lib/wine/i386-windows" "$C/wine/lib/wine/x86_64-windows" "$(dirname "$(sys32)")" "$(dirname "$(sys64)")"
+    printf 'MZ Wine builtin DLL 32\n' >"$C/wine/lib/wine/i386-windows/d3d9.dll"
+    printf 'MZ Wine builtin DLL 64\n' >"$C/wine/lib/wine/x86_64-windows/d3d9.dll"
+    cp "$C/wine/lib/wine/i386-windows/d3d9.dll" "$(sys32)"; cp "$C/wine/lib/wine/x86_64-windows/d3d9.dll" "$(sys64)"
+}
+make_dxvk() {
+    mkdir -p "$C/dxvk/x32" "$C/dxvk/x64"
+    printf 'MZ dxvk %s 32\n' "$1" >"$C/dxvk/x32/d3d9.dll"; printf 'MZ dxvk %s 64\n' "$1" >"$C/dxvk/x64/d3d9.dll"
+    printf 'DXVK %s\n' "$1" >"$C/dxvk/version.txt"
+    ( cd "$C/dxvk" && shasum -a 256 x32/d3d9.dll x64/d3d9.dll version.txt >SHA256SUMS )
+}
+dxvk_files() { cmp -s "$C/dxvk/x32/d3d9.dll" "$(sys32)" && cmp -s "$C/dxvk/x64/d3d9.dll" "$(sys64)"; }
+wine_files() { cmp -s "$C/wine/lib/wine/i386-windows/d3d9.dll" "$(sys32)" && cmp -s "$C/wine/lib/wine/x86_64-windows/d3d9.dll" "$(sys64)"; }
 fake_installer() {
     printf 'not really SteamSetup.exe %s\n' "$1" >"$C/SteamSetup.exe"
     export TWOFLY_PREREQ_STEAM_URL="file://$C/SteamSetup.exe"
@@ -83,8 +101,8 @@ ok "status.txt written" test -s "$st"
 cp "$st" "$ev/status-example.txt"
 ok "version=1" eq "$(sv version)" 1
 ok "updated is unix seconds" eval '[ "$(sv updated)" -gt 1700000000 ]'
-ok "items=rosetta,prefix,steam,bundled" eq "$(sv items)" rosetta,prefix,steam,bundled
-for it in rosetta prefix steam bundled; do
+ok "items=rosetta,prefix,dxvk,steam,bundled" eq "$(sv items)" rosetta,prefix,dxvk,steam,bundled
+for it in rosetta prefix dxvk steam bundled; do
     missing=""
     for f in title detail status status_text existed_before installed_by_us can_install can_undo install_label \
         undo_label undo_confirm reason attention; do
@@ -283,6 +301,87 @@ sleep 2
 ok "a stale request from an earlier session is dropped, not run" eval '[ ! -e "$R/old.req" ] && [ ! -e "$R/old.done" ] && steam_exe'
 kill "$sleeper"; wait "$watcher" 2>/dev/null
 cp "$L" "$ev/launcher-watcher-case.log"
+
+# 11 DXVK: on by default, UNDO, declined, INSTALL again
+fresh arm64 "DXVK by default, UNDO, stays off, INSTALL again"
+touch "$C/rosetta-installed"; hq init; make_dxvk one
+ok "ensure-dxvk without a prefix does nothing" eval 'hq ensure-dxvk && [ ! -e "$P" ]'
+make_prefix; make_wine_d3d9; hq init; hq status
+ok "dxvk.existed_before=no" eq "$(g dxvk.existed_before)" no
+ok "status before: Off, INSTALL, no attention" eq "$(sv dxvk.status)/$(sv dxvk.status_text)/$(sv dxvk.can_install)/$(sv dxvk.can_undo)/$(sv dxvk.attention)" missing/Off/yes/no/no
+ok "ensure-dxvk puts it in" hq ensure-dxvk
+ok "32-bit in syswow64, 64-bit in system32" dxvk_files
+ok "dxvk.installed_by_us=yes" eq "$(g dxvk.installed_by_us)" yes
+ok "both hashes in the state" eq "$(g dxvk.x32_sha256) $(g dxvk.x64_sha256)" "$(shasum -a 256 "$(sys32)" | cut -d' ' -f1) $(shasum -a 256 "$(sys64)" | cut -d' ' -f1)"
+ok "logged" grep -q "prereqs: result: DXVK is on" "$L"
+hq status
+ok "status: On, set up by TwoFly, UNDO" eq "$(sv dxvk.status)/$(sv dxvk.status_text)/$(sv dxvk.can_install)/$(sv dxvk.can_undo)" "installed/On, set up by TwoFly/no/yes"
+cp "$S/prereqs.state" "$C/state.before"
+ok "next start: nothing to do" eval 'hq ensure-dxvk && cmp -s "$S/prereqs.state" "$C/state.before"'
+ok "undo dxvk" hq undo dxvk
+ok "Wine's own d3d9.dll is back, byte for byte" wine_files
+ok "state: not installed, declined" eq "$(g dxvk.installed_by_us)/$(g dxvk.declined)" no/yes
+ok "next start: stays off" eval 'hq init && hq ensure-dxvk && wine_files'
+hq status
+ok "status: Off, INSTALL" eq "$(sv dxvk.status)/$(sv dxvk.can_install)/$(sv dxvk.can_undo)" missing/yes/no
+ok "undo again: nothing to do (exit 0)" eval 'hq undo dxvk && wine_files'
+ok "install dxvk from the tab" hq install dxvk
+ok "on again, not declined any more" eval 'dxvk_files && [ "$(g dxvk.installed_by_us)/$(g dxvk.declined)" = yes/no ]'
+ok "no temporary files left" eval '! ls "$P"/drive_c/windows/*/*.twofly >/dev/null 2>&1'
+
+# 12 a new TwoFly.dmg, a changed file, an interrupted copy
+note ""; note "--- still case $case_no: other files in a new TwoFly.app"
+make_dxvk two
+ok "a new TwoFly.app replaces TwoFly's own older files" eval 'hq ensure-dxvk && dxvk_files && [ "$(g dxvk.version)" = "DXVK two" ]'
+cp "$C/wine/lib/wine/i386-windows/d3d9.dll" "$(sys32)"
+ok "Wine put its own d3d9.dll back (prefix update): set up again" eval 'hq ensure-dxvk && dxvk_files'
+cp "$C/wine/lib/wine/x86_64-windows/d3d9.dll" "$(sys64)"
+sed -i.bak 's/^dxvk.installed_by_us=yes/dxvk.installed_by_us=no/' "$S/prereqs.state"
+ok "interrupted halfway: finished at the next start" eval 'hq ensure-dxvk && dxvk_files && [ "$(g dxvk.installed_by_us)" = yes ]'
+printf 'MZ somebody else\n' >"$(sys32)"
+ok "somebody else's d3d9.dll is not overwritten" eval 'hq ensure-dxvk; grep -q "somebody else" "$(sys32)"'
+hq undo dxvk
+ok "nor removed by UNDO" grep -q "somebody else" "$(sys32)"
+
+# 13 DXVK does not work on this Mac
+fresh x86_64 "the check on this Mac fails"
+hq init; make_prefix; make_wine_d3d9; make_dxvk one
+TWOFLY_PREREQ_FAKE_DXVK_CHECK=fail hq ensure-dxvk; code=$?
+ok "exit 1, Wine's own files back, not claimed" eval '[ $code = 1 ] && wine_files && [ "$(g dxvk.installed_by_us)" = no ]'
+hq status
+ok "status says so, INSTALL offered" eq "$(sv dxvk.status)/$(sv dxvk.status_text)/$(sv dxvk.can_install)" "error/Off: it does not work on this Mac/yes"
+ok "not tried again at every start" eval 'hq ensure-dxvk && wine_files'
+make_dxvk two
+ok "tried again with other files in a new TwoFly.app" eval 'hq ensure-dxvk && dxvk_files'
+
+# 14 a native d3d9.dll that was there before TwoFly
+fresh arm64 "somebody's own d3d9.dll in an older prefix"
+make_prefix; make_wine_d3d9; make_dxvk one; printf 'MZ their own\n' >"$(sys32)"
+hq init
+ok "dxvk.existed_before=yes" eq "$(g dxvk.existed_before)" yes
+ok "ensure-dxvk leaves it alone" eval 'hq ensure-dxvk; grep -q "their own" "$(sys32)"'
+hq status
+ok "status: no buttons, with the reason" eq "$(sv dxvk.status)/$(sv dxvk.can_install)/$(sv dxvk.can_undo)/$(sv dxvk.reason)" "installed/no/no/Not put there by TwoFly; TwoFly leaves it alone."
+hq install dxvk; code=$?; hq undo dxvk; code="$code/$?"
+ok "INSTALL and UNDO refused (exit 2)" eq "$code" 2/2
+ok "still theirs" grep -q "their own" "$(sys32)"
+
+# 15 damaged files in the app, no files in the app, a pending removal, the state after a removal
+fresh arm64 "damaged TwoFly.app, app without DXVK, prefix removal"
+hq init; make_prefix; make_wine_d3d9; make_dxvk one; printf 'x' >>"$C/dxvk/x64/d3d9.dll"
+h install dxvk >"$C/out.txt" 2>&1
+ok "hash mismatch: refused with exit 3" eq "$?" 3
+ok "hash mismatch: nothing copied, clear message" eval 'wine_files && grep -q "^result: The DXVK files in TwoFly.app are damaged" "$C/out.txt"'
+mv "$C/dxvk" "$C/dxvk.away"
+ok "app without DXVK: a start changes nothing" eval 'hq ensure-dxvk && wine_files'
+hq status
+ok "app without DXVK: no INSTALL" eq "$(sv dxvk.can_install)" no
+make_dxvk one; hq undo prefix; hq install dxvk
+ok "pending removal: install refused (exit 2)" eq "$?" 2
+hq keep prefix; hq install dxvk; hq undo dxvk; hq undo prefix; hq finish-remove
+ok "after the removal nothing of DXVK is remembered" eq "$(g dxvk.installed_by_us)/$(g dxvk.declined)/$(g dxvk.existed_before)/$(g dxvk.x32_sha256)" no/no/no/
+make_prefix; make_wine_d3d9
+ok "the new prefix gets DXVK again" eval 'hq ensure-dxvk && dxvk_files'
 
 # 10 the real Valve installer still matches the pin (downloaded, never run)
 note ""

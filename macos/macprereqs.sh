@@ -5,16 +5,17 @@
 #
 #   macprereqs.sh init                remember what is already on this Mac, before TwoFly changes anything
 #   macprereqs.sh status              write <support>/prereqs/status.txt and print it
-#   macprereqs.sh install <item>      rosetta | steam   (prefix: same as keep while a removal is pending)
-#   macprereqs.sh undo <item>         steam (only one TwoFly installed) | prefix (marks it for removal)
+#   macprereqs.sh install <item>      rosetta | steam | dxvk   (prefix: same as keep while a removal is pending)
+#   macprereqs.sh undo <item>         steam, dxvk (only one TwoFly installed) | prefix (marks it for removal)
 #   macprereqs.sh keep <item>         prefix: cancel a pending removal
 #   macprereqs.sh watch <pid>         serve requests/ while <pid> runs (TwoFly.sh starts it)
 #   macprereqs.sh finish-remove       remove the prefix if a removal is pending (TwoFly.sh, while TwoFly.exe is closed)
+#   macprereqs.sh ensure-dxvk         put DXVK in the prefix unless it was undone (TwoFly.sh, before TwoFly.exe starts)
 #   macprereqs.sh get <key>           one value from prereqs.state (for TwoFly.sh)
 #   macprereqs.sh fetch-steam <dir>   download Valve's installer to <dir> and check its pinned SHA-256 (never runs it)
 #
 # Items: rosetta (Rosetta 2, Apple Silicon only), prefix (TwoFly's Wine prefix), steam (Windows Steam in that prefix),
-# bundled (what TwoFly.app brings: Wine and TwoFly.exe; information only).
+# dxvk (Direct3D 9 through DXVK and MoltenVK, from TwoFly.app, in that prefix), bundled (what TwoFly.app brings: Wine and TwoFly.exe; information only).
 #
 # prereqs.state (key=value) remembers per item whether it was there before TwoFly (existed_before) and whether TwoFly
 # installed it (installed_by_us). UNDO only ever removes what TwoFly installed itself.
@@ -39,7 +40,9 @@ dir="$support/prereqs"
 reqdir="$dir/requests"
 log="$logs/launcher.log"
 wine_dir="${TWOFLY_MAC_WINE:-$here/../wine}"
-items="rosetta,prefix,steam,bundled"
+items="rosetta,prefix,dxvk,steam,bundled"
+# What build-dmg.sh put in the app: x32/d3d9.dll, x64/d3d9.dll, MoltenVK with its ICD file, d3d9test.exe, SHA256SUMS.
+dxvk_dir="$here/../dxvk"
 
 # Test switches, only with TWOFLY_PREREQ_TEST=1 (see macos/README.md).
 t=0
@@ -47,6 +50,7 @@ t=0
 tv() { [ "$t" = 1 ] && eval "printf '%s' \"\${$1:-}\""; }  # value of a test switch, "" outside test mode
 if [ "$t" = 1 ]; then
     [ -n "$(tv TWOFLY_PREREQ_STEAM_URL)" ] && STEAM_URL="$(tv TWOFLY_PREREQ_STEAM_URL)"
+    [ -n "$(tv TWOFLY_PREREQ_DXVK_DIR)" ] && dxvk_dir="$(tv TWOFLY_PREREQ_DXVK_DIR)"
     [ -n "$(tv TWOFLY_PREREQ_STEAM_SHA256)" ] && STEAM_SHA256="$(tv TWOFLY_PREREQ_STEAM_SHA256)"
 fi
 
@@ -109,6 +113,25 @@ steam_present() { steam_dir >/dev/null; }
 winpath() { printf 'C:%s' "$(printf '%s' "${1#"$prefix/drive_c"}" | tr '/' '\\')"; }
 # A Windows Steam of this prefix is running (its processes show their Windows path).
 steam_running() { ps -axo command 2>/dev/null | grep -i -e 'Steam\\steam\.exe' -e 'steamwebhelper' | grep -v grep >/dev/null; }
+sha() { shasum -a 256 "$1" 2>/dev/null | cut -d' ' -f1; }
+# The two d3d9.dll of the prefix: 32-bit programs load the one in syswow64, 64-bit programs the one in system32.
+dxvk_target() { case "$1" in x32) printf '%s' "$prefix/drive_c/windows/syswow64/d3d9.dll" ;; x64) printf '%s' "$prefix/drive_c/windows/system32/d3d9.dll" ;; esac; }
+dxvk_builtin() { case "$1" in x32) printf '%s' "$wine_dir/lib/wine/i386-windows/d3d9.dll" ;; x64) printf '%s' "$wine_dir/lib/wine/x86_64-windows/d3d9.dll" ;; esac; }
+# Wine marks its own DLLs in the DOS header.
+wine_dll() { head -c 1024 "$1" 2>/dev/null | LC_ALL=C grep -a -q -e 'Wine builtin DLL' -e 'Wine placeholder DLL'; }
+# Is the file the one TwoFly put there (by the recorded hash)?
+dxvk_ours() { local h; h="$(state_get "dxvk.$1_sha256")"; [ -n "$h" ] && [ "$(sha "$(dxvk_target "$1")")" = "$h" ]; }
+# A d3d9.dll that is neither Wine's nor TwoFly's.
+dxvk_foreign() {
+    local a f
+    for a in x32 x64; do
+        f="$(dxvk_target "$a")"
+        [ -f "$f" ] && ! wine_dll "$f" && ! dxvk_ours "$a" && return 0
+    done
+    return 1
+}
+dxvk_on() { [ "$(state_get dxvk.installed_by_us)" = yes ] && dxvk_ours x32 && dxvk_ours x64; }
+dxvk_payload() { [ -f "$dxvk_dir/SHA256SUMS" ] && [ -f "$dxvk_dir/x32/d3d9.dll" ] && [ -f "$dxvk_dir/x64/d3d9.dll" ]; }
 prefix_size() {
     local k
     k="$(du -sk "$prefix" 2>/dev/null | cut -f1)"
@@ -134,6 +157,9 @@ cmd_init() {
     fi
     if [ -z "$(state_get steam.existed_before)" ]; then
         rec+=(steam.existed_before "$(yn steam_present)" steam.installed_by_us no)
+    fi
+    if [ -z "$(state_get dxvk.existed_before)" ]; then
+        rec+=(dxvk.existed_before "$(yn dxvk_foreign)" dxvk.installed_by_us no dxvk.declined no)
     fi
     if [ -z "$(state_get prefix.existed_before)" ]; then
         rec+=(prefix.existed_before "$(yn test -d "$prefix")" prefix.created_by_us yes prefix.remove_pending no)
@@ -235,6 +261,28 @@ status_steam() {
     fi
 }
 
+status_dxvk() {
+    local eb by err title="Direct3D 9 speed-up (DXVK)"
+    local detail="Direct3D 9 games run on Metal (DXVK and MoltenVK) instead of Wine's slower OpenGL. Comes with TwoFly.app."
+    eb="$(state_get dxvk.existed_before)"; by="$(state_get dxvk.installed_by_us)"; err="$(state_get dxvk.last_error)"
+    eb="${eb:-unknown}"; by="${by:-no}"
+    if dxvk_on; then
+        item dxvk "$title" "$detail" installed "On, set up by TwoFly" "$eb" "$by" no yes no ""
+    elif dxvk_foreign; then
+        item dxvk "$title" "$detail" installed "Another d3d9.dll is in use" "$eb" "$by" no no no \
+            "Not put there by TwoFly; TwoFly leaves it alone."
+    elif [ "$(state_get prefix.remove_pending)" = yes ]; then
+        item dxvk "$title" "$detail" missing "Off" "$eb" "$by" no no no \
+            "The Windows environment will be removed when TwoFly closes."
+    elif ! prefix_ready || ! dxvk_payload; then
+        item dxvk "$title" "$detail" missing "Off" "$eb" "$by" no no no "TwoFly sets it up by itself when it starts."
+    elif [ -n "$err" ]; then
+        item dxvk "$title" "$detail" error "Off: $err" "$eb" "$by" yes no no ""
+    else
+        item dxvk "$title" "$detail" missing "Off" "$eb" "$by" yes no no ""
+    fi
+}
+
 status_bundled() {
     local wv
     wv="$(head -n 1 "$here/../wine-version.txt" 2>/dev/null)"
@@ -249,7 +297,7 @@ cmd_status() {
     kv version 1
     kv updated "$(date +%s)"
     kv items "$items"
-    status_rosetta; status_prefix; status_steam; status_bundled
+    status_rosetta; status_prefix; status_dxvk; status_steam; status_bundled
     kv steam_ready "$(yn steam_present)"
     if [ -n "$working_item" ]; then
         # The request that is running: its item shows "working", without buttons.
@@ -366,6 +414,117 @@ undo_steam() {
     return 0
 }
 
+# --- DXVK: Direct3D 9 on Vulkan on Metal --------------------------------------------------------------------------
+# Puts Wine's own d3d9.dll back where TwoFly's is. A file that somebody changed since then is left alone.
+dxvk_restore() {
+    local a f b left=0
+    for a in x32 x64; do
+        f="$(dxvk_target "$a")"; b="$(dxvk_builtin "$a")"
+        if [ -f "$f" ] && ! dxvk_ours "$a"; then
+            wine_dll "$f" || { say "dxvk: $f is not TwoFly's any more; left alone"; left=1; }
+            continue
+        fi
+        if [ -f "$b" ] && cp "$b" "$f.twofly" && mv -f "$f.twofly" "$f"; then say "dxvk: Wine's own d3d9.dll is back in $f"
+        else rm -f "$f.twofly" "$f"; say "dxvk: removed $f"; fi
+    done
+    return "$left"
+}
+
+# Draws a few pictures with Direct3D 9 in the prefix and checks their colours (d3d9test.exe, no visible window). A Mac
+# where this fails keeps Wine's own Direct3D 9.
+dxvk_check() {
+    local o code icd="$dxvk_dir/MoltenVK_icd.json"
+    case "$(tv TWOFLY_PREREQ_FAKE_DXVK_CHECK)" in ok) return 0 ;; fail) return 1 ;; esac
+    o="$(cd "$dxvk_dir" && WINEPREFIX="$prefix" WINEDEBUG=-all WINEDLLOVERRIDES="winemenubuilder.exe=d;d3d9=n,b" \
+        VK_ICD_FILENAMES="$icd" VK_DRIVER_FILES="$icd" MVK_CONFIG_LOG_LEVEL=1 DXVK_LOG_LEVEL=warn DXVK_LOG_PATH=none \
+        DXVK_STATE_CACHE=0 limit 60 "$wine_dir/bin/wine" d3d9test.exe --hidden 1 --frames 60 --draws 200 --seconds 5 2>&1)"
+    code=$?
+    o="$(printf '%s\n' "$o" | tr -d '\r')"
+    printf '%s\n' "$o" | tail -n 40 | while IFS= read -r line; do say "dxvk: check: $line"; done
+    [ "$code" = 0 ] || say "dxvk: check: exit code $code"
+    printf '%s\n' "$o" | grep -q '^D3D9TEST: DONE$'
+}
+
+install_dxvk() {
+    local a f h version
+    if dxvk_on; then result "DXVK is already on."; return 0; fi
+    if [ "$(state_get prefix.remove_pending)" = yes ]; then
+        result "The Windows environment will be removed when TwoFly closes; KEEP it first."; return 2
+    fi
+    if ! prefix_ready; then result "TwoFly's Windows environment is not set up yet; start TwoFly again."; return 2; fi
+    if dxvk_foreign; then result "Another d3d9.dll is in the Windows environment, not from TwoFly; TwoFly leaves it alone."; return 2; fi
+    if ! dxvk_payload; then result "This copy of TwoFly.app has no DXVK in it. Download TwoFly.dmg again."; return 1; fi
+    if ! ( cd "$dxvk_dir" && shasum -a 256 -c SHA256SUMS ) >>"$log" 2>&1; then
+        state_set dxvk.last_error "TwoFly.app is damaged"
+        result "The DXVK files in TwoFly.app are damaged. Download TwoFly.dmg again."
+        return 3
+    fi
+    version="$(head -n 1 "$dxvk_dir/version.txt" 2>/dev/null)"
+    info "Setting up ${version:-DXVK}"
+    # Older files of TwoFly go first, then the new hashes, then the new files: also after an interrupted copy TwoFly
+    # knows which files are its own.
+    dxvk_restore
+    state_set dxvk.x32_sha256 "$(sha "$dxvk_dir/x32/d3d9.dll")" dxvk.x64_sha256 "$(sha "$dxvk_dir/x64/d3d9.dll")"
+    for a in x32 x64; do
+        f="$(dxvk_target "$a")"
+        if ! { mkdir -p "$(dirname "$f")" && cp "$dxvk_dir/$a/d3d9.dll" "$f.twofly" && mv -f "$f.twofly" "$f" && dxvk_ours "$a"; }; then
+            rm -f "$f.twofly"
+            dxvk_restore
+            state_set dxvk.installed_by_us no dxvk.last_error "could not write the files"
+            result "DXVK could not be copied into TwoFly's Windows environment."
+            return 1
+        fi
+        say "dxvk: $f sha256 $(state_get "dxvk.${a}_sha256")"
+    done
+    info "Checking Direct3D 9 on this Mac"
+    if ! dxvk_check; then
+        dxvk_restore
+        state_set dxvk.installed_by_us no dxvk.last_error "it does not work on this Mac" dxvk.failed_payload "$(sha "$dxvk_dir/SHA256SUMS")"
+        result "DXVK does not work on this Mac, so games keep Wine's own Direct3D 9. Details in ~/Library/Logs/TwoFly/launcher.log"
+        return 1
+    fi
+    state_set dxvk.installed_by_us yes dxvk.installed_at "$(now)" dxvk.declined no dxvk.last_error "" dxvk.failed_payload "" \
+        dxvk.version "$version"
+    result "DXVK is on: Direct3D 9 games use it from their next start."
+    return 0
+}
+
+undo_dxvk() {
+    if [ "$(state_get dxvk.installed_by_us)" != yes ]; then
+        if dxvk_foreign; then result "This d3d9.dll was not put there by TwoFly; TwoFly leaves it alone."; return 2; fi
+        result "DXVK is not on."
+        return 0
+    fi
+    info "Putting Wine's own Direct3D 9 back"
+    dxvk_restore
+    state_set dxvk.installed_by_us no dxvk.installed_at "" dxvk.declined yes dxvk.removed_at "$(now)" dxvk.last_error ""
+    result "DXVK is off: games use Wine's own Direct3D 9 from their next start."
+    return 0
+}
+
+# At every start, before TwoFly.exe: DXVK is on unless the player undid it, it failed on this Mac with these same
+# files, or there is another d3d9.dll. A new TwoFly.dmg with other files replaces TwoFly's own older ones.
+cmd_ensure_dxvk() {
+    dxvk_payload && prefix_ready || return 0
+    if [ "$(state_get dxvk.installed_by_us)" = yes ]; then
+        dxvk_on && [ "$(state_get dxvk.x32_sha256)" = "$(sha "$dxvk_dir/x32/d3d9.dll")" ] &&
+            [ "$(state_get dxvk.x64_sha256)" = "$(sha "$dxvk_dir/x64/d3d9.dll")" ] && return 0
+        say "dxvk: the files in the prefix are not those of this TwoFly.app; setting it up again"
+        if dxvk_foreign; then say "dxvk: another d3d9.dll is there now; left alone"; return 0; fi
+        state_set dxvk.installed_by_us no
+    elif [ "$(state_get dxvk.declined)" = yes ]; then
+        say "dxvk: off, undone on the MAC tab"
+        return 0
+    elif [ "$(state_get dxvk.failed_payload)" = "$(sha "$dxvk_dir/SHA256SUMS")" ]; then
+        say "dxvk: off, it did not work on this Mac before (INSTALL on the MAC tab tries again)"
+        return 0
+    elif dxvk_foreign; then
+        say "dxvk: another d3d9.dll is in the prefix; left alone"
+        return 0
+    fi
+    install_dxvk
+}
+
 # --- The prefix ---------------------------------------------------------------------------------------------------
 undo_prefix() {
     if [ ! -d "$prefix" ]; then result "There is no Windows environment to remove."; return 0; fi
@@ -404,6 +563,8 @@ cmd_finish_remove() {
     # Steam (any Steam) went with the prefix. What existed before referred to that prefix; a new prefix starts empty.
     state_set prefix.remove_pending no prefix.removed_at "$(now)" prefix.existed_before no \
         steam.installed_by_us no steam.installed_at "" steam.existed_before no steam.last_error "" \
+        dxvk.installed_by_us no dxvk.installed_at "" dxvk.existed_before no dxvk.declined no dxvk.last_error "" \
+        dxvk.failed_payload "" dxvk.x32_sha256 "" dxvk.x64_sha256 "" \
         steam.removed_with_prefix "$( [ "$had_steam" = yes ] && now || printf no)"
     rm -f "$support/bundled-exe.sha256"
     say "removed $prefix; the next start of TwoFly sets it up again"
@@ -416,6 +577,8 @@ run_cmd() {
     case "$verb:$what" in
         install:rosetta) install_rosetta ;;
         install:steam) install_steam ;;
+        install:dxvk) install_dxvk ;;
+        undo:dxvk) undo_dxvk ;;
         install:prefix)
             if [ "$(state_get prefix.remove_pending)" = yes ]; then keep_prefix
             else result "TwoFly sets up its Windows environment by itself when it starts."; return 2; fi ;;
@@ -513,10 +676,11 @@ case "$cmd" in
     install | undo | keep) run_cmd "$cmd" "${1:-}" ;;
     watch) cmd_watch "${1:-}" ;;
     finish-remove) cmd_finish_remove ;;
+    ensure-dxvk) cmd_ensure_dxvk ;;
     get) state_get "${1:?key}" ;;
     fetch-steam) fetch_steam "${1:?dir}" ;;
     *)
-        echo "usage: macprereqs.sh init | status | install|undo|keep <item> | watch <pid> | finish-remove | get <key> | fetch-steam <dir>" >&2
+        echo "usage: macprereqs.sh init | status | install|undo|keep <item> | watch <pid> | finish-remove | ensure-dxvk | get <key> | fetch-steam <dir>" >&2
         exit 64
         ;;
 esac

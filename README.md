@@ -292,7 +292,7 @@ to the `TwoFly.dmg` when you run it from the mounted image — like next to `Two
 falls back to the shared OneDrive games folder, then `~/Games/TwoFly`. It is built and smoke-tested
 by GitHub Actions (`.github/workflows/macos-dmg.yml`); installing, the Gatekeeper step, limits and the build are in
 [macos/README.md](macos/README.md). On a Mac TwoFly has an extra **MAC** tab: what it needs there (Rosetta 2, its
-Windows environment, Windows Steam) with INSTALL and UNDO, where UNDO only ever removes what TwoFly installed itself.
+Windows environment, DXVK for Direct3D 9 games, Windows Steam) with INSTALL and UNDO, where UNDO only ever removes what TwoFly installed itself.
 
 ## Not yet
 

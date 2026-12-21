@@ -67,7 +67,31 @@ jobs:
           path: evidence
           if-no-files-found: warn
 
+  dxvk:
+    # The patched Direct3D 9 of DXVK (macos/build-dxvk.sh) and its test program: Windows DLLs, built on Linux.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        id: cache
+        with:
+          path: build/dxvk
+          key: dxvk-${{ hashFiles('macos/build-dxvk.sh', 'macos/dxvk/*.patch', 'macos/tools/d3d9test.cpp') }}
+      - name: Build d3d9.dll from the DXVK sources
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy meson ninja-build glslang-tools g++-mingw-w64-i686 g++-mingw-w64-x86-64
+          bash macos/build-dxvk.sh build/dxvk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dxvk
+          path: build/dxvk
+          if-no-files-found: error
+
   build:
+    needs: dxvk
     runs-on: macos-15
     timeout-minutes: 30
     outputs:
@@ -113,8 +137,14 @@ jobs:
           path: build/wine-cache
           key: wine-${{ hashFiles('macos/build-dmg.sh') }}
 
+      - uses: actions/download-artifact@v4
+        with:
+          name: dxvk
+          path: build/dxvk
+
       - name: Build TwoFly.dmg
         env:
+          DXVK_DIR: build/dxvk
           WINE_CACHE: build/wine-cache
         run: |
           rm -rf build/exe/toolchain build/exe/obj build/exe/cache

@@ -9,6 +9,7 @@
 #                        no second games folder next to the Windows one)
 #   ~/Documents/My Games/TwoFly                      TwoFly's settings, logs and cache (Wine maps Documents)
 #   ~/Library/Logs/TwoFly/launcher.log               what this script and Wine said
+#   C:\TwoFly\dxvk-cache                             shader cache of DXVK (never in the game folders)
 #   ~/Library/Application Support/TwoFly/prereqs.state   what was on this Mac before TwoFly, and what TwoFly installed
 # The MAC tab in TwoFly.exe (TWOFLY_MAC=1) shows the prerequisites; Resources/mac/macprereqs.sh does the work, through
 # a watcher this script runs next to TwoFly.exe (requests and status in <support>/prereqs, see macos/README.md).
@@ -98,7 +99,8 @@ fi
 export WINEDEBUG="${WINEDEBUG:--all}"
 export MVK_CONFIG_LOG_LEVEL="${MVK_CONFIG_LOG_LEVEL:-0}"  # MoltenVK (Vulkan on Metal) lists all its extensions otherwise
 # No Windows menu entries or file associations from Wine on the Mac.
-export WINEDLLOVERRIDES="winemenubuilder.exe=d${WINEDLLOVERRIDES:+;$WINEDLLOVERRIDES}"
+own_overrides="${WINEDLLOVERRIDES:-}"
+export WINEDLLOVERRIDES="winemenubuilder.exe=d${own_overrides:+;$own_overrides}"
 
 # --- First run: the Wine prefix -----------------------------------------------------------------------------------
 if [ ! -f "$WINEPREFIX/.twofly-ready" ]; then
@@ -121,6 +123,21 @@ if [ ! -f "$WINEPREFIX/.twofly-ready" ]; then
     first_run=1
 else
     first_run=0
+fi
+
+# --- Direct3D 9 on Metal: DXVK and MoltenVK (Resources/dxvk) ------------------------------------------------------
+# On by default, off after UNDO on the MAC tab or when the check on this Mac failed (macprereqs.sh). These variables
+# go to TwoFly.exe and from there to every game it starts. "n,b": DXVK's d3d9.dll when it is in the prefix, else
+# Wine's own, so INSTALL and UNDO work for the next game without restarting TwoFly.
+prereq ensure-dxvk >/dev/null 2>&1
+if [ -f "$res/dxvk/MoltenVK_icd.json" ] && [ "$(prereq get dxvk.existed_before)" != yes ]; then
+    export WINEDLLOVERRIDES="winemenubuilder.exe=d;d3d9=n,b${own_overrides:+;$own_overrides}"
+    # The MoltenVK that comes with DXVK: the one in Wine is older and refuses the memory of 32-bit programs.
+    export VK_ICD_FILENAMES="$res/dxvk/MoltenVK_icd.json" VK_DRIVER_FILES="$res/dxvk/MoltenVK_icd.json"
+    mkdir -p "$WINEPREFIX/drive_c/TwoFly/dxvk-cache"
+    export DXVK_STATE_CACHE_PATH="${DXVK_STATE_CACHE_PATH:-C:\\TwoFly\\dxvk-cache}"
+    export DXVK_LOG_PATH="${DXVK_LOG_PATH:-none}" DXVK_LOG_LEVEL="${DXVK_LOG_LEVEL:-error}"
+    say "dxvk: installed_by_us=$(prereq get dxvk.installed_by_us), overrides $WINEDLLOVERRIDES, Vulkan $VK_ICD_FILENAMES"
 fi
 
 # --- TwoFly.exe in a writable folder ------------------------------------------------------------------------------

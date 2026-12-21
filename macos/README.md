@@ -31,8 +31,9 @@ On a Mac TwoFly has an extra tab, **MAC**, with everything it needs on this Mac 
 | --- | --- | --- |
 | **Rosetta 2** (Apple Silicon only) | when missing; macOS asks for your password | never: Rosetta 2 is part of macOS and cannot be removed safely |
 | **Windows environment** (the Wine prefix, `~/Library/Application Support/TwoFly/prefix`) | TwoFly sets it up by itself | **REMOVE**, after a confirmation: it goes when TwoFly closes (after games started from it have ended); **KEEP** cancels. The next start sets it up again |
+| **Direct3D 9 speed-up (DXVK)** (from TwoFly.app, nothing is downloaded) | TwoFly turns it on by itself; after an UNDO, or to try again | puts Wine's own `d3d9.dll` back, and it stays off until INSTALL |
 | **Steam for Windows** (optional, for Steam lobbies; LAN and direct IP work without it) | downloads Valve's installer, checks its pinned SHA-256 and runs it silently in the prefix | only when TwoFly installed it; asks first, and games installed through that Steam go too |
-| **Included in TwoFly.app** (Wine, MoltenVK, GStreamer, TwoFly.exe) | - | deleting the app removes it |
+| **Included in TwoFly.app** (Wine, DXVK, MoltenVK, GStreamer, TwoFly.exe) | - | deleting the app removes it |
 
 While Steam for Windows is not set up, JOIN and HOST say so in one line, and the MAC tab has a dot. GAMES does not:
 LAN and offline play work without Steam.
@@ -45,8 +46,10 @@ already there. The buttons never touch `~/Documents/My Games/TwoFly` or `~/Games
 
 `prereqs.state` (key=value): `init_done`, `rosetta.existed_before`, `rosetta.installed_by_us`,
 `prefix.existed_before`, `prefix.remove_pending`, `steam.existed_before`, `steam.installed_by_us`,
-`steam.installed_at`, `steam.last_error`, and a few timestamps. When the prefix is removed, Steam went with it:
-`steam.*` start over for the new prefix.
+`steam.installed_at`, `steam.last_error`, `dxvk.existed_before`, `dxvk.installed_by_us`, `dxvk.declined` (undone, so
+not put back), `dxvk.x32_sha256`, `dxvk.x64_sha256` (the files TwoFly placed), `dxvk.version`, `dxvk.failed_payload`
+(these files did not work here), `dxvk.last_error`, and a few timestamps. When the prefix is removed, Steam and DXVK went
+with it: `steam.*` and `dxvk.*` start over for the new prefix.
 
 How the Windows exe asks the Mac: through files and a watcher. (Wine 11.23's `start /unix <script>` does run a macOS
 script from a Windows program, on both kinds of runner; the smoke test records it. TwoFly does not use it: the script
@@ -61,9 +64,38 @@ an earlier session are dropped, not run. Everything goes to `~/Library/Logs/TwoF
 Helper test switches (only with `TWOFLY_PREREQ_TEST=1`): `TWOFLY_PREREQ_FAKE_ARCH=arm64|x86_64`,
 `TWOFLY_PREREQ_FAKE_ROSETTA=<file>` (exists = installed; installing creates it, `TWOFLY_PREREQ_FAKE_ROSETTA_FAIL=1`
 makes that fail), `TWOFLY_PREREQ_FAKE_STEAM_RUN=1` (a fake `steam.exe` instead of running the installer),
-`TWOFLY_PREREQ_STEAM_URL` and `TWOFLY_PREREQ_STEAM_SHA256` (another installer and pin). `macos/test-prereqs.sh` tests
+`TWOFLY_PREREQ_STEAM_URL` and `TWOFLY_PREREQ_STEAM_SHA256` (another installer and pin), `TWOFLY_PREREQ_DXVK_DIR=<folder>`
+(other DXVK files than those in the app) and `TWOFLY_PREREQ_FAKE_DXVK_CHECK=ok|fail` (the outcome of the check). `macos/test-prereqs.sh` tests
 the helper with these; `macos/smoke-test.sh` with `TWOFLY_SMOKE_PREREQS=1` tests the tab, its requests and the
 reminders in the real app.
+
+## DXVK
+
+Wine runs Direct3D 9 on Apple's old OpenGL, which is slow. TwoFly therefore runs Direct3D 9 games (such as Call of Duty 2
+and 4, SWAT 4, FlatOut 2) through [DXVK](https://github.com/doitsujin/dxvk) (Direct3D on Vulkan) and
+[MoltenVK](https://github.com/KhronosGroup/MoltenVK) (Vulkan on Metal). Both are in TwoFly.app. Games using DirectDraw,
+Direct3D 8, 10, 11 or OpenGL are not affected.
+
+- At the first start (and once in a prefix from an older TwoFly.dmg) the launcher copies the 32-bit `d3d9.dll` to
+  `C:\windows\syswow64` and the 64-bit one to `C:\windows\system32` of TwoFly's prefix, and then **checks it on this Mac**:
+  `d3d9test.exe` (`macos/tools/d3d9test.cpp`) draws without a visible window and compares pixels. When that fails, Wine's own
+  `d3d9.dll` goes back, the MAC tab says so, and it is tried again only by INSTALL or with a newer TwoFly.dmg.
+- A `d3d9.dll` in the prefix that is neither Wine's nor TwoFly's is never touched.
+- The launcher sets `WINEDLLOVERRIDES` (`d3d9=n,b`: DXVK when it is there, else Wine's own), `VK_ICD_FILENAMES` and
+  `VK_DRIVER_FILES` (the MoltenVK in `Resources/dxvk`), `DXVK_STATE_CACHE_PATH=C:\TwoFly\dxvk-cache` (so nothing is written
+  next to a game), `DXVK_LOG_PATH=none` and `DXVK_LOG_LEVEL=error`. Every game started by TwoFly inherits them.
+  `DXVK_HUD=fps` set before starting the app shows DXVK's own counter, a quick way to see that a game uses it.
+
+**Why a patched DXVK 1.10.3.** Released DXVK does not run on a Mac: 1.10.3, 2.7.1 and 3.2.1 all demand Vulkan features Metal
+does not have (`geometryShader`, `shaderCullDistance`), and a Direct3D 9 game then stops at its start. Gcenx's macOS build of
+DXVK is for Direct3D 10 and 11 only. `macos/build-dxvk.sh` builds the official v1.10.3 sources (commit
+`e4fd5e9e8d335e8a2c0814829207cbd421f7e40e`) with `macos/dxvk/dxvk-1.10.3-macos.patch`: those two features become optional
+(the Direct3D 9 part works without them), and each kind of texture gets its own slot, because MoltenVK 1.4.2 cannot
+translate shaders in which two kinds share one. The build has `d3d9.dll` only.
+
+**Why a second MoltenVK.** The MoltenVK 1.4.0 in the bundled Wine refuses the memory that Wine uses for 32-bit programs.
+The official MoltenVK 1.4.2 (`MoltenVK-macos.tar`, SHA-256
+`f95765a6229cb7b915990a2890ce12ebe36a730b021545d3d52ae69ce4c4024e`) accepts it. The Wine in the app is not changed.
 
 ## Where your games go
 
@@ -110,7 +142,8 @@ TwoFly and delete that folder). Your games and your settings in Documents stay.
    In between TwoFly updates its own exe there at every start, exactly like on Windows;
 4. links `C:\TwoFly\Games` to the `Games` folder next to `TwoFly.app` (or next to the `TwoFly.dmg` when started from
    the mounted image); without one, the shared Windows OneDrive games folder, otherwise `~/Games/TwoFly`;
-5. runs `C:\TwoFly\TwoFly.exe` with `WINEDEBUG=-all` and passes on any arguments given to the app, for example
+5. sets up DXVK for Direct3D 9 games, unless it was undone (see [DXVK](#dxvk));
+6. runs `C:\TwoFly\TwoFly.exe` with `WINEDEBUG=-all` and passes on any arguments given to the app, for example
    `open -a TwoFly --args <arguments>`.
 
 The `TWOFLY_*` test switches from the main [README](../README.md) work on a Mac too; a value that is a macOS path
@@ -146,5 +179,6 @@ On a Mac (or GitHub Actions, `.github/workflows/macos-dmg.yml`):
 
     macos/fetch-twofly.sh latest build/exe      # the released TwoFly.exe, checked against twofly-manifest.txt
     macos/build-exe.sh build/exe                # or: TwoFly.exe from these sources (llvm-mingw, version X.Y.Z-dev)
-    macos/build-dmg.sh build/exe build           # -> build/TwoFly.dmg
+    macos/build-dxvk.sh build/dxvk              # the patched DXVK (also runs on Linux; needs meson, ninja, glslang, mingw-w64)
+    DXVK_DIR=build/dxvk macos/build-dmg.sh build/exe build     # -> build/TwoFly.dmg
     macos/smoke-test.sh build/TwoFly.dmg build/evidence

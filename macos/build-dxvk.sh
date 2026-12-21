@@ -1,8 +1,9 @@
 #!/bin/bash
 # Builds the Direct3D 9 of DXVK for TwoFly.dmg: the official v1.10.3 sources plus macos/dxvk/dxvk-1.10.3-macos.patch.
 #   macos/build-dxvk.sh <out dir>
-# Writes <out dir>/x32/d3d9.dll (32-bit games), <out dir>/x64/d3d9.dll and <out dir>/LICENSE-dxvk.txt.
-# Why not a released DXVK: every one of them (3.2.1 included) wants Vulkan features that Metal does not have, and then
+# Writes <out dir>/x32/d3d9.dll (32-bit games), <out dir>/x64/d3d9.dll, <out dir>/LICENSE-dxvk.txt and
+# <out dir>/d3d9test.exe (macos/tools/d3d9test.cpp: the check that TwoFly runs on a Mac before it keeps DXVK on).
+# Why not a released DXVK: they (checked: 1.10.3, 2.7.1, 3.2.1) want Vulkan features that Metal does not have, and then
 # every Direct3D 9 game stops at its start. See macos/README.md, "DXVK".
 # Needs git, meson, ninja, glslangValidator and mingw-w64 GCC. Ubuntu: apt-get install meson ninja-build glslang-tools
 # g++-mingw-w64-i686 g++-mingw-w64-x86-64. macOS: brew install meson ninja glslang mingw-w64.
@@ -38,6 +39,9 @@ for arch in "x32 build-win32.txt i686" "x64 build-win64.txt x86_64"; do
     mkdir -p "$out/$1"
     cp "$work/$1/src/d3d9/d3d9.dll" "$out/$1/d3d9.dll"
 done
+cxx=i686-w64-mingw32-g++
+command -v "$cxx-posix" >/dev/null && cxx="$cxx-posix"
+"$cxx" -std=c++17 -O2 -Wall -static -s -Wl,--no-insert-timestamp "$here/tools/d3d9test.cpp" -o "$out/d3d9test.exe" -ld3d9 -luser32
 cp LICENSE "$out/LICENSE-dxvk.txt"
 ls -l "$out"/x32/d3d9.dll "$out"/x64/d3d9.dll
 echo "build-dxvk: DXVK $DXVK_VERSION d3d9.dll in $out"

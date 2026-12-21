@@ -4,6 +4,8 @@
 //   draws   the same with many small textured draw calls from a dynamic vertex buffer through a vertex and a pixel
 //           shader, the way games of that time draw
 //   d3d9test.exe [--frames n] [--draws n] [--width n] [--height n] [--log file] [--seconds n] [--hidden 1]
+// As a dummy game in the smoke test (no arguments): TWOFLY_D3D9TEST_LOG=<file> is --log, and TWOFLY_D3D9TEST_CHILD=1
+// starts the program once more and lets that one do the work, as a prelauncher starts a game.
 // Vsync is off. --hidden 1 does not show the window. --seconds ends a load early on a slow machine. Exit code: 0 all fine, 1 something failed.
 #include <windows.h>
 #include <d3d9.h>
@@ -113,9 +115,25 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--log")) g_log = fopen(argv[i + 1], "w");
         else if (!strcmp(argv[i], "--hidden")) hidden = atoi(argv[i + 1]) != 0;
     }
-    Say("d3d9test: %d-bit, frames=%d draws=%d size=%dx%d", (int)sizeof(void*) * 8, frames, draws, width, height);
     char env[1024];
-    for (const char* n : {"WINEDLLOVERRIDES", "VK_ICD_FILENAMES", "VK_DRIVER_FILES", "DXVK_LOG_LEVEL"})
+    if (!g_log && GetEnvironmentVariableA("TWOFLY_D3D9TEST_LOG", env, sizeof env)) g_log = fopen(env, "a");
+    if (GetEnvironmentVariableA("TWOFLY_D3D9TEST_CHILD", env, sizeof env)) {
+        SetEnvironmentVariableA("TWOFLY_D3D9TEST_CHILD", nullptr);
+        STARTUPINFOA si = {};
+        si.cb = sizeof si;
+        PROCESS_INFORMATION pi = {};
+        char self[MAX_PATH];
+        GetModuleFileNameA(nullptr, self, MAX_PATH);
+        Say("d3d9test: prelauncher, starting %s", self);
+        if (g_log) fclose(g_log), g_log = nullptr;
+        if (!CreateProcessA(self, nullptr, nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) return 1;
+        WaitForSingleObject(pi.hProcess, INFINITE);
+        DWORD code = 1;
+        GetExitCodeProcess(pi.hProcess, &code);
+        return (int)code;
+    }
+    Say("d3d9test: %d-bit, frames=%d draws=%d size=%dx%d", (int)sizeof(void*) * 8, frames, draws, width, height);
+    for (const char* n : {"WINEDLLOVERRIDES", "VK_ICD_FILENAMES", "VK_DRIVER_FILES", "DXVK_STATE_CACHE_PATH"})
         Say("env %s=%s", n, GetEnvironmentVariableA(n, env, sizeof env) ? env : "");
 
     WNDCLASSA wc = {};
