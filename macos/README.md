@@ -67,20 +67,22 @@ reminders in the real app.
 
 ## Where your games go
 
-**The same games folder as `TwoFly.exe` on Windows.** When this Mac syncs the OneDrive folder that holds the Windows
-TwoFly (`OneDrive\games`, with `TwoFly.exe` and `Games\` in it), TwoFly uses that `Games\` folder automatically; a
-mounted share with the same layout (`games/Games`) works too. There is no second, Mac-only games folder, so a game
-added on one PC is on the Mac at the same path. The launcher log says which folder it uses
-(`games folder: ... (the shared OneDrive/Windows games folder ...)`).
+**The `Games` folder next to what you run — just like next to `TwoFly.exe` on Windows.** Put it next to
+`TwoFly.app` (for example in the folder where the app is installed) or next to `TwoFly.dmg` if you run the app
+straight from the disk image; the launcher log says what it chose:
 
-Only when there is no such folder, TwoFly makes **`~/Games/TwoFly`** (`Games` in your home folder, then `TwoFly`)
-as the place for your Windows games; put them there one folder per game, for example:
+    games folder: .../Games (next to TwoFly.app in ...)
 
-    ~/Games/TwoFly/CoD4 MW Online/CoD4 MW Online.exe
+If there is no `Games` folder there, TwoFly looks for the shared Windows OneDrive games folder (the `games/Games`
+folder that holds the Windows `TwoFly.exe`), and only if that does not exist either it makes `~/Games/TwoFly`.
+
+Put your Windows game folders in that `Games` folder, one folder per game, for example:
+
+    Games/CoD4 MW Online/CoD4 MW Online.exe
 
 TwoFly looks two folders deep, and each game becomes a card on GAMES. After adding a game while TwoFly is open,
-**CHECK FOR UPDATES** (or F5) looks again right away. To force another folder (for example a network share in a
-different layout), start the app with `TWOFLY_MAC_GAMES=/path/to/Games`:
+**CHECK FOR UPDATES** (or F5) looks again right away. To force another folder, start the app with
+`TWOFLY_MAC_GAMES=/path/to/Games`:
 
     TWOFLY_MAC_GAMES="$HOME/OneDrive/games/Games" /Applications/TwoFly.app/Contents/MacOS/TwoFly
 
@@ -106,8 +108,8 @@ TwoFly and delete that folder). Your games and your settings in Documents stay.
 2. creates the Wine prefix on the first start (`wineboot --init`);
 3. copies `TwoFly.exe` from the app into `C:\TwoFly` when the app brings a different exe than last time (a new dmg).
    In between TwoFly updates its own exe there at every start, exactly like on Windows;
-4. links `C:\TwoFly\Games` to the shared `Games` folder (the Windows TwoFly's OneDrive `games\Games` folder when
-   this Mac has it, otherwise `~/Games/TwoFly`), so both launchers use the same games;
+4. links `C:\TwoFly\Games` to the `Games` folder next to `TwoFly.app` (or next to the `TwoFly.dmg` when started from
+   the mounted image); without one, the shared Windows OneDrive games folder, otherwise `~/Games/TwoFly`;
 5. runs `C:\TwoFly\TwoFly.exe` with `WINEDEBUG=-all` and passes on any arguments given to the app, for example
    `open -a TwoFly --args <arguments>`.
 

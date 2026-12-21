@@ -24,6 +24,8 @@ contents="$(cd "$(dirname "$0")/.." && pwd)"
 res="$contents/Resources"
 support="${TWOFLY_MAC_SUPPORT:-$HOME/Library/Application Support/TwoFly}"
 logs="${TWOFLY_MAC_LOGS:-$HOME/Library/Logs/TwoFly}"
+bundle="$(cd "$contents/.." && pwd)"          # .../TwoFly.app
+app_dir="$(dirname "$bundle")"                # the folder TwoFly.app (or the mounted TwoFly.dmg) is in
 quiet=0
 [ "${TWOFLY_TESTMODE:-}" = 1 ] && quiet=1
 
@@ -138,26 +140,48 @@ if [ ! -f "$dest/TwoFly.exe" ] || [ "$(cat "$support/bundled-exe.sha256" 2>/dev/
 fi
 
 # --- The games folder ---------------------------------------------------------------------------------------------
-# No second games folder next to the Windows one: when this Mac syncs the OneDrive folder that Windows TwoFly.exe runs
-# from (OneDrive\games with TwoFly.exe and Games\ in it), use that Games\ folder. The same for a mounted share with
-# the same layout. Only when there is none, use ~/Games/TwoFly as before. TWOFLY_MAC_GAMES sets the folder directly.
+# Like TwoFly.exe on Windows: look for Games next to what you run. Next to TwoFly.app (in the folder where the app is
+# or, when started from the mounted image, in the folder of the TwoFly.dmg itself); if there is none, the shared
+# Windows OneDrive games folder; only then ~/Games/TwoFly. TWOFLY_MAC_GAMES sets the folder directly.
 games_shared=""
+games_where=""
 if [ -n "${TWOFLY_MAC_GAMES:-}" ]; then
     games="$TWOFLY_MAC_GAMES"
 else
-    for base in "$HOME"/OneDrive* "$HOME"/Library/CloudStorage/OneDrive* /Volumes/*; do
-        if [ -d "$base/games/Games" ]; then
-            games="$base/games/Games"
-            games_shared="$base/games"
-            break
+    if [ -d "$app_dir/Games" ]; then
+        games="$app_dir/Games"
+        games_shared="$app_dir"
+        games_where="next to TwoFly.app in $app_dir"
+    fi
+    # Started from the mounted TwoFly.dmg: the dmg's own folder is where Games sits next to it, like next to the exe.
+    if [ -z "$games_shared" ] && command -v hdiutil >/dev/null 2>&1; then
+        dmg="$(hdiutil info 2>/dev/null | awk -v mp="$app_dir" '
+            /^image-path[ \t]*:/ { line=$0; sub(/^image-path[ \t]*:[ \t]*/, "", line); img=line }
+            /^mount-point[ \t]*:/ { line=$0; sub(/^mount-point[ \t]*:[ \t]*/, "", line); if (line == mp && img != "") { print img; exit } }
+        ')"
+        if [ -n "$dmg" ] && [ -d "$(dirname "$dmg")/Games" ]; then
+            games="$(dirname "$dmg")/Games"
+            games_shared="$(dirname "$dmg")"
+            games_where="next to $(basename "$dmg") in $(dirname "$dmg")"
         fi
-        # The contents of Windows' games folder synced as the top folder (TwoFly.exe and Games next to each other).
-        if [ -f "$base/TwoFly.exe" ] && [ -d "$base/Games" ]; then
-            games="$base/Games"
-            games_shared="$base"
-            break
-        fi
-    done
+    fi
+    if [ -z "$games_shared" ]; then
+        for base in "$HOME"/OneDrive* "$HOME"/Library/CloudStorage/OneDrive* /Volumes/*; do
+            if [ -d "$base/games/Games" ]; then
+                games="$base/games/Games"
+                games_shared="$base/games"
+                games_where="the shared OneDrive/Windows games folder in $base/games"
+                break
+            fi
+            # The contents of Windows' games folder synced as the top folder (TwoFly.exe and Games next to each other).
+            if [ -f "$base/TwoFly.exe" ] && [ -d "$base/Games" ]; then
+                games="$base/Games"
+                games_shared="$base"
+                games_where="the shared OneDrive/Windows games folder in $base"
+                break
+            fi
+        done
+    fi
     # OneDrive (or a share) synced to a custom place: let Spotlight find the TwoFly.exe of Windows and use its Games.
     if [ -z "$games_shared" ] && command -v mdfind >/dev/null 2>&1; then
         shared="$(mdfind -name 'TwoFly.exe' 2>/dev/null | while IFS= read -r exe; do
@@ -168,6 +192,7 @@ else
         if [ -n "$shared" ]; then
             games="$shared/Games"
             games_shared="$shared"
+            games_where="the shared OneDrive/Windows games folder in $shared"
         fi
     fi
     if [ -z "$games_shared" ]; then
@@ -175,7 +200,7 @@ else
     fi
 fi
 if [ -n "$games_shared" ]; then
-    say "games folder: $games (the shared OneDrive/Windows games folder in $games_shared)"
+    say "games folder: $games ($games_where)"
     mkdir -p "$games" || exit 6
 else
     mkdir -p "$games"
