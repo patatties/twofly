@@ -25,6 +25,7 @@ contents="$(cd "$(dirname "$0")/.." && pwd)"
 res="$contents/Resources"
 support="${TWOFLY_MAC_SUPPORT:-$HOME/Library/Application Support/TwoFly}"
 logs="${TWOFLY_MAC_LOGS:-$HOME/Library/Logs/TwoFly}"
+export TWOFLY_MAC_LOGS="$logs"                # debug logs sent from TwoFly.exe include launcher.log
 bundle="$(cd "$contents/.." && pwd)"          # .../TwoFly.app
 app_dir="$(dirname "$bundle")"                # the folder TwoFly.app (or the mounted TwoFly.dmg) is in
 quiet=0

@@ -4,7 +4,9 @@
 #include <shlobj.h>
 #include <winhttp.h>
 
+#include <cstdint>
 #include <cstdio>
+#include <set>
 
 #include "update.h"
 #include "util.h"
@@ -40,7 +42,7 @@ std::string JsonEscape(const std::string& s) {
     return out;
 }
 
-bool CopyTail(const std::wstring& from, const std::wstring& to) {
+bool ReadTail(const std::wstring& from, std::string* out) {
     HANDLE in = CreateFileW(from.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
                             OPEN_EXISTING, 0, nullptr);
     if (in == INVALID_HANDLE_VALUE) return false;
@@ -54,7 +56,35 @@ bool CopyTail(const std::wstring& from, const std::wstring& to) {
     bool ok = buf.empty() || ReadFile(in, &buf[0], (DWORD)buf.size(), &got, nullptr);
     CloseHandle(in);
     buf.resize(got);
-    return ok && util::WriteFile(to, buf);
+    *out = std::move(buf);
+    return ok;
+}
+
+uint32_t Crc32(const std::string& s) {
+    static uint32_t table[256];
+    static bool ready = false;
+    if (!ready) {
+        for (uint32_t i = 0; i < 256; ++i) {
+            uint32_t c = i;
+            for (int k = 0; k < 8; ++k) c = c & 1 ? 0xEDB88320u ^ (c >> 1) : c >> 1;
+            table[i] = c;
+        }
+        ready = true;
+    }
+    uint32_t c = 0xFFFFFFFFu;
+    for (unsigned char ch : s) c = table[(c ^ ch) & 0xFF] ^ (c >> 8);
+    return c ^ 0xFFFFFFFFu;
+}
+
+void Put16(std::string& o, unsigned v) {
+    o += (char)(v & 0xFF);
+    o += (char)((v >> 8) & 0xFF);
+}
+void Put32(std::string& o, uint32_t v) {
+    o += (char)(v & 0xFF);
+    o += (char)((v >> 8) & 0xFF);
+    o += (char)((v >> 16) & 0xFF);
+    o += (char)((v >> 24) & 0xFF);
 }
 
 std::wstring Env(const wchar_t* name) {
@@ -86,29 +116,77 @@ std::vector<LogFile> CollectLogs(const std::vector<std::wstring>& folders) {
 }
 
 bool Zip(const std::vector<LogFile>& files, const std::wstring& zipPath) {
-    wchar_t tmp[MAX_PATH];
-    GetTempPathW(MAX_PATH, tmp);
-    const std::wstring stage = std::wstring(tmp) + L"twofly-feedback";
-    SHCreateDirectoryExW(nullptr, stage.c_str(), nullptr);
-    for (const auto& f : files) CopyTail(f.path, stage + L"\\" + f.shown);
-    DeleteFileW(zipPath.c_str());
-    wchar_t sys[MAX_PATH];
-    GetSystemDirectoryW(sys, MAX_PATH);
-    const std::wstring tar = std::wstring(sys) + L"\\tar.exe";
-    std::wstring cmd = L"\"" + tar + L"\" -a -c -f \"" + zipPath + L"\" -C \"" + stage + L"\" .";
-    STARTUPINFOW si{};
-    si.cb = sizeof si;
-    PROCESS_INFORMATION pi{};
-    DWORD code = 1;
-    if (CreateProcessW(tar.c_str(), &cmd[0], nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
-        WaitForSingleObject(pi.hProcess, 15000);
-        GetExitCodeProcess(pi.hProcess, &code);
-        CloseHandle(pi.hThread);
-        CloseHandle(pi.hProcess);
+    // One plain .zip with every log in it. Written here, not with an external tar.exe: that is not there in Wine.
+    SYSTEMTIME st{};
+    GetLocalTime(&st);
+    const unsigned date = (unsigned)(((st.wYear - 1980) << 9) | (st.wMonth << 5) | st.wDay);
+    const unsigned time = (unsigned)((st.wHour << 11) | (st.wMinute << 5) | (st.wSecond / 2));
+    struct Entry {
+        std::string name;
+        uint32_t crc, size, off;
+    };
+    std::vector<Entry> entries;
+    std::set<std::string> used;
+    std::string z;
+    for (const auto& f : files) {
+        std::string data;
+        if (!ReadTail(f.path, &data)) continue;
+        std::string name = util::N(f.shown.empty() ? f.path : f.shown);
+        for (auto& c : name)
+            if (c == '\\') c = '/';
+        if (name.empty()) continue;
+        std::string unique = name;
+        for (int n = 2; used.count(unique); ++n)
+            unique = name + " (" + std::to_string(n) + ")";
+        used.insert(unique);
+        const uint32_t crc = Crc32(data), size = (uint32_t)data.size(), off = (uint32_t)z.size();
+        Put32(z, 0x04034b50u);
+        Put16(z, 20);
+        Put16(z, 0x0800);  // UTF-8 names
+        Put16(z, 0);       // stored: no deflate needed, logs are small and every unzipper reads it
+        Put16(z, time);
+        Put16(z, date);
+        Put32(z, crc);
+        Put32(z, size);
+        Put32(z, size);
+        Put16(z, (unsigned)unique.size());
+        Put16(z, 0);
+        z += unique;
+        z += data;
+        entries.push_back({unique, crc, size, off});
     }
-    for (const auto& f : files) DeleteFileW((stage + L"\\" + f.shown).c_str());
-    RemoveDirectoryW(stage.c_str());
-    return code == 0 && GetFileAttributesW(zipPath.c_str()) != INVALID_FILE_ATTRIBUTES;
+    if (entries.empty()) return false;
+    const uint32_t cdOff = (uint32_t)z.size();
+    for (const auto& e : entries) {
+        Put32(z, 0x02014b50u);
+        Put16(z, 20);
+        Put16(z, 20);
+        Put16(z, 0x0800);
+        Put16(z, 0);
+        Put16(z, time);
+        Put16(z, date);
+        Put32(z, e.crc);
+        Put32(z, e.size);
+        Put32(z, e.size);
+        Put16(z, (unsigned)e.name.size());
+        Put16(z, 0);
+        Put16(z, 0);
+        Put16(z, 0);
+        Put16(z, 0);
+        Put32(z, 0);
+        Put32(z, e.off);
+        z += e.name;
+    }
+    const uint32_t cdSize = (uint32_t)z.size() - cdOff;
+    Put32(z, 0x06054b50u);
+    Put16(z, 0);
+    Put16(z, 0);
+    Put16(z, (unsigned)entries.size());
+    Put16(z, (unsigned)entries.size());
+    Put32(z, cdSize);
+    Put32(z, cdOff);
+    Put16(z, 0);
+    return util::WriteFile(zipPath, z);
 }
 
 bool Send(const std::string& text, const std::wstring& zipPath, std::string* err) {

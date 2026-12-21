@@ -2595,6 +2595,10 @@ void StartUpdate(bool userClick) {
 
 std::vector<std::wstring> GameLogFolders(int gameIndex) {
     std::vector<std::wstring> dirs = {util::LogDir()};  // TwoFly's own log always helps
+    // On a Mac the launcher's own log (Wine, Rosetta, the dmg) is part of the picture too; the Mac launcher passes
+    // its folder as a Z:\ path.
+    const std::wstring macLogs = Env(L"TWOFLY_MAC_LOGS");
+    if (!macLogs.empty()) dirs.push_back(macLogs);
     if (gameIndex >= 0 && g_games[gameIndex].plain != games::Plain::No) dirs.push_back(g_games[gameIndex].root);
     if (gameIndex < 0 || !g_games[gameIndex].profile || !g_games[gameIndex].profile->logDirs) return dirs;
     for (const auto& part : Split(util::N(g_games[gameIndex].profile->logDirs), ';')) {
@@ -2657,7 +2661,7 @@ void SendFeedback() {
             zip = util::DataDir() + L"\\cache\\feedback-logs.zip";
             if (!feedback::Zip(files, zip)) {
                 ok = false;
-                err = "packing the logs failed (tar.exe)";
+                err = "packing the logs failed";
             }
         }
         if (ok) ok = feedback::Send(text, zip, &err);
