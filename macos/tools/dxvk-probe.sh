@@ -37,12 +37,15 @@ fetch https://github.com/KhronosGroup/MoltenVK/releases/download/v1.4.2/MoltenVK
 tar -xf "$w/dl/m.tar" -C "$w/dl"
 new="$w/dl/MoltenVK/MoltenVK/dynamic/dylib/macOS"; ls -la "$new"; cat "$new/MoltenVK_icd.json"; lipo -info "$new/libMoltenVK.dylib"
 mvk=(VK_ICD_FILENAMES="$new/MoltenVK_icd.json" VK_DRIVER_FILES="$new/MoltenVK_icd.json")
+p="$patched/patched-upstream/d3d9.dll"
 if [ "${3:-all}" != dxvk ]; then
-run wined3d-gl "" b
-run wined3d-vulkan-mvk142 "" b WINE_D3D_CONFIG=renderer=vulkan "${mvk[@]}"
+run up-noargbuf "$p" n "${mvk[@]}" MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS=0
+run wined3d-vulkan-noargbuf "" b WINE_D3D_CONFIG=renderer=vulkan "${mvk[@]}" MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS=0
 fi
 if [ "${3:-all}" != wine ]; then
-for p in "$patched"/*/d3d9.dll; do run "$(basename "$(dirname "$p")")-mvk142" "$p" n "${mvk[@]}"; done
+limit 20 "$wine/bin/wine" reg add 'HKCU\Software\Wine\Mac Driver' /v AllowSoftwareRendering /d y /f
+run wined3d-gl-software "" b
+run gcenx-noargbuf "$patched/patched-gcenx/d3d9.dll" n "${mvk[@]}" MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS=0
 fi
 grep -ah 'MoltenVK version' "$ev"/*.txt | sort | uniq -c
 exit 0
