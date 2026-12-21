@@ -72,7 +72,7 @@ reminders in the real app.
 ## DXVK
 
 Wine runs Direct3D 9 on Apple's old OpenGL, which is slow. TwoFly therefore runs Direct3D 9 games (such as Call of Duty 2
-and 4, SWAT 4, FlatOut 2) through [DXVK](https://github.com/doitsujin/dxvk) (Direct3D on Vulkan) and
+and 4, and FlatOut 2) through [DXVK](https://github.com/doitsujin/dxvk) (Direct3D on Vulkan) and
 [MoltenVK](https://github.com/KhronosGroup/MoltenVK) (Vulkan on Metal). Both are in TwoFly.app. Games using DirectDraw,
 Direct3D 8, 10, 11 or OpenGL are not affected.
 
@@ -167,11 +167,16 @@ later; the license, the authors and where to get the source are in `TwoFly.app/C
   most likely to have trouble.
 - **Apple Silicon** runs Wine through Rosetta 2. Apple has announced that Rosetta 2 stays fully available up to
   macOS 27 and is limited after that; a later TwoFly.dmg may then need a native arm64 Wine.
+- **DXVK** is checked on GitHub's virtual Macs with a small Direct3D 9 program, not with real games. The Apple Silicon one
+  runs it; on the Intel one MoltenVK 1.4.2 hangs with every Vulkan program, so there TwoFly keeps Wine's own Direct3D 9
+  (its check gives up after a minute, once). How much faster a real game gets on a real Mac is not measured: these
+  virtual Macs have no OpenGL to compare with.
 - The star of favorites on JOIN shows as an empty box: Wine's own fonts have no star.
 - **Not notarized**: there is no Apple Developer ID, so the first start needs the Gatekeeper step above, and again
   after installing a new TwoFly.dmg.
 - Tested automatically on GitHub's macOS runners (Apple Silicon with Rosetta 2, and Intel): the dmg, the app bundle,
-  the first and a second start, and TwoFly's own screenshot of its window. Not tested on a real Mac with real games.
+  the first and a second start, Direct3D 9 through DXVK (or the way back to Wine's own), and TwoFly's own screenshot
+  of its window. Not tested on a real Mac with real games.
 
 ## Build
 
