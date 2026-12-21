@@ -38,7 +38,7 @@ fetch https://github.com/KhronosGroup/MoltenVK/releases/download/v1.4.2/MoltenVK
 tar -xf "$w/dl/m.tar" -C "$w/dl"
 new="$w/dl/MoltenVK/MoltenVK/dynamic/dylib/macOS"; ls -la "$new"; cat "$new/MoltenVK_icd.json"; lipo -info "$new/libMoltenVK.dylib"
 mvk=(VK_ICD_FILENAMES="$new/MoltenVK_icd.json" VK_DRIVER_FILES="$new/MoltenVK_icd.json")
-p="$patched/twofly/d3d9.dll"
+p="$patched/x32/d3d9.dll"
 if [ "${3:-all}" != dxvk ]; then
 run wined3d-vulkan "" b WINE_D3D_CONFIG=renderer=vulkan "${mvk[@]}"
 fi

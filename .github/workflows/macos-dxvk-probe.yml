@@ -3,7 +3,7 @@ name: macOS DXVK probe (temporary)
 on:
   push:
     branches: ["feat/macos-dxvk"]
-    paths: ["macos/tools/**", ".github/workflows/macos-dxvk-probe.yml"]
+    paths: ["macos/tools/**", "macos/dxvk/**", "macos/build-dxvk.sh", ".github/workflows/macos-dxvk-probe.yml"]
 permissions:
   contents: read
 jobs:
@@ -13,18 +13,11 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/cache@v4
         id: c
-        with: { path: out, key: "dxvk-probe-2-${{ hashFiles('macos/dxvk/*.patch') }}" }
+        with: { path: out, key: "dxvk-${{ hashFiles('macos/build-dxvk.sh', 'macos/dxvk/*.patch') }}" }
       - if: steps.c.outputs.cache-hit != 'true'
         run: |
-          set -eux
-          sudo apt-get update && sudo apt-get install -y meson ninja-build glslang-tools g++-mingw-w64-i686
-          git clone -q --depth 1 -b v1.10.3 https://github.com/doitsujin/dxvk src
-          cd src
-          git apply ../macos/dxvk/dxvk-1.10.3-macos.patch
-          sed 's/i686-w64-mingw32-\(gcc\|g++\)/i686-w64-mingw32-\1-posix/' build-win32.txt >../cross32.txt
-          meson setup --cross-file ../cross32.txt --buildtype release --strip -Denable_d3d10=false -Denable_d3d11=false -Dcpp_args="-include cstdint" b32
-          ninja -C b32 src/d3d9/d3d9.dll
-          mkdir -p ../out/twofly; cp b32/src/d3d9/d3d9.dll ../out/twofly/
+          sudo apt-get update -q && sudo apt-get install -qy meson ninja-build glslang-tools g++-mingw-w64-i686 g++-mingw-w64-x86-64
+          bash macos/build-dxvk.sh out
       - uses: actions/upload-artifact@v4
         with: { name: dxvk-patched-twofly, path: out }
   probe:
