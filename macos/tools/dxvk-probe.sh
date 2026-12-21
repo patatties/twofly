@@ -28,7 +28,8 @@ run() {  # run <name> <d3d9.dll or ""> <override> [VAR=v ...]
     local name="$1" dll="$2" ov="$3"; shift 3
     cp "${dll:-$w/builtin-d3d9.dll}" "$sys/d3d9.dll"
     echo "=== $name"
-    ( cd "$w"; env WINEDLLOVERRIDES="winemenubuilder.exe=d;d3d9=$ov" "$@" perl -e 'alarm shift @ARGV; exec @ARGV' 45 "$wine/bin/wine" "$w/d3d9test.exe" --seconds 6 >"$ev/$name.txt" 2>&1 )
+    local extra="" a; for a in "$@"; do case "$a" in D3D9TEST_ARGS=*) extra="${a#*=}" ;; esac; done
+    ( cd "$w"; env WINEDLLOVERRIDES="winemenubuilder.exe=d;d3d9=$ov" "$@" perl -e 'alarm shift @ARGV; exec @ARGV' 45 "$wine/bin/wine" "$w/d3d9test.exe" --seconds 6 ${extra:-} >"$ev/$name.txt" 2>&1 )
     echo "exit $?" | tee -a "$ev/$name.txt"
     grep -aE 'D3D9TEST|^adapter|d3d9.dll:|pixels|err:|Skipping|equired|not support' "$ev/$name.txt" | head -40
     limit 15 "$wine/bin/wineserver" -k; limit 15 "$wine/bin/wineserver" -w
@@ -37,15 +38,13 @@ fetch https://github.com/KhronosGroup/MoltenVK/releases/download/v1.4.2/MoltenVK
 tar -xf "$w/dl/m.tar" -C "$w/dl"
 new="$w/dl/MoltenVK/MoltenVK/dynamic/dylib/macOS"; ls -la "$new"; cat "$new/MoltenVK_icd.json"; lipo -info "$new/libMoltenVK.dylib"
 mvk=(VK_ICD_FILENAMES="$new/MoltenVK_icd.json" VK_DRIVER_FILES="$new/MoltenVK_icd.json")
-p="$patched/patched-upstream/d3d9.dll"
+p="$patched/twofly/d3d9.dll"
 if [ "${3:-all}" != dxvk ]; then
-run up-noargbuf "$p" n "${mvk[@]}" MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS=0
-run wined3d-vulkan-noargbuf "" b WINE_D3D_CONFIG=renderer=vulkan "${mvk[@]}" MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS=0
+run wined3d-vulkan "" b WINE_D3D_CONFIG=renderer=vulkan "${mvk[@]}"
 fi
 if [ "${3:-all}" != wine ]; then
-limit 20 "$wine/bin/wine" reg add 'HKCU\Software\Wine\Mac Driver' /v AllowSoftwareRendering /d y /f
-run wined3d-gl-software "" b
-run gcenx-noargbuf "$patched/patched-gcenx/d3d9.dll" n "${mvk[@]}" MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS=0
+run twofly "$p" n "${mvk[@]}"
+run twofly-3000draws "$p" n "${mvk[@]}" D3D9TEST_ARGS="--draws 3000"
 fi
 grep -ah 'MoltenVK version' "$ev"/*.txt | sort | uniq -c
 exit 0

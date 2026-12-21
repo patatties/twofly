@@ -1,0 +1,231 @@
+diff --git a/src/d3d9/d3d9_device.cpp b/src/d3d9/d3d9_device.cpp
+index 734a7a0..1e047f7 100644
+--- a/src/d3d9/d3d9_device.cpp
++++ b/src/d3d9/d3d9_device.cpp
+@@ -3892,7 +3892,7 @@ namespace dxvk {
+     DxvkDeviceFeatures enabled = {};
+ 
+     // Geometry shaders are used for some meta ops
+-    enabled.core.features.geometryShader = VK_TRUE;
++    enabled.core.features.geometryShader = supported.core.features.geometryShader;
+     enabled.core.features.robustBufferAccess = VK_TRUE;
+     enabled.extRobustness2.robustBufferAccess2 = supported.extRobustness2.robustBufferAccess2;
+ 
+@@ -3921,7 +3921,7 @@ namespace dxvk {
+     enabled.core.features.sampleRateShading = VK_TRUE;
+     enabled.core.features.samplerAnisotropy = supported.core.features.samplerAnisotropy;
+     enabled.core.features.shaderClipDistance = VK_TRUE;
+-    enabled.core.features.shaderCullDistance = VK_TRUE;
++    enabled.core.features.shaderCullDistance = supported.core.features.shaderCullDistance;
+ 
+     // Ensure we support real BC formats and unofficial vendor ones.
+     enabled.core.features.textureCompressionBC = VK_TRUE;
+diff --git a/src/dxso/dxso_compiler.cpp b/src/dxso/dxso_compiler.cpp
+index b68608a..a456878 100644
+--- a/src/dxso/dxso_compiler.cpp
++++ b/src/dxso/dxso_compiler.cpp
+@@ -820,16 +820,32 @@ namespace dxvk {
+ 
+     const bool implicit = m_programInfo.majorVersion() < 2 || m_moduleInfo.options.forceSamplerTypeSpecConstants;
+ 
++    // TwoFly (macOS): a slot per variant, see computeAliasSlot.
++    auto DclVariant = [this, binding, &viewType, &DclSampler, implicit](
++      uint32_t        idx,
++      DxsoSamplerType type,
++      bool            depth) {
++      const uint32_t slot = computeAliasSlot(binding, uint32_t(type) + (depth ? uint32_t(SamplerTypeCount) : 0));
++      DclSampler(idx, slot, type, depth, implicit);
++
++      DxvkResourceSlot variant;
++      variant.slot   = slot;
++      variant.type   = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
++      variant.view   = viewType;
++      variant.access = VK_ACCESS_SHADER_READ_BIT;
++      m_resourceSlots.push_back(variant);
++    };
++
+     if (!implicit) {
+       DxsoSamplerType samplerType = 
+         SamplerTypeFromTextureType(type);
+ 
+-      DclSampler(idx, binding, samplerType, false, implicit);
+-
+       if (samplerType != SamplerTypeTexture3D) {
+         // We could also be depth compared!
+-        DclSampler(idx, binding, samplerType, true, implicit);
++        DclVariant(idx, samplerType, true);
+       }
++
++      DclSampler(idx, binding, samplerType, false, implicit);
+     }
+     else {
+       // Could be any of these!
+@@ -837,10 +853,10 @@ namespace dxvk {
+       for (uint32_t i = 0; i < SamplerTypeCount; i++) {
+         auto samplerType = static_cast<DxsoSamplerType>(i);
+ 
+-        DclSampler(idx, binding, samplerType, false, implicit);
++        DclVariant(idx, samplerType, false);
+ 
+         if (samplerType != SamplerTypeTexture3D)
+-          DclSampler(idx, binding, samplerType, true, implicit);
++          DclVariant(idx, samplerType, true);
+       }
+     }
+ 
+diff --git a/src/dxvk/dxvk_context.cpp b/src/dxvk/dxvk_context.cpp
+index 6d30088..2aba40f 100644
+--- a/src/dxvk/dxvk_context.cpp
++++ b/src/dxvk/dxvk_context.cpp
+@@ -4198,7 +4198,8 @@ namespace dxvk {
+ 
+     for (uint32_t i = 0; i < layout->bindingCount(); i++) {
+       const auto& binding = layout->binding(i);
+-      const auto& res     = m_rc[binding.slot];
++      const uint32_t slot = resolveAliasSlot(binding.slot);
++      const auto& res     = m_rc[slot];
+       
+       switch (binding.type) {
+         case VK_DESCRIPTOR_TYPE_SAMPLER:
+@@ -4207,7 +4208,7 @@ namespace dxvk {
+             descriptors[i].image.imageView   = VK_NULL_HANDLE;
+             descriptors[i].image.imageLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+             
+-            if (m_rcTracked.set(binding.slot))
++            if (m_rcTracked.set(slot))
+               m_cmd->trackResource<DxvkAccess::None>(res.sampler);
+           } else {
+             descriptors[i].image = m_common->dummyResources().samplerDescriptor();
+@@ -4219,7 +4220,7 @@ namespace dxvk {
+             descriptors[i].image.imageView   = res.imageView->handle(binding.view);
+             descriptors[i].image.imageLayout = res.imageView->imageInfo().layout;
+             
+-            if (m_rcTracked.set(binding.slot)) {
++            if (m_rcTracked.set(slot)) {
+               m_cmd->trackResource<DxvkAccess::None>(res.imageView);
+               m_cmd->trackResource<DxvkAccess::Read>(res.imageView->image());
+             }
+@@ -4234,7 +4235,7 @@ namespace dxvk {
+             descriptors[i].image.imageView   = res.imageView->handle(binding.view);
+             descriptors[i].image.imageLayout = res.imageView->imageInfo().layout;
+             
+-            if (m_rcTracked.set(binding.slot)) {
++            if (m_rcTracked.set(slot)) {
+               m_cmd->trackResource<DxvkAccess::None>(res.imageView);
+               m_cmd->trackResource<DxvkAccess::Write>(res.imageView->image());
+             }
+@@ -4250,7 +4251,7 @@ namespace dxvk {
+             descriptors[i].image.imageView   = res.imageView->handle(binding.view);
+             descriptors[i].image.imageLayout = res.imageView->imageInfo().layout;
+             
+-            if (m_rcTracked.set(binding.slot)) {
++            if (m_rcTracked.set(slot)) {
+               m_cmd->trackResource<DxvkAccess::None>(res.sampler);
+               m_cmd->trackResource<DxvkAccess::None>(res.imageView);
+               m_cmd->trackResource<DxvkAccess::Read>(res.imageView->image());
+@@ -4265,7 +4266,7 @@ namespace dxvk {
+             res.bufferView->updateView();
+             descriptors[i].texelBuffer = res.bufferView->handle();
+             
+-            if (m_rcTracked.set(binding.slot)) {
++            if (m_rcTracked.set(slot)) {
+               m_cmd->trackResource<DxvkAccess::None>(res.bufferView);
+               m_cmd->trackResource<DxvkAccess::Read>(res.bufferView->buffer());
+             }
+@@ -4279,7 +4280,7 @@ namespace dxvk {
+             res.bufferView->updateView();
+             descriptors[i].texelBuffer = res.bufferView->handle();
+             
+-            if (m_rcTracked.set(binding.slot)) {
++            if (m_rcTracked.set(slot)) {
+               m_cmd->trackResource<DxvkAccess::None>(res.bufferView);
+               m_cmd->trackResource<DxvkAccess::Write>(res.bufferView->buffer());
+             }
+@@ -4292,7 +4293,7 @@ namespace dxvk {
+           if (res.bufferSlice.defined()) {
+             descriptors[i] = res.bufferSlice.getDescriptor();
+             
+-            if (m_rcTracked.set(binding.slot))
++            if (m_rcTracked.set(slot))
+               m_cmd->trackResource<DxvkAccess::Read>(res.bufferSlice.buffer());
+           } else {
+             bindMask.clr(i);
+@@ -4303,7 +4304,7 @@ namespace dxvk {
+           if (res.bufferSlice.defined()) {
+             descriptors[i] = res.bufferSlice.getDescriptor();
+             
+-            if (m_rcTracked.set(binding.slot))
++            if (m_rcTracked.set(slot))
+               m_cmd->trackResource<DxvkAccess::Write>(res.bufferSlice.buffer());
+           } else {
+             bindMask.clr(i);
+@@ -4315,7 +4316,7 @@ namespace dxvk {
+             descriptors[i] = res.bufferSlice.getDescriptor();
+             descriptors[i].buffer.offset = 0;
+             
+-            if (m_rcTracked.set(binding.slot))
++            if (m_rcTracked.set(slot))
+               m_cmd->trackResource<DxvkAccess::Read>(res.bufferSlice.buffer());
+           } else {
+             bindMask.clr(i);
+@@ -4365,7 +4366,7 @@ namespace dxvk {
+ 
+       for (uint32_t i = 0; i < layout->dynamicBindingCount(); i++) {
+         const auto& binding = layout->dynamicBinding(i);
+-        const auto& res     = m_rc[binding.slot];
++        const auto& res     = m_rc[resolveAliasSlot(binding.slot)];
+ 
+         offsets[i] = res.bufferSlice.defined()
+           ? res.bufferSlice.getDynamicOffset()
+@@ -4866,7 +4867,7 @@ namespace dxvk {
+     for (uint32_t i = 0; i < layout->bindingCount() && !requiresBarrier; i++) {
+       if (m_state.cp.state.bsBindingMask.test(i)) {
+         const DxvkDescriptorSlot binding = layout->binding(i);
+-        const DxvkShaderResourceSlot& slot = m_rc[binding.slot];
++        const DxvkShaderResourceSlot& slot = m_rc[resolveAliasSlot(binding.slot)];
+ 
+         DxvkAccessFlags dstAccess = DxvkBarrierSet::getAccessTypes(binding.access);
+         DxvkAccessFlags srcAccess = 0;
+@@ -4924,7 +4925,7 @@ namespace dxvk {
+     for (uint32_t i = 0; i < layout->bindingCount(); i++) {
+       if (m_state.cp.state.bsBindingMask.test(i)) {
+         const DxvkDescriptorSlot binding = layout->binding(i);
+-        const DxvkShaderResourceSlot& slot = m_rc[binding.slot];
++        const DxvkShaderResourceSlot& slot = m_rc[resolveAliasSlot(binding.slot)];
+ 
+         VkPipelineStageFlags stages = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+         VkAccessFlags        access = binding.access;
+@@ -5056,7 +5057,7 @@ namespace dxvk {
+     // Check shader resources on every draw to handle WAW hazards
+     for (uint32_t i = 0; i < layout->bindingCount() && !requiresBarrier; i++) {
+       const DxvkDescriptorSlot binding = layout->binding(i);
+-      const DxvkShaderResourceSlot& slot = m_rc[binding.slot];
++      const DxvkShaderResourceSlot& slot = m_rc[resolveAliasSlot(binding.slot)];
+ 
+       DxvkAccessFlags dstAccess = DxvkBarrierSet::getAccessTypes(binding.access);
+       DxvkAccessFlags srcAccess = 0;
+diff --git a/src/dxvk/dxvk_limits.h b/src/dxvk/dxvk_limits.h
+index eb2431e..47222e9 100644
+--- a/src/dxvk/dxvk_limits.h
++++ b/src/dxvk/dxvk_limits.h
+@@ -21,4 +21,19 @@ namespace dxvk {
+     MaxPushConstantSize         =   128,
+   };
+   
++
++  // TwoFly (macOS): MoltenVK 1.4.2 cannot translate two combined image samplers that share one binding (its
++  // SPIRV-Cross forgets the sampler of the second one). The D3D9 shader compiler gives every such variant a
++  // resource slot of its own; the context reads all of them from the slot the texture is bound to.
++  // Slots from AliasSlotBase on are free: D3D9 uses fewer than 64 (D3D11 uses more, so this is for d3d9.dll only).
++  constexpr uint32_t AliasSlotBase = 256;
++
++  constexpr uint32_t computeAliasSlot(uint32_t slot, uint32_t variant) {
++    return AliasSlotBase + slot * 8 + variant;
++  }
++
++  constexpr uint32_t resolveAliasSlot(uint32_t slot) {
++    return slot < AliasSlotBase ? slot : (slot - AliasSlotBase) / 8;
++  }
++
+ }
+\ No newline at end of file

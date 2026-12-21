@@ -299,15 +299,77 @@ int main(int argc, char** argv) {
         Say("fixed function: pixel 0x%06lx, expected 0xc86432", (unsigned long)px);
         return Fail("fixed function picture", E_FAIL);
     }
+
+    // --- Pixel shader 1.1 (its texture type is only known when drawing) with a plain and with a cube texture ---
+    static const DWORD kPs11[] = {0xffff0101, 0x00000042, 0xb00f0000,                              // tex t0
+                                  0x00000005, 0x800f0000, 0xb0e40000, 0x90e40000, 0x0000ffff};     // mul r0, t0, v0
+    IDirect3DPixelShader9* ps11 = nullptr;
+    IDirect3DCubeTexture9* cube = nullptr;
+    if (FAILED(hr = dev->CreatePixelShader(kPs11, &ps11))) return Fail("CreatePixelShader ps_1_1", hr);
+    if (FAILED(hr = dev->CreateCubeTexture(16, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &cube, nullptr))) return Fail("CreateCubeTexture", hr);
+    for (int f = 0; f < 6; ++f) {
+        if (FAILED(hr = cube->LockRect((D3DCUBEMAP_FACES)f, 0, &lr, nullptr, 0))) return Fail("lock the cube texture", hr);
+        for (int row = 0; row < 16; ++row)
+            for (int x = 0; x < 16; ++x) ((DWORD*)((char*)lr.pBits + row * lr.Pitch))[x] = 0xff40c080;
+        cube->UnlockRect((D3DCUBEMAP_FACES)f, 0);
+    }
+    auto ps1 = [&](IDirect3DBaseTexture9* t, DWORD expected, const char* what) -> bool {
+        dev->Clear(0, nullptr, D3DCLEAR_TARGET, 0, 1.0f, 0);
+        dev->BeginScene();
+        dev->SetTexture(0, t);
+        dev->SetPixelShader(ps11);
+        dev->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, tl, sizeof tl[0]);
+        dev->SetPixelShader(nullptr);
+        dev->EndScene();
+        const bool ok = Pixel(dev, width / 2, height / 2, &px) && Near(px, expected);
+        Say("%s: pixel 0x%06lx (expected 0x%06lx)", what, (unsigned long)px, (unsigned long)expected);
+        return ok;
+    };
+    if (!ps1(rt, 0xc86432, "ps_1_1 plain texture")) return Fail("ps_1_1 picture", E_FAIL);
+    if (!ps1(cube, 0x40c080, "ps_1_1 cube texture")) return Fail("ps_1_1 cube picture", E_FAIL);
+
+    // --- A shadow map: a depth texture that is compared while sampling ---
+    IDirect3DTexture9 *depth = nullptr, *dummy = nullptr;
+    IDirect3DSurface9 *depths = nullptr, *dummys = nullptr;
+    ID3DBlob* shc = Compile("sampler s : register(s0);\n"
+                            "float4 main(float4 c : COLOR0) : COLOR { return tex2Dproj(s, float4(0.5, 0.5, c.r, 1)).rrrr; }\n", "ps_2_0");
+    IDirect3DPixelShader9* shadow = nullptr;
+    if (!shc || FAILED(hr = dev->CreatePixelShader((const DWORD*)shc->GetBufferPointer(), &shadow))) return Fail("shadow shader", hr);
+    if (FAILED(hr = dev->CreateTexture(64, 64, 1, D3DUSAGE_DEPTHSTENCIL, D3DFMT_D24S8, D3DPOOL_DEFAULT, &depth, nullptr))) return Fail("depth texture D24S8", hr);
+    if (FAILED(hr = dev->CreateTexture(64, 64, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, &dummy, nullptr))) return Fail("render target texture", hr);
+    depth->GetSurfaceLevel(0, &depths);
+    dummy->GetSurfaceLevel(0, &dummys);
+    dev->SetRenderTarget(0, dummys);
+    dev->SetDepthStencilSurface(depths);
+    dev->Clear(0, nullptr, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER, 0, 0.5f, 0);
+    dev->SetDepthStencilSurface(nullptr);
+    dev->SetRenderTarget(0, bb);
+    dev->SetRenderState(D3DRS_ALPHATESTENABLE, FALSE);
+    DWORD lit = 1, dark = 1;
+    for (int i = 0; i < 2; ++i) {
+        for (auto& v : tl) v.c = i ? 0xffb2b2b2 : 0xff4d4d4d;  // depth 0.7 (behind 0.5) and 0.3 (in front)
+        dev->Clear(0, nullptr, D3DCLEAR_TARGET, D3DCOLOR_XRGB(9, 9, 9), 1.0f, 0);
+        dev->BeginScene();
+        dev->SetTexture(0, depth);
+        dev->SetPixelShader(shadow);
+        dev->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, tl, sizeof tl[0]);
+        dev->SetPixelShader(nullptr);
+        dev->EndScene();
+        if (!Pixel(dev, width / 2, height / 2, i ? &dark : &lit)) return Fail("read back the back buffer", E_FAIL);
+    }
+    Say("shadow map: in front 0x%06lx (expected 0xffffff), behind 0x%06lx (expected 0x000000)", (unsigned long)lit, (unsigned long)dark);
+    if (!Near(lit, 0xffffff) || !Near(dark, 0)) return Fail("shadow map picture", E_FAIL);
+
     dev->SetTexture(0, nullptr);
     dev->SetStreamSource(0, nullptr, 0, 0);
+    depths->Release(), depth->Release(), dummys->Release(), dummy->Release(), cube->Release();
     rts->Release(), rt->Release(), bb->Release(), vb->Release();
     pp.BackBufferWidth = 800;
     pp.BackBufferHeight = 600;
     if (FAILED(hr = dev->Reset(&pp))) return Fail("Reset to 800x600", hr);
     dev->Clear(0, nullptr, D3DCLEAR_TARGET, D3DCOLOR_XRGB(1, 2, 3), 1.0f, 0);
     if (FAILED(hr = dev->Present(nullptr, nullptr, nullptr, nullptr))) return Fail("Present after Reset", hr);
-    Say("D3D9TEST: OK load=features (render target, fixed function, alpha test, Reset)");
+    Say("D3D9TEST: OK load=features (render target, fixed function, alpha test, ps_1_1, cube texture, shadow map, Reset)");
     Say("D3D9TEST: DONE");
     return 0;
 }

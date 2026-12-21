@@ -8,30 +8,25 @@ permissions:
   contents: read
 jobs:
   dxvk:
-    strategy:
-      matrix:
-        include:
-          - { name: upstream, repo: "https://github.com/doitsujin/dxvk", ref: v1.10.3 }
-          - { name: gcenx, repo: "https://github.com/Gcenx/DXVK-macOS", ref: 1.10.x }
     runs-on: ubuntu-24.04
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/cache@v4
         id: c
-        with: { path: out, key: "dxvk-probe-1-${{ matrix.name }}" }
+        with: { path: out, key: "dxvk-probe-2-${{ hashFiles('macos/dxvk/*.patch') }}" }
       - if: steps.c.outputs.cache-hit != 'true'
         run: |
           set -eux
           sudo apt-get update && sudo apt-get install -y meson ninja-build glslang-tools g++-mingw-w64-i686
-          git clone -q --depth 1 -b "${{ matrix.ref }}" "${{ matrix.repo }}" src
+          git clone -q --depth 1 -b v1.10.3 https://github.com/doitsujin/dxvk src
           cd src
-          sed -i -E 's/(enabled\.core\.features\.(geometryShader|shaderCullDistance) *= )VK_TRUE/\1supported.core.features.\2/' src/d3d9/d3d9_device.cpp
-          git diff
+          git apply ../macos/dxvk/dxvk-1.10.3-macos.patch
           sed 's/i686-w64-mingw32-\(gcc\|g++\)/i686-w64-mingw32-\1-posix/' build-win32.txt >../cross32.txt
-          meson setup --cross-file ../cross32.txt --buildtype release --strip -Dcpp_args="-include cstdint" b32
+          meson setup --cross-file ../cross32.txt --buildtype release --strip -Denable_d3d10=false -Denable_d3d11=false -Dcpp_args="-include cstdint" b32
           ninja -C b32 src/d3d9/d3d9.dll
-          mkdir -p "../out/patched-${{ matrix.name }}"; cp b32/src/d3d9/d3d9.dll "../out/patched-${{ matrix.name }}/"
+          mkdir -p ../out/twofly; cp b32/src/d3d9/d3d9.dll ../out/twofly/
       - uses: actions/upload-artifact@v4
-        with: { name: "dxvk-patched-${{ matrix.name }}", path: out }
+        with: { name: dxvk-patched-twofly, path: out }
   probe:
     needs: dxvk
     strategy:
