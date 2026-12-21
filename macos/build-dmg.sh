@@ -4,6 +4,8 @@
 # Needs: curl, shasum, tar, python3, sips, iconutil, codesign, hdiutil, plutil (all on a stock Mac / GitHub runner).
 # WINE_CACHE=<dir> keeps the Wine and MoltenVK downloads between runs. DXVK_DIR=<dir> has the output of
 # macos/build-dxvk.sh; without it that script runs first (it needs meson, ninja, glslang and mingw-w64).
+# WOW64CPU_DIR=<dir> has the output of macos/build-wow64cpu.sh (wow64cpu.dll with the Rosetta 2 workaround);
+# without it that script runs first (it downloads Wine 11.23's source and llvm-mingw).
 set -euo pipefail
 
 # Pinned Wine: Gcenx's macOS build of Wine Devel 11.23 (upstream Wine plus a few upstream merge requests, x86_64 with WoW64, so it runs 32-bit
@@ -54,6 +56,41 @@ wine_src="$(find "$work/wine-unpacked" -maxdepth 4 -type d -path '*/Contents/Res
 [ -x "$wine_src/bin/wine" ] || { echo "build-dmg: no bin/wine in the Wine tarball" >&2; exit 1; }
 [ -d "$wine_src/lib/wine/i386-windows" ] || { echo "build-dmg: this Wine has no 32-bit (i386-windows) support" >&2; exit 1; }
 
+# --- wow64cpu.dll with the Rosetta 2 workaround (macos/build-wow64cpu.sh) ------------------------------------------
+# 32-bit programs run in a 64-bit Wine process under Rosetta 2 (new WoW64); Rosetta 2 sometimes keeps running the
+# 64-bit code of a 32->64-bit far jump in 32-bit mode, which crashes them at random in wow64cpu (WineHQ bugs
+# 60034/60281/60494). CodeWeavers' workaround (CrossOver 26.3, CW HACK 20760) is in macos/wine/wow64cpu-rosetta2.patch.
+# Built from this Wine's own source (build-wow64cpu.sh) and put in place of Wine's wow64cpu.dll; on Intel Macs it
+# behaves like the stock file.
+# Must be built for the same Wine version (build-wow64cpu.sh pins its own; keep the two in step).
+[ "$(sed -n 's/^WINE_VERSION="\([^"]*\)".*/\1/p' "$here/build-wow64cpu.sh")" = "$WINE_VERSION" ] || \
+    { echo "build-dmg: build-wow64cpu.sh builds for another Wine than $WINE_VERSION" >&2; exit 1; }
+if [ -n "${WOW64CPU_DIR:-}" ]; then
+    wow64cpu_dir="$WOW64CPU_DIR"
+    [ -f "$wow64cpu_dir/wow64cpu.dll" ] || bash "$here/build-wow64cpu.sh" "$wow64cpu_dir"
+else
+    # Always rebuild from the patch in this checkout; a prebuilt dir is only trusted when given (CI cache).
+    wow64cpu_dir="$out/wow64cpu"
+    bash "$here/build-wow64cpu.sh" "$wow64cpu_dir"
+fi
+[ -s "$wow64cpu_dir/wow64cpu.dll" ] || { echo "build-dmg: no wow64cpu.dll in $wow64cpu_dir" >&2; exit 1; }
+wow64cpu_sha="$(shasum -a 256 "$wow64cpu_dir/wow64cpu.dll" | cut -d' ' -f1)"
+if [ -f "$wow64cpu_dir/wow64cpu.dll.sha256" ] && \
+   [ "$wow64cpu_sha" != "$(cut -d' ' -f1 <"$wow64cpu_dir/wow64cpu.dll.sha256")" ]; then
+    echo "build-dmg: $wow64cpu_dir/wow64cpu.dll does not match wow64cpu.dll.sha256" >&2
+    exit 1
+fi
+[ "$wow64cpu_sha" = "$(shasum -a 256 "$wine_src/lib/wine/x86_64-windows/wow64cpu.dll" | cut -d' ' -f1)" ] && \
+    { echo "build-dmg: $wow64cpu_dir/wow64cpu.dll is Wine's stock wow64cpu.dll" >&2; exit 1; }
+python3 -I - "$wow64cpu_dir/wow64cpu.dll" <<'EOF'
+import sys
+data = open(sys.argv[1], 'rb').read()
+if data[:2] != b'MZ' or data[0x40:0x50] != b'Wine builtin DLL' or b'rosetta 2 workaround' not in data:
+    sys.exit('build-dmg: wow64cpu.dll is not the patched Wine 11.23 build (build-wow64cpu.sh)')
+EOF
+cp -f "$wow64cpu_dir/wow64cpu.dll" "$wine_src/lib/wine/x86_64-windows/wow64cpu.dll"
+echo "build-dmg: wow64cpu.dll with Rosetta 2 workaround ($wow64cpu_sha)"
+
 # --- DXVK and MoltenVK --------------------------------------------------------------------------------------------
 dxvk_dir="${DXVK_DIR:-$out/dxvk}"
 [ -f "$dxvk_dir/x32/d3d9.dll" ] || bash "$here/build-dxvk.sh" "$dxvk_dir"
@@ -84,7 +121,8 @@ plutil -lint "$app/Contents/Info.plist"
 cp "$exe_dir/TwoFly.exe" "$app/Contents/Resources/TwoFly.exe"
 printf '%s\n' "$exe_sha" >"$app/Contents/Resources/TwoFly.exe.sha256"
 ditto "$wine_src" "$app/Contents/Resources/wine"
-printf 'Wine Devel %s\n%s\nsha256 %s\n' "$WINE_VERSION" "$WINE_URL" "$WINE_SHA256" >"$app/Contents/Resources/wine-version.txt"
+printf 'Wine Devel %s\n%s\nsha256 %s\nwow64cpu.dll patched (Rosetta 2 workaround, macos/wine/wow64cpu-rosetta2.patch)\nsha256 %s\n' "$WINE_VERSION" "$WINE_URL" "$WINE_SHA256" "$wow64cpu_sha" >"$app/Contents/Resources/wine-version.txt"
+printf '%s  wine/lib/wine/x86_64-windows/wow64cpu.dll\n' "$wow64cpu_sha" >"$app/Contents/Resources/wow64cpu.sha256"
 cp "$here/NOTICE" "$app/Contents/Resources/NOTICE"
 mkdir -p "$app/Contents/Resources/mac"
 cp "$here/macprereqs.sh" "$app/Contents/Resources/mac/macprereqs.sh"
@@ -101,6 +139,7 @@ printf 'DXVK %s and MoltenVK %s\n%s\nsha256 %s\n' "$dxvk_version" "$MOLTENVK_VER
 ( cd "$dx" && shasum -a 256 x32/d3d9.dll x64/d3d9.dll d3d9test.exe MoltenVK_icd.json version.txt >SHA256SUMS && cat SHA256SUMS )
 mkdir -p "$app/Contents/Resources/wine-licenses"
 cp "$here/wine-licenses/"* "$app/Contents/Resources/wine-licenses/"
+cp "$here/wine/wow64cpu-rosetta2.patch" "$app/Contents/Resources/wine-licenses/wow64cpu-rosetta2.patch"
 
 # Icon: the 256x256 PNG inside res/twofly.ico, scaled into an iconset.
 python3 -I - "$repo/res/twofly.ico" "$work/icon-256.png" <<'EOF'
