@@ -2,7 +2,8 @@
 # Builds TwoFly.dmg on macOS: TwoFly.app = launcher script + released TwoFly.exe + pinned Wine.
 #   macos/build-dmg.sh <dir with TwoFly.exe, TwoFly.exe.sha256 and version from fetch-twofly.sh> [out dir]
 # Needs: curl, shasum, tar, python3, sips, iconutil, codesign, hdiutil, plutil (all on a stock Mac / GitHub runner).
-# WINE_CACHE=<dir> keeps the Wine download between runs.
+# WINE_CACHE=<dir> keeps the Wine and MoltenVK downloads between runs. DXVK_DIR=<dir> has the output of
+# macos/build-dxvk.sh; without it that script runs first (it needs meson, ninja, glslang and mingw-w64).
 set -euo pipefail
 
 # Pinned Wine: Gcenx's macOS build of Wine Devel 11.23 (upstream Wine plus a few upstream merge requests, x86_64 with WoW64, so it runs 32-bit
@@ -12,6 +13,12 @@ set -euo pipefail
 WINE_VERSION="11.23"
 WINE_URL="https://github.com/Gcenx/macOS_Wine_builds/releases/download/11.23/wine-devel-11.23-macos-x64.tar.xz"
 WINE_SHA256="65b8b5c9a3efce2c9048e3f1210d2e16800266fd641b4ed608a74332fad23a40"
+
+# Pinned MoltenVK (Vulkan on Metal) for DXVK. The MoltenVK 1.4.0 in that Wine refuses the host memory that Wine uses for
+# the Vulkan buffers of 32-bit programs; 1.4.2 takes it. https://github.com/KhronosGroup/MoltenVK/releases/tag/v1.4.2
+MOLTENVK_VERSION="1.4.2"
+MOLTENVK_URL="https://github.com/KhronosGroup/MoltenVK/releases/download/v1.4.2/MoltenVK-macos.tar"
+MOLTENVK_SHA256="f95765a6229cb7b915990a2890ce12ebe36a730b021545d3d52ae69ce4c4024e"
 
 here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$here/.." && pwd)"
@@ -47,6 +54,25 @@ wine_src="$(find "$work/wine-unpacked" -maxdepth 4 -type d -path '*/Contents/Res
 [ -x "$wine_src/bin/wine" ] || { echo "build-dmg: no bin/wine in the Wine tarball" >&2; exit 1; }
 [ -d "$wine_src/lib/wine/i386-windows" ] || { echo "build-dmg: this Wine has no 32-bit (i386-windows) support" >&2; exit 1; }
 
+# --- DXVK and MoltenVK --------------------------------------------------------------------------------------------
+dxvk_dir="${DXVK_DIR:-$out/dxvk}"
+[ -f "$dxvk_dir/x32/d3d9.dll" ] || bash "$here/build-dxvk.sh" "$dxvk_dir"
+for f in x32/d3d9.dll x64/d3d9.dll d3d9test.exe LICENSE-dxvk.txt; do
+    [ -s "$dxvk_dir/$f" ] || { echo "build-dmg: no $f in $dxvk_dir" >&2; exit 1; }
+done
+dxvk_version="$(sed -n 's/^DXVK_VERSION="\([^"]*\)".*/\1/p' "$here/build-dxvk.sh")"
+mvk_tar="$cache/MoltenVK-macos-$MOLTENVK_VERSION.tar"
+if [ ! -f "$mvk_tar" ] || [ "$(shasum -a 256 "$mvk_tar" | cut -d' ' -f1)" != "$MOLTENVK_SHA256" ]; then
+    curl -fsSL --retry 3 -o "$mvk_tar.part" "$MOLTENVK_URL"
+    mv -f "$mvk_tar.part" "$mvk_tar"
+fi
+got="$(shasum -a 256 "$mvk_tar" | cut -d' ' -f1)"
+[ "$got" = "$MOLTENVK_SHA256" ] || { echo "build-dmg: MoltenVK SHA-256 $got, expected $MOLTENVK_SHA256" >&2; exit 1; }
+mkdir -p "$work/moltenvk"
+tar -xf "$mvk_tar" -C "$work/moltenvk"
+mvk_src="$work/moltenvk/MoltenVK/MoltenVK/dynamic/dylib/macOS"
+lipo "$mvk_src/libMoltenVK.dylib" -verify_arch x86_64 || { echo "build-dmg: this MoltenVK has no x86_64 code" >&2; exit 1; }
+
 # --- TwoFly.app ---------------------------------------------------------------------------------------------------
 app="$work/dmg/TwoFly.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
@@ -63,6 +89,16 @@ cp "$here/NOTICE" "$app/Contents/Resources/NOTICE"
 mkdir -p "$app/Contents/Resources/mac"
 cp "$here/macprereqs.sh" "$app/Contents/Resources/mac/macprereqs.sh"
 chmod 755 "$app/Contents/Resources/mac/macprereqs.sh"
+dx="$app/Contents/Resources/dxvk"
+mkdir -p "$dx/x32" "$dx/x64"
+cp "$dxvk_dir/x32/d3d9.dll" "$dx/x32/d3d9.dll"
+cp "$dxvk_dir/x64/d3d9.dll" "$dx/x64/d3d9.dll"
+cp "$dxvk_dir/d3d9test.exe" "$dxvk_dir/LICENSE-dxvk.txt" "$dx/"
+cp "$mvk_src/libMoltenVK.dylib" "$mvk_src/MoltenVK_icd.json" "$dx/"
+cp "$work/moltenvk/MoltenVK/LICENSE" "$dx/LICENSE-MoltenVK.txt"
+printf 'DXVK %s and MoltenVK %s\n%s\nsha256 %s\n' "$dxvk_version" "$MOLTENVK_VERSION" "$MOLTENVK_URL" "$MOLTENVK_SHA256" >"$dx/version.txt"
+# Not libMoltenVK.dylib: signing the app below may change it (version.txt has the hash of its download).
+( cd "$dx" && shasum -a 256 x32/d3d9.dll x64/d3d9.dll d3d9test.exe MoltenVK_icd.json version.txt >SHA256SUMS && cat SHA256SUMS )
 mkdir -p "$app/Contents/Resources/wine-licenses"
 cp "$here/wine-licenses/"* "$app/Contents/Resources/wine-licenses/"
 

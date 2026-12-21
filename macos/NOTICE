@@ -25,4 +25,13 @@ TwoFly.app contains:
    wine-mono (https://gitlab.winehq.org/mono/wine-mono), wine-gecko (https://gitlab.winehq.org/wine/wine-gecko) and
    GStreamer (https://gstreamer.freedesktop.org, LGPL) come with their own licenses; see those projects.
 
+3. DXVK 1.10.3 (Contents/Resources/dxvk/x32/d3d9.dll and x64/d3d9.dll), built from the v1.10.3 tag of
+   https://github.com/doitsujin/dxvk and CHANGED for macOS: the patch is macos/dxvk/dxvk-1.10.3-macos.patch in
+   https://github.com/patatties/twofly. zlib/libpng license, in Contents/Resources/dxvk/LICENSE-dxvk.txt. Please do not
+   report problems with this build to the DXVK project.
+
+4. MoltenVK 1.4.2 (Contents/Resources/dxvk/libMoltenVK.dylib), the release of
+   https://github.com/KhronosGroup/MoltenVK, for DXVK. Apache License 2.0, in
+   Contents/Resources/dxvk/LICENSE-MoltenVK.txt.
+
 TwoFly does not contain, ship or download any games. You bring your own.

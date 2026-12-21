@@ -124,6 +124,71 @@ else
     fail "TwoFly screenshot $shot was not written"
 fi
 
+# --- DXVK: Direct3D 9 on Metal ------------------------------------------------------------------------------------
+# The launcher put it in the prefix at the first start, after its own check (d3d9test.exe) drew the right pictures.
+# d3d9test.exe then runs with the variables the launcher gives its programs: with DXVK, after UNDO (Wine's own), and
+# as a dummy game started by TwoFly.exe through a second process, as a prelauncher does.
+# DXVK_EXPECT=on (default) or off (Intel: never used).
+helper="$app/Contents/Resources/mac/macprereqs.sh"
+sysdir="$t/support/prefix/drive_c/windows"
+dx="$app/Contents/Resources/dxvk"
+wlib="$app/Contents/Resources/wine/lib/wine"
+expect="${DXVK_EXPECT:-on}"
+note ""
+note "--- Direct3D 9: DXVK ($(head -n 1 "$dx/version.txt"), expected here: $expect) ---"
+sed 's/^/      /' "$dx/SHA256SUMS" | tee -a "$report"
+ls -l "$dx" | sed 's/^/      /' | tee -a "$report"
+note "      GPU: $(system_profiler SPDisplaysDataType 2>/dev/null | grep -E 'Chipset|Metal|Vendor' | tr -s ' \n' ' ' | grep . || echo 'system_profiler names none')"
+check "DXVK files in the app match SHA256SUMS" eval '( cd "$dx" && shasum -a 256 -c SHA256SUMS )'
+grep -a 'prereqs: dxvk\|prereqs: result: DXVK\|prereqs: Checking Direct3D' "$ev/logs/launcher.log" | sed 's/^/      /' | tee -a "$report"
+hget() { /bin/bash "$helper" get "$1"; }
+d3d9() {  # d3d9 <name> [arguments]: d3d9test.exe with the variables the launcher sets; output in <name>.txt
+    local name="$1" icd="$dx/MoltenVK_icd.json" c
+    shift
+    ( cd "$dx" && WINEPREFIX="$t/support/prefix" WINEDEBUG=-all WINEDLLOVERRIDES="winemenubuilder.exe=d;d3d9=n,b" \
+        VK_ICD_FILENAMES="$icd" VK_DRIVER_FILES="$icd" MVK_CONFIG_LOG_LEVEL=3 DXVK_LOG_LEVEL=info DXVK_LOG_PATH=none \
+        DXVK_STATE_CACHE=0 limit 45 "$app/Contents/Resources/wine/bin/wine" d3d9test.exe --seconds 5 "$@" ) >"$ev/$name.txt" 2>&1
+    c=$?
+    grep -aE '^D3D9TEST|^adapter:|MoltenVK version|^info:  DXVK:|^err:' "$ev/$name.txt" | tr -d '\r' | sed 's/^/      /' | tee -a "$report"
+    return "$c"
+}
+dxvk_in_prefix() { cmp -s "$dx/x32/d3d9.dll" "$sysdir/syswow64/d3d9.dll" && cmp -s "$dx/x64/d3d9.dll" "$sysdir/system32/d3d9.dll"; }
+wine_in_prefix() { cmp -s "$wlib/i386-windows/d3d9.dll" "$sysdir/syswow64/d3d9.dll" && cmp -s "$wlib/x86_64-windows/d3d9.dll" "$sysdir/system32/d3d9.dll"; }
+if [ "$expect" = on ]; then
+    check "launcher log names the overrides and the Vulkan driver" grep -q 'dxvk: installed_by_us=.*d3d9=n,b.*Resources/dxvk/MoltenVK_icd.json' "$ev/logs/launcher.log"
+    check "first start: DXVK is on without any action" test "$(hget dxvk.installed_by_us)" = yes
+    check "first start: d3d9.dll in syswow64 (32-bit) and system32 (64-bit) are DXVK's" dxvk_in_prefix
+    check "DXVK draws the right pictures" d3d9 d3d9-dxvk
+    check "it really is DXVK on the newer MoltenVK" eval 'grep -aq "DXVK: v1.10.3" "$ev/d3d9-dxvk.txt" && grep -aq "MoltenVK version 1.4.2" "$ev/d3d9-dxvk.txt"'
+    # A dummy game: TwoFly.exe -> d3d9test.exe (as prelauncher) -> d3d9test.exe (as the game).
+    mkdir -p "$t/games/D3D9 Dummy"
+    cp "$dx/d3d9test.exe" "$t/games/D3D9 Dummy/d3d9test.exe"
+    # MoltenVK writes its version to launcher.log here: Wine hides VK_* from Windows programs, so the game cannot tell.
+    mvk_lines() { grep -a 'MoltenVK version' "$ev/logs/launcher.log" | tr -d '\r'; }
+    before="$(mvk_lines | wc -l | tr -d ' ')"
+    MVK_CONFIG_LOG_LEVEL=3 TWOFLY_TAB=games TWOFLY_TEST_PLAY=d3d9test TWOFLY_D3D9TEST_CHILD=1 TWOFLY_D3D9TEST_LOG="$ev/d3d9-from-twofly.txt" \
+        TWOFLY_SCREENSHOT="$ev/twofly-dummy.bmp" TWOFLY_SCREENSHOT_SECONDS=30 \
+        limit 120 "$app/Contents/MacOS/TwoFly" >>"$ev/commands.log" 2>&1
+    grep -aE '^env|^d3d9|^adapter|^D3D9TEST' "$ev/d3d9-from-twofly.txt" 2>/dev/null | tr -d '\r' | sed 's/^/      /' | tee -a "$report"
+    mvk_lines | tail -n +"$((before + 1))" | cut -c1-120 | sed 's/^/      launcher.log: /' | tee -a "$report"
+    check "TwoFly.exe -> prelauncher -> game: the overrides arrive" eval \
+        'grep -q "d3d9test: prelauncher" "$ev/d3d9-from-twofly.txt" && grep -q "^env WINEDLLOVERRIDES=.*d3d9=n,b" "$ev/d3d9-from-twofly.txt"'
+    check "TwoFly.exe -> prelauncher -> game: the game loads MoltenVK 1.4.2, no other" eval \
+        '[ "$(mvk_lines | tail -n +"$((before + 1))" | grep -o "MoltenVK version [0-9.]*" | sort -u)" = "MoltenVK version 1.4.2" ]'
+    check "TwoFly.exe -> prelauncher -> game: DXVK draws the right pictures" grep -q '^D3D9TEST: DONE' "$ev/d3d9-from-twofly.txt"
+    check "shader cache in C:\\TwoFly\\dxvk-cache, not in the game folder" eval \
+        'ls "$t/support/prefix/drive_c/TwoFly/dxvk-cache/"*.dxvk-cache >/dev/null && [ "$(ls "$t/games/D3D9 Dummy")" = d3d9test.exe ]'
+    rm -rf "$t/games/D3D9 Dummy"
+    check "UNDO" /bin/bash "$helper" undo dxvk
+    check "UNDO: Wine's own d3d9.dll is back, byte for byte" wine_in_prefix
+    d3d9 d3d9-wine
+    note "INFO  Wine's own Direct3D 9 on this virtual Mac: exit code $? ($(grep -a '^D3D9TEST' "$ev/d3d9-wine.txt" | tail -n 1 | tr -d '\r'))"
+else
+    check "first start: DXVK not used, not checked" eval '[ "$(hget dxvk.installed_by_us)" = no ] && grep -q "dxvk: not used on Intel Macs" "$ev/logs/launcher.log" && ! grep -q "Checking Direct3D" "$ev/logs/launcher.log"'
+    check "first start: Wine's own d3d9.dll in the prefix" wine_in_prefix
+    check "first start: games get none of DXVK's variables" eval '! grep -q "dxvk: installed_by_us=" "$ev/logs/launcher.log"'
+fi
+
 # --- Second start: prefix and exe are kept, TwoFly starts again ---------------------------------------------------
 start=$(date +%s)
 TWOFLY_TAB=settings TWOFLY_SCREENSHOT="$ev/twofly-settings.bmp" TWOFLY_SCREENSHOT_SECONDS=8 \
@@ -207,6 +272,19 @@ if [ "${TWOFLY_SMOKE_PREREQS:-}" = 1 ]; then
     check "steam.existed_before=no (fresh prefix)" test "$(st_get "$sup" steam.existed_before)" = no
     check "status.txt written by the launcher" test -s "$sup/prereqs/status.txt"
 
+    # 0 DXVK on the MAC tab: undone above, so still off after the starts since then; INSTALL and UNDO from the tab
+    if [ "$expect" = on ]; then
+        check "undone DXVK stays off at the next starts" eval 'wine_in_prefix && [ "$(st_get "$sup" dxvk.declined)" = yes ]'
+        app_run twofly-mac-dxvk-install mac 40 "TWOFLY_MAC_TEST_ACTION=install dxvk"
+        check "install dxvk: request handled by the watcher" grep -q 'prereqs: request [0-9-]*: exit 0: DXVK is on' "$ev/logs/launcher.log"
+        check "install dxvk: in the prefix" dxvk_in_prefix
+        check "install dxvk: MAC tab shows it with UNDO" dump_has twofly-mac-dxvk-install '^item|dxvk|Direct3D 9 speed-up (DXVK)|installed|On, set up by TwoFly|UNDO|'
+        app_run twofly-mac-dxvk-undo mac 20 "TWOFLY_MAC_TEST_ACTION=undo dxvk" TWOFLY_TEST_ANSWER=yes
+        check "undo dxvk: Wine's own d3d9.dll is back" wine_in_prefix
+        check "undo dxvk: MAC tab offers INSTALL" dump_has twofly-mac-dxvk-undo '^item|dxvk|Direct3D 9 speed-up (DXVK)|missing|Off|INSTALL|'
+        /bin/bash "$helper" install dxvk >>"$ev/commands.log" 2>&1
+    fi
+
     # 1 MAC tab, Steam missing
     app_run twofly-mac 'mac' 14
     check "MAC tab: start exit code 0" test $? = 0
@@ -221,6 +299,11 @@ if [ "${TWOFLY_SMOKE_PREREQS:-}" = 1 ]; then
         check "MAC tab: Rosetta 2 not needed on Intel" dump_has twofly-mac '^item|rosetta|Rosetta 2|not_needed|'
     fi
     check "MAC tab: prefix ready with REMOVE" dump_has twofly-mac '^item|prefix|Windows environment|ready|Ready.*|REMOVE|'
+    if [ "$expect" = on ]; then
+        check "MAC tab: DXVK on, with UNDO" dump_has twofly-mac '^item|dxvk|Direct3D 9 speed-up (DXVK)|installed|On, set up by TwoFly|UNDO|'
+    else
+        check "MAC tab: DXVK not used on Intel, no buttons" dump_has twofly-mac '^item|dxvk|Direct3D 9 speed-up (DXVK)|not_needed|Not used on Intel Macs|-|'
+    fi
     check "MAC tab: Steam missing with INSTALL" dump_has twofly-mac '^item|steam|Steam for Windows|missing|Not installed|INSTALL|'
     check "MAC tab: bundled informational, no buttons" dump_has twofly-mac '^item|bundled|Included in TwoFly.app|included|Included|-|'
     check "a refresh request went exe -> watcher -> helper" grep -q 'prereqs: request [0-9-]*: refresh' "$ev/logs/launcher.log"
@@ -263,7 +346,14 @@ if [ "${TWOFLY_SMOKE_PREREQS:-}" = 1 ]; then
     mkdir -p "$sup2/prefix/drive_c/Program Files (x86)/Steam"
     printf 'their own Steam\n' >"$sup2/prefix/drive_c/Program Files (x86)/Steam/steam.exe"
     cp "$sup/bundled-exe.sha256" "$sup2/"
+    # As such a prefix is: with Wine's own d3d9.dll.
+    cp "$wlib/i386-windows/d3d9.dll" "$sup2/prefix/drive_c/windows/syswow64/d3d9.dll"
+    cp "$wlib/x86_64-windows/d3d9.dll" "$sup2/prefix/drive_c/windows/system32/d3d9.dll"
     app_run twofly-mac-preexisting mac 25 TWOFLY_MAC_SUPPORT="$sup2" "${fake[@]}" "TWOFLY_MAC_TEST_ACTION=!undo steam" TWOFLY_TEST_ANSWER=yes
+    if [ "$expect" = on ]; then
+        check "older install: DXVK is added by itself, as TwoFly's" eval \
+            'cmp -s "$dx/x32/d3d9.dll" "$sup2/prefix/drive_c/windows/syswow64/d3d9.dll" && [ "$(st_get "$sup2" dxvk.existed_before)/$(st_get "$sup2" dxvk.installed_by_us)" = no/yes ]'
+    fi
     check "older install: steam.existed_before=yes" test "$(st_get "$sup2" steam.existed_before)" = yes
     check "older install: Steam row without UNDO, with the reason" dump_has twofly-mac-preexisting '^item|steam|Steam for Windows|installed|Installed (already here before TwoFly)|-|Already here before TwoFly'
     check "older install: a forced undo request is refused by the helper" grep -q 'prereqs: request [0-9-]*: exit 2: Steam was already here before TwoFly' "$ev/logs/launcher.log"
@@ -300,6 +390,37 @@ out="$(WINEPREFIX="$t/support/prefix" WINEDEBUG=-all limit 120 "$wine" cmd /c ec
 if [ "$out" = twofly-smoke-ok ]; then pass "wine cmd /c echo"; else fail "wine cmd /c echo gave '$out'"; fi
 note "      $(WINEPREFIX="$t/support/prefix" limit 60 "$wine" --version 2>&1)"
 WINEPREFIX="$t/support/prefix" "$app/Contents/Resources/wine/bin/wineserver" -k >/dev/null 2>&1
+
+# --- A Direct3D 9 check that hangs: MoltenVK 1.4.2 really hangs on the GPU of the Intel runner. The check is forced
+# there (a test switch); TwoFly must then open as always, in a new prefix and at the start after that. ----------------
+if [ "$expect" != on ]; then
+    note ""
+    note "--- forced check on a Mac where MoltenVK hangs ---"
+    sup3="$t/support-hang"
+    for i in 1 2; do
+        start=$(date +%s)
+        before="$(wc -l <"$ev/logs/launcher.log")"
+        rm -f "$ev/twofly-after-hang-$i.bmp"
+        # Something to look at when TwoFly hangs after all: where wineserver and TwoFly.exe are waiting.
+        ( sleep 210; for p in $(pgrep -f 'wineserver|TwoFly.exe'); do sample "$p" 1 -mayDie 2>&1 | head -n 60; done >"$ev/hang-$i-sample.txt" ) &
+        diag=$!
+        TWOFLY_MAC_SUPPORT="$sup3" TWOFLY_PREREQ_TEST=1 TWOFLY_PREREQ_DXVK_ON_INTEL=1 TWOFLY_TAB=games \
+            TWOFLY_SCREENSHOT="$ev/twofly-after-hang-$i.bmp" TWOFLY_SCREENSHOT_SECONDS=8 \
+            limit 240 "$app/Contents/MacOS/TwoFly" >>"$ev/commands.log" 2>&1
+        code=$?
+        kill "$diag" 2>/dev/null
+        note "INFO  start $i took $(( $(date +%s) - start )) s, launcher exit code $code"
+        tail -n +"$((before + 1))" "$ev/logs/launcher.log" | grep -a 'dxvk: check: no answer\|dxvk: off\|prereqs: result' | sed 's/^/      /' | tee -a "$report"
+        check "start $i: TwoFly opens and closes normally" test "$code" = 0
+        if [ -f "$ev/twofly-after-hang-$i.bmp" ] && out="$(bmp_check "$ev/twofly-after-hang-$i.bmp")"; then pass "start $i: screenshot, $out"
+        else fail "start $i: screenshot missing or empty"; fi
+        [ "$i" = 1 ] && check "start 1: the check did hang and was cut off" grep -q 'dxvk: check: no answer within 45 seconds' "$ev/logs/launcher.log"
+        [ "$i" = 2 ] && check "start 2: not checked again" test "$(tail -n +"$((before + 1))" "$ev/logs/launcher.log" | grep -c 'Checking Direct3D')" = 0
+    done
+    check "Wine's own d3d9.dll in that prefix, the throwaway prefix is gone" eval \
+        'cmp -s "$wlib/i386-windows/d3d9.dll" "$sup3/prefix/drive_c/windows/syswow64/d3d9.dll" && [ ! -e "$sup3/dxvk-check" ]'
+    WINEPREFIX="$sup3/prefix" limit 15 "$app/Contents/Resources/wine/bin/wineserver" -k >/dev/null 2>&1
+fi
 
 # --- Logs ---------------------------------------------------------------------------------------------------------
 mkdir -p "$ev/twofly-data"
