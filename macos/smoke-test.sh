@@ -358,7 +358,14 @@ if [ "${TWOFLY_SMOKE_PREREQS:-}" = 1 ]; then
     mkdir -p "$sup2/prefix/drive_c/Program Files (x86)/Steam"
     printf 'their own Steam\n' >"$sup2/prefix/drive_c/Program Files (x86)/Steam/steam.exe"
     cp "$sup/bundled-exe.sha256" "$sup2/"
+    # As such a prefix is: with Wine's own d3d9.dll.
+    cp "$wlib/i386-windows/d3d9.dll" "$sup2/prefix/drive_c/windows/syswow64/d3d9.dll"
+    cp "$wlib/x86_64-windows/d3d9.dll" "$sup2/prefix/drive_c/windows/system32/d3d9.dll"
     app_run twofly-mac-preexisting mac 25 TWOFLY_MAC_SUPPORT="$sup2" "${fake[@]}" "TWOFLY_MAC_TEST_ACTION=!undo steam" TWOFLY_TEST_ANSWER=yes
+    if [ "$expect" = on ]; then
+        check "older install: DXVK is added by itself, as TwoFly's" eval \
+            'cmp -s "$dx/x32/d3d9.dll" "$sup2/prefix/drive_c/windows/syswow64/d3d9.dll" && [ "$(st_get "$sup2" dxvk.existed_before)/$(st_get "$sup2" dxvk.installed_by_us)" = no/yes ]'
+    fi
     check "older install: steam.existed_before=yes" test "$(st_get "$sup2" steam.existed_before)" = yes
     check "older install: Steam row without UNDO, with the reason" dump_has twofly-mac-preexisting '^item|steam|Steam for Windows|installed|Installed (already here before TwoFly)|-|Already here before TwoFly'
     check "older install: a forced undo request is refused by the helper" grep -q 'prereqs: request [0-9-]*: exit 2: Steam was already here before TwoFly' "$ev/logs/launcher.log"
