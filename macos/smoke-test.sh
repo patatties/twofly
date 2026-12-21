@@ -178,6 +178,7 @@ if [ "$expect" = on ]; then
 else
     check "first start: the check failed and DXVK is not claimed" test "$(hget dxvk.installed_by_us)" = no
     check "first start: Wine's own d3d9.dll is back" wine_in_prefix
+    check "the check that hung or failed left no process behind" eval '! pgrep -fl d3d9test.exe'
 fi
 d3d9 d3d9-wine
 note "INFO  Wine's own Direct3D 9 on this virtual Mac: exit code $? ($(grep -a '^D3D9TEST' "$ev/d3d9-wine.txt" | tail -n 1 | tr -d '\r'))"
@@ -189,6 +190,9 @@ TWOFLY_TAB=settings TWOFLY_SCREENSHOT="$ev/twofly-settings.bmp" TWOFLY_SCREENSHO
 code=$?
 note "INFO  second start took $(( $(date +%s) - start )) s, launcher exit code $code"
 check "second start: launcher exit code 0" test "$code" = 0
+if [ "$expect" != on ]; then
+    check "second start: DXVK not tried again" grep -q 'dxvk: off, it did not work on this Mac before' "$ev/logs/launcher.log"
+fi
 check "second start: TwoFly.exe not copied again" test "$(grep -c 'installed TwoFly.exe' "$ev/logs/launcher.log")" = 1
 if [ -f "$ev/twofly-settings.bmp" ] && out="$(bmp_check "$ev/twofly-settings.bmp")"; then
     pass "second screenshot: $out"
