@@ -10,8 +10,12 @@ TwoFly.app contains:
      Wine Devel 11.23, x86_64 with WoW64
      https://github.com/Gcenx/macOS_Wine_builds/releases/tag/11.23
      wine-devel-11.23-macos-x64.tar.xz, SHA-256 65b8b5c9a3efce2c9048e3f1210d2e16800266fd641b4ed608a74332fad23a40
-   It is in Contents/Resources/wine, unchanged. That build also carries wine-mono and wine-gecko (in
-   wine/share/wine) and GStreamer.framework.
+   It is in Contents/Resources/wine, with one changed file: lib/wine/x86_64-windows/wow64cpu.dll is rebuilt from
+   this Wine 11.23 source with a Rosetta 2 workaround for 32<->64-bit transitions (CodeWeavers' CrossOver 26.3
+   "CW HACK 20760"; WineHQ bug 60034). The patch is macos/wine/wow64cpu-rosetta2.patch in
+   https://github.com/patatties/twofly and in Contents/Resources/wine-licenses/wow64cpu-rosetta2.patch; the file is
+   built by macos/build-wow64cpu.sh and its SHA-256 is in Contents/Resources/wow64cpu.sha256. All other files are
+   unchanged. That build also carries wine-mono and wine-gecko (in wine/share/wine) and GStreamer.framework.
 
    Wine is free software, licensed under the GNU Lesser General Public License, version 2.1 or later.
    Copyright (c) 1993-2026 the Wine project authors. The license, the copyright notice and the list of authors are

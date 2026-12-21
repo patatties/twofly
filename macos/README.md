@@ -167,6 +167,17 @@ its prefix hangs on Intel Macs with macOS 15. Wine is free software under the GN
 later; the license, the authors and where to get the source are in `TwoFly.app/Contents/Resources/NOTICE` and
 `wine-licenses`.
 
+**One Wine file is patched: `wow64cpu.dll` (`macos/build-wow64cpu.sh`).** On Apple Silicon, 32-bit Windows programs
+such as TwoFly.exe and most games run inside the 64-bit Wine process under Rosetta 2 (Wine's new WoW64). Rosetta 2 has
+a bug there: after a far jump from 32-bit to 64-bit code it sometimes keeps running in 32-bit mode, so the program
+crashes at random within seconds of starting (or a thread spins), in `wow64cpu`'s system-call entry
+([WineHQ bug 60034](https://bugs.winehq.org/show_bug.cgi?id=60034), 60281, 60494; marked NOTOURBUG). CodeWeavers
+works around it in CrossOver 26.3 ("CW HACK 20760") by using `lcall`/`lretq` for those transitions when the CPU
+identifies itself as Rosetta 2 (`VirtualApple`). `macos/wine/wow64cpu-rosetta2.patch` is that workaround ported to
+Wine 11.23's `dlls/wow64cpu/cpu.c`; `macos/build-wow64cpu.sh` compiles it into `wow64cpu.dll` with llvm-mingw from
+the pinned Wine 11.23 source (the patch is also in `wine-licenses/` and the file's SHA-256 in `wow64cpu.sha256`).
+On Intel Macs the brand string does not match and the DLL behaves like Wine's own.
+
 ## Known limits
 
 - **Steam**: Steam lobbies (hosting and joining through Steam, the Steam column on JOIN) need the Windows Steam client

@@ -49,6 +49,12 @@ check "launcher is executable" test -x "$app_on_dmg/Contents/MacOS/TwoFly"
 check "icon TwoFly.icns" test -s "$app_on_dmg/Contents/Resources/TwoFly.icns"
 check "NOTICE and Wine licenses" test -s "$app_on_dmg/Contents/Resources/NOTICE" -a -s "$app_on_dmg/Contents/Resources/wine-licenses/COPYING.LIB"
 check "TwoFly.exe matches its sha256" test "$(shasum -a 256 "$app_on_dmg/Contents/Resources/TwoFly.exe" | cut -d' ' -f1)" = "$(cat "$app_on_dmg/Contents/Resources/TwoFly.exe.sha256")"
+# Wine's wow64cpu.dll is replaced by build-wow64cpu.sh: CrossOver's Rosetta 2 workaround for the 32<->64-bit
+# transitions (WineHQ bugs 60034/60281/60494; 32-bit programs crashed at random under Rosetta 2).
+check "wow64cpu.dll is the patched build (Rosetta 2 workaround)" eval '
+    ( cd "$app_on_dmg/Contents/Resources" && shasum -a 256 -c wow64cpu.sha256 &&
+      grep -aq "rosetta 2 workaround" wine/lib/wine/x86_64-windows/wow64cpu.dll )'
+check "wow64cpu patch source is in the app (LGPL)" test -s "$app_on_dmg/Contents/Resources/wine-licenses/wow64cpu-rosetta2.patch"
 note "      $(file "$app_on_dmg/Contents/Resources/TwoFly.exe")"
 note "      $(file "$app_on_dmg/Contents/Resources/wine/bin/wine")"
 note "      $(head -n 1 "$app_on_dmg/Contents/Resources/wine-version.txt")"
@@ -102,6 +108,17 @@ check "C:\\TwoFly\\Games links to the games folder" test "$(readlink "$t/support
 check "games folder has its how-to file" test -f "$t/games/Put your Windows game folders here.txt"
 # The Windows cloud-placeholder APIs must not crash TwoFly under Wine (cldapi.dll stub; used to abort at start).
 check "cloud placeholder APIs do not crash under Wine" limit 90 "$app/Contents/MacOS/TwoFly" --cloud-test
+
+# The patched wow64cpu.dll is really loaded by Wine and takes the Rosetta 2 path on Apple Silicon (on Intel it must take
+# the stock path). WINEDEBUG=+wow is only set for this run; the trace line comes from the patched DLL.
+wow=disabled
+[ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ] && wow=enabled
+before="$(wc -l <"$ev/logs/launcher.log")"
+WINEDEBUG=+wow limit 90 "$app/Contents/MacOS/TwoFly" --cloud-test >>"$ev/commands.log" 2>&1
+wow_code=$?
+check "run with WINEDEBUG=+wow: launcher exit code 0" test "$wow_code" = 0
+check "Wine's wow64cpu takes the Rosetta 2 workaround: $wow" eval '
+    tail -n +"$((before + 1))" "$ev/logs/launcher.log" | grep -a "rosetta 2 workaround $wow" >/dev/null'
 
 # TwoFly's screenshot: a 24-bit BMP of its window that is more than one colour.
 bmp_check() {

@@ -142,10 +142,19 @@ jobs:
           name: dxvk
           path: build/dxvk
 
+      - name: wow64cpu.dll cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            build/wow64cpu/wow64cpu.dll
+            build/wow64cpu/wow64cpu.dll.sha256
+          key: wow64cpu-${{ hashFiles('macos/build-wow64cpu.sh', 'macos/wine/*') }}
+
       - name: Build TwoFly.dmg
         env:
           DXVK_DIR: build/dxvk
           WINE_CACHE: build/wine-cache
+          WOW64CPU_DIR: build/wow64cpu
         run: |
           rm -rf build/exe/toolchain build/exe/obj build/exe/cache
           bash macos/build-dmg.sh build/exe build
