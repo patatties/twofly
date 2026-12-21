@@ -1,0 +1,50 @@
+name: macOS DXVK probe (temporary)
+# Which Direct3D 9 runs on the pinned Wine + MoltenVK? Removed before the pull request.
+on:
+  push:
+    branches: ["feat/macos-dxvk"]
+    paths: ["macos/tools/**", ".github/workflows/macos-dxvk-probe.yml"]
+permissions:
+  contents: read
+jobs:
+  dxvk:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y meson ninja-build glslang-tools g++-mingw-w64 mingw-w64-tools
+      - name: Patched DXVK 1.10.3 (upstream and Gcenx source)
+        run: |
+          set -eux
+          mkdir -p out
+          for v in "upstream https://github.com/doitsujin/dxvk v1.10.3" "gcenx https://github.com/Gcenx/DXVK-macOS 1.10.x"; do
+            set -- $v
+            git clone -q --depth 1 -b "$3" "$2" "src-$1"
+            ( cd "src-$1"
+              git log -1 --format='%H %cs %s'
+              sed -i -E 's/(enabled\.core\.features\.(geometryShader|shaderCullDistance) *= )VK_TRUE/\1supported.core.features.\2/' src/d3d9/d3d9_device.cpp
+              git diff
+              sed 's/i686-w64-mingw32-\(gcc\|g++\)/i686-w64-mingw32-\1-posix/' build-win32.txt >../cross32.txt
+              meson setup --cross-file ../cross32.txt --buildtype release --strip -Denable_d3d10=false -Denable_d3d11=false -Denable_dxgi=false b32 -Dcpp_args="-include cstdint -Wno-error" \
+                || meson setup --cross-file ../cross32.txt --buildtype release --strip -Dcpp_args="-include cstdint" b32
+              ninja -C b32 src/d3d9/d3d9.dll )
+            mkdir -p "out/patched-$1"; cp "src-$1/b32/src/d3d9/d3d9.dll" "out/patched-$1/"
+          done
+          ls -lR out
+      - uses: actions/upload-artifact@v4
+        with: { name: dxvk-patched, path: out }
+  probe:
+    needs: dxvk
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: dxvk-patched, path: patched }
+      - run: bash macos/tools/dxvk-probe.sh patched evidence
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "probe-${{ matrix.runner }}", path: evidence }
