@@ -344,7 +344,7 @@ hq undo dxvk
 ok "nor removed by UNDO" grep -q "somebody else" "$(sys32)"
 
 # 13 DXVK does not work on this Mac
-fresh x86_64 "the check on this Mac fails"
+fresh arm64 "the check on this Mac fails"
 hq init; make_prefix; make_wine_d3d9; make_dxvk one
 TWOFLY_PREREQ_FAKE_DXVK_CHECK=fail hq ensure-dxvk; code=$?
 ok "exit 1, Wine's own files back, not claimed" eval '[ $code = 1 ] && wine_files && [ "$(g dxvk.installed_by_us)" = no ]'
@@ -356,18 +356,20 @@ ok "tried again with other files in a new TwoFly.app" eval 'hq ensure-dxvk && dx
 
 
 # 13b the check itself, with a fake Wine: one that leaves a process behind, one that hangs, one that was cut off
-fresh x86_64 "the check on this Mac: a process stays behind, a hang, a check that never finished"
+fresh arm64 "the check on this Mac: a process stays behind, a hang, a check that never finished"
 hq init; make_prefix; make_wine_d3d9; make_dxvk one; mkdir -p "$C/wine/bin"
 unset TWOFLY_PREREQ_FAKE_DXVK_CHECK
 fake_wine() { printf '#!/bin/bash\n%s\n' "$1" >"$C/wine/bin/wine"; chmod +x "$C/wine/bin/wine"; }
 quick() { local t0=$SECONDS; "$@"; code=$?; [ $((SECONDS - t0)) -lt 15 ] || { note "      took $((SECONDS - t0)) s"; return 1; }; }
-fake_wine 'sleep 25 & echo "D3D9TEST: DONE"'
+fake_wine 'printf "%s\n" "$WINEPREFIX" >"${0%/bin/wine}/ran-in"; cmp -s x32/d3d9.dll "$WINEPREFIX/drive_c/windows/syswow64/d3d9.dll" && echo ok >"${0%/bin/wine}/had-dxvk"; sleep 25 & echo "D3D9TEST: DONE"'
 ok "a process that stays behind does not hold up the start" quick h ensure-dxvk
 ok "DXVK is on" eval '[ $code = 0 ] && dxvk_files && [ "$(g dxvk.installed_by_us)/$(g dxvk.checking)" = yes/ ]'
-hq undo dxvk; fake_wine 'sleep 25 & exec sleep 25'
+ok "the check ran in a throwaway prefix with DXVK in it, removed afterwards" eval '[ "$(cat "$C/wine/ran-in")" = "$S/dxvk-check" ] && [ -f "$C/wine/had-dxvk" ] && [ ! -e "$S/dxvk-check" ]'
+hq undo dxvk; fake_wine 'touch "$WINEPREFIX/../hung"; cmp -s "$WINEPREFIX/../prefix/drive_c/windows/syswow64/d3d9.dll" "${0%/bin/wine}/lib/wine/i386-windows/d3d9.dll" && touch "$WINEPREFIX/../untouched"; sleep 25 & exec sleep 25'
 export TWOFLY_PREREQ_DXVK_CHECK_SECONDS=2
 ok "a hang is cut off" quick h install dxvk
-ok "exit 1, Wine's own files back, logged" eval '[ $code = 1 ] && wine_files && grep -q "no answer within 2 seconds" "$L"'
+ok "TwoFly's own prefix still had Wine's files during the check" test -f "$S/hung" -a -f "$S/untouched"
+ok "exit 1, Wine's own files there, logged" eval '[ $code = 1 ] && wine_files && grep -q "no answer within 2 seconds" "$L"'
 export TWOFLY_PREREQ_FAKE_DXVK_CHECK=ok TWOFLY_DXVK_OFF=1
 h install dxvk >"$C/out.txt" 2>&1
 ok "INSTALL after a failed check: asks for a new start of TwoFly" grep -q '^result: DXVK is on: close TwoFly and start it again' "$C/out.txt"
@@ -377,6 +379,17 @@ sed -i.bak -e 's/^dxvk.installed_by_us=yes/dxvk.installed_by_us=no/' -e "s/^dxvk
 ok "a check that never finished: off at the next start, not tried again" eval 'hq ensure-dxvk && wine_files && [ "$(g dxvk.failed_payload)/$(g dxvk.checking)" = "$sum/" ]'
 sed -i.bak -e "s/^dxvk.checking=.*/dxvk.checking=$$ $sum/" -e 's/^dxvk.failed_payload=.*/dxvk.failed_payload=/' "$S/prereqs.state"
 ok "a check still running in another start is left alone" eval 'hq ensure-dxvk && wine_files && [ "$(g dxvk.checking)" = "$$ $sum" ]'
+
+# 13c Intel: never used
+fresh x86_64 "an Intel Mac"
+hq init; make_prefix; make_wine_d3d9; make_dxvk one; hq ensure-dxvk
+ok "ensure-dxvk changes nothing" eval 'wine_files && [ "$(g dxvk.installed_by_us)" = no ] && grep -q "not used on Intel Macs" "$L"'
+hq install dxvk
+ok "INSTALL refused (exit 2)" eq "$?" 2
+hq status
+ok "status: not needed, no buttons" eq "$(sv dxvk.status)/$(sv dxvk.status_text)/$(sv dxvk.can_install)/$(sv dxvk.can_undo)" "not_needed/Not used on Intel Macs/no/no"
+TWOFLY_PREREQ_FAKE_ARCH=arm64 hq ensure-dxvk
+ok "a prefix that comes from an Apple Silicon Mac gets Wine's own files back" eval 'dxvk_files && hq ensure-dxvk && wine_files && [ "$(g dxvk.installed_by_us)" = no ]'
 
 # 14 a native d3d9.dll that was there before TwoFly
 fresh arm64 "somebody's own d3d9.dll in an older prefix"

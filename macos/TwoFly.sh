@@ -135,7 +135,7 @@ prereq ensure-dxvk >/dev/null 2>&1
 if [ -n "$(prereq get dxvk.failed_payload)" ]; then
     export TWOFLY_DXVK_OFF=1
     say "dxvk: off after a failed check; games get Wine's own Direct3D 9 and Vulkan"
-elif [ -f "$res/dxvk/MoltenVK_icd.json" ] && [ "$(prereq get dxvk.existed_before)" != yes ]; then
+elif [ "$apple_silicon" = 1 ] && [ -f "$res/dxvk/MoltenVK_icd.json" ] && [ "$(prereq get dxvk.existed_before)" != yes ]; then
     export WINEDLLOVERRIDES="winemenubuilder.exe=d;d3d9=n,b${own_overrides:+;$own_overrides}"
     # The MoltenVK that comes with DXVK: the one in Wine is older and refuses the memory of 32-bit programs.
     export VK_ICD_FILENAMES="$res/dxvk/MoltenVK_icd.json" VK_DRIVER_FILES="$res/dxvk/MoltenVK_icd.json"

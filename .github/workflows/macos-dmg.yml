@@ -168,9 +168,9 @@ jobs:
           - runner: macos-15        # Apple Silicon: Wine through Rosetta 2
             name: apple-silicon
             dxvk: "on"
-          - runner: macos-15-intel  # Intel: Wine natively. MoltenVK 1.4.2 hangs on the GPU of this virtual Mac, with
-            name: intel             # every Vulkan program: here TwoFly must keep Wine's own Direct3D 9 by itself.
-            dxvk: fallback
+          - runner: macos-15-intel  # Intel: Wine natively, without DXVK. MoltenVK 1.4.2 hangs on the GPU of this
+            name: intel             # virtual Mac, so the smoke test also proves that such a hang cannot stop TwoFly.
+            dxvk: "off"
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
     steps:

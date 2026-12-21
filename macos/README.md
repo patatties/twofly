@@ -66,7 +66,8 @@ Helper test switches (only with `TWOFLY_PREREQ_TEST=1`): `TWOFLY_PREREQ_FAKE_ARC
 makes that fail), `TWOFLY_PREREQ_FAKE_STEAM_RUN=1` (a fake `steam.exe` instead of running the installer),
 `TWOFLY_PREREQ_STEAM_URL` and `TWOFLY_PREREQ_STEAM_SHA256` (another installer and pin), `TWOFLY_PREREQ_DXVK_DIR=<folder>`
 (other DXVK files than those in the app) and `TWOFLY_PREREQ_FAKE_DXVK_CHECK=ok|fail` (the outcome of the check) and
-`TWOFLY_PREREQ_DXVK_CHECK_SECONDS=<n>` (its time limit, else 45). `macos/test-prereqs.sh` tests
+`TWOFLY_PREREQ_DXVK_CHECK_SECONDS=<n>` (its time limit, else 45),
+`TWOFLY_PREREQ_DXVK_ON_INTEL=1` (try DXVK on an Intel Mac too). `macos/test-prereqs.sh` tests
 the helper with these; `macos/smoke-test.sh` with `TWOFLY_SMOKE_PREREQS=1` tests the tab, its requests and the
 reminders in the real app.
 
@@ -77,10 +78,13 @@ and 4, and FlatOut 2) through [DXVK](https://github.com/doitsujin/dxvk) (Direct3
 [MoltenVK](https://github.com/KhronosGroup/MoltenVK) (Vulkan on Metal). Both are in TwoFly.app. Games using DirectDraw,
 Direct3D 8, 10, 11 or OpenGL are not affected.
 
-- At the first start (and once in a prefix from an older TwoFly.dmg) the launcher copies the 32-bit `d3d9.dll` to
-  `C:\windows\syswow64` and the 64-bit one to `C:\windows\system32` of TwoFly's prefix, and then **checks it on this Mac**:
-  `d3d9test.exe` (`macos/tools/d3d9test.cpp`) draws without a visible window and compares pixels. When that fails, Wine's own
-  `d3d9.dll` goes back, the MAC tab says so, and it is tried again only by INSTALL or with a newer TwoFly.dmg.
+- **Apple Silicon only.** On Intel Macs games keep Wine's own Direct3D 9: MoltenVK 1.4.2 hangs on the one it was tried on.
+- At the first start (and once in a prefix from an older TwoFly.dmg) the launcher first **checks it on this Mac**:
+  `d3d9test.exe` (`macos/tools/d3d9test.cpp`) draws without a visible window and compares pixels, for 45 seconds at most and
+  in a throwaway copy of the prefix (`dxvk-check`), so a hanging graphics driver cannot take TwoFly's own Wine with it. Only
+  then the 32-bit `d3d9.dll` goes to `C:\windows\syswow64` and the 64-bit one to `C:\windows\system32` of TwoFly's prefix.
+  When the check fails, that prefix keeps Wine's own files, the MAC tab says so, and it is tried again only by INSTALL or
+  with a newer TwoFly.dmg.
 - A `d3d9.dll` in the prefix that is neither Wine's nor TwoFly's is never touched.
 - The launcher sets `WINEDLLOVERRIDES` (`d3d9=n,b`: DXVK when it is there, else Wine's own), `VK_ICD_FILENAMES` and
   `VK_DRIVER_FILES` (the MoltenVK in `Resources/dxvk`), `DXVK_STATE_CACHE_PATH=C:\TwoFly\dxvk-cache` (so nothing is written
@@ -169,15 +173,13 @@ later; the license, the authors and where to get the source are in `TwoFly.app/C
   most likely to have trouble.
 - **Apple Silicon** runs Wine through Rosetta 2. Apple has announced that Rosetta 2 stays fully available up to
   macOS 27 and is limited after that; a later TwoFly.dmg may then need a native arm64 Wine.
-- **DXVK** is checked on GitHub's virtual Macs with a small Direct3D 9 program, not with real games. The Apple Silicon one
-  runs it; on the Intel one MoltenVK 1.4.2 hangs with every Vulkan program, so there TwoFly keeps Wine's own Direct3D 9
-  (its check gives up after 45 seconds, once). How much faster a real game gets on a real Mac is not measured: these
-  virtual Macs have no OpenGL to compare with.
+- **DXVK** is checked automatically on GitHub's virtual Apple Silicon Mac with a small Direct3D 9 program, not with real
+  games. How much faster a game gets differs per game and Mac: that virtual Mac has no OpenGL to compare with.
 - The star of favorites on JOIN shows as an empty box: Wine's own fonts have no star.
 - **Not notarized**: there is no Apple Developer ID, so the first start needs the Gatekeeper step above, and again
   after installing a new TwoFly.dmg.
 - Tested automatically on GitHub's macOS runners (Apple Silicon with Rosetta 2, and Intel): the dmg, the app bundle,
-  the first and a second start, Direct3D 9 through DXVK (or the way back to Wine's own), and TwoFly's own screenshot
+  the first and a second start, Direct3D 9 through DXVK (Apple Silicon), a DXVK check that hangs (Intel), and TwoFly's own screenshot
   of its window. Not tested on a real Mac with real games.
 
 ## Build

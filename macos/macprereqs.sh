@@ -131,6 +131,8 @@ dxvk_foreign() {
     return 1
 }
 dxvk_on() { [ "$(state_get dxvk.installed_by_us)" = yes ] && dxvk_ours x32 && dxvk_ours x64; }
+# Apple Silicon only: MoltenVK 1.4.2 hangs on the Intel Mac it was tried on. The switch is for testing that hang.
+dxvk_not_here() { ! apple_silicon && [ "$(tv TWOFLY_PREREQ_DXVK_ON_INTEL)" != 1 ]; }
 dxvk_payload() { [ -f "$dxvk_dir/SHA256SUMS" ] && [ -f "$dxvk_dir/x32/d3d9.dll" ] && [ -f "$dxvk_dir/x64/d3d9.dll" ]; }
 prefix_size() {
     local k
@@ -266,7 +268,9 @@ status_dxvk() {
     local detail="Direct3D 9 games run on Metal (DXVK and MoltenVK) instead of Wine's slower OpenGL. Comes with TwoFly.app."
     eb="$(state_get dxvk.existed_before)"; by="$(state_get dxvk.installed_by_us)"; err="$(state_get dxvk.last_error)"
     eb="${eb:-unknown}"; by="${by:-no}"
-    if dxvk_on; then
+    if dxvk_not_here && ! dxvk_foreign; then
+        item dxvk "$title" "$detail" not_needed "Not used on Intel Macs" "$eb" "$by" no no no "Games use Wine's own Direct3D 9 here."
+    elif dxvk_on; then
         item dxvk "$title" "$detail" installed "On, set up by TwoFly" "$eb" "$by" no yes no ""
     elif dxvk_foreign; then
         item dxvk "$title" "$detail" installed "Another d3d9.dll is in use" "$eb" "$by" no no no \
@@ -433,18 +437,29 @@ dxvk_restore() {
 # Draws a few pictures with Direct3D 9 in the prefix and checks their colours (d3d9test.exe, no visible window). A Mac
 # where this fails keeps Wine's own Direct3D 9.
 dxvk_check() {
-    local out code secs icd="$dxvk_dir/MoltenVK_icd.json"
+    local out code secs f icd="$dxvk_dir/MoltenVK_icd.json" box="$support/dxvk-check"
     case "$(tv TWOFLY_PREREQ_FAKE_DXVK_CHECK)" in ok) return 0 ;; fail) return 1 ;; esac
     # To a file, not through a pipe: a wineserver that stays behind would keep a pipe open and TwoFly would never start.
     secs="$(tv TWOFLY_PREREQ_DXVK_CHECK_SECONDS)"
     out="$(mktemp "${TMPDIR:-/tmp}/twofly-dxvk.XXXXXX")" || return 1
-    ( cd "$dxvk_dir" && WINEPREFIX="$prefix" WINEDEBUG=-all WINEDLLOVERRIDES="winemenubuilder.exe=d;d3d9=n,b" \
+    # In a throwaway copy of the prefix (only its Windows folder; a clone takes no space on APFS), so with a wineserver
+    # of its own: a GPU driver that hangs leaves a stuck wineserver, and TwoFly.exe would hang in that one too.
+    rm -rf "$box"
+    mkdir -p "$box/drive_c/users" "$box/dosdevices"
+    ln -s ../drive_c "$box/dosdevices/c:"; ln -s / "$box/dosdevices/z:"
+    cp -Rc "$prefix/drive_c/windows" "$box/drive_c/" 2>/dev/null || cp -R "$prefix/drive_c/windows" "$box/drive_c/"
+    for f in system.reg user.reg userdef.reg .update-timestamp; do [ -f "$prefix/$f" ] && cp "$prefix/$f" "$box/$f"; done
+    cp "$dxvk_dir/x32/d3d9.dll" "$box/drive_c/windows/syswow64/d3d9.dll"
+    cp "$dxvk_dir/x64/d3d9.dll" "$box/drive_c/windows/system32/d3d9.dll"
+    ( cd "$dxvk_dir" && WINEPREFIX="$box" WINEDEBUG=-all WINEDLLOVERRIDES="winemenubuilder.exe=d;d3d9=n,b" \
         VK_ICD_FILENAMES="$icd" VK_DRIVER_FILES="$icd" MVK_CONFIG_LOG_LEVEL=1 DXVK_LOG_LEVEL=warn DXVK_LOG_PATH=none \
         DXVK_STATE_CACHE=0 limit "${secs:-45}" "$wine_dir/bin/wine" d3d9test.exe --hidden 1 --frames 60 --draws 200 --seconds 5 ) \
         >"$out" 2>&1 </dev/null
     code=$?
-    # After a timeout only this test program is ended, never anything else in the prefix.
+    # Everything in the throwaway prefix ends here; nothing in TwoFly's own prefix is touched.
     [ "$code" = 0 ] || pkill -9 -f 'd3d9test\.exe --hidden 1' 2>/dev/null
+    [ -x "$wine_dir/bin/wineserver" ] && WINEPREFIX="$box" limit 10 "$wine_dir/bin/wineserver" -k >>"$log" 2>&1 </dev/null
+    rm -rf "$box"
     tr -d '\r' <"$out" | tail -n 40 | while IFS= read -r line; do say "dxvk: check: $line"; done
     [ "$code" = 0 ] || say "dxvk: check: exit code $code"
     [ "$code" = 142 ] && say "dxvk: check: no answer within ${secs:-45} seconds"
@@ -473,8 +488,16 @@ install_dxvk() {
         result "The DXVK files in TwoFly.app are damaged. Download TwoFly.dmg again."
         return 3
     fi
+    if dxvk_not_here; then result "DXVK is not used on Intel Macs: games use Wine's own Direct3D 9."; return 2; fi
     version="$(head -n 1 "$dxvk_dir/version.txt" 2>/dev/null)"
     info "Setting up ${version:-DXVK}"
+    info "Checking Direct3D 9 on this Mac"
+    state_set dxvk.checking "$$ $(sha "$dxvk_dir/SHA256SUMS")"
+    if ! dxvk_check; then
+        dxvk_failed "it does not work on this Mac"
+        result "DXVK does not work on this Mac, so games keep Wine's own Direct3D 9. Details in ~/Library/Logs/TwoFly/launcher.log"
+        return 1
+    fi
     # Older files of TwoFly go first, then the new hashes, then the new files: also after an interrupted copy TwoFly
     # knows which files are its own.
     dxvk_restore
@@ -484,19 +507,12 @@ install_dxvk() {
         if ! { mkdir -p "$(dirname "$f")" && cp "$dxvk_dir/$a/d3d9.dll" "$f.twofly" && mv -f "$f.twofly" "$f" && dxvk_ours "$a"; }; then
             rm -f "$f.twofly"
             dxvk_restore
-            state_set dxvk.installed_by_us no dxvk.last_error "could not write the files"
+            state_set dxvk.installed_by_us no dxvk.last_error "could not write the files" dxvk.checking ""
             result "DXVK could not be copied into TwoFly's Windows environment."
             return 1
         fi
         say "dxvk: $f sha256 $(state_get "dxvk.${a}_sha256")"
     done
-    info "Checking Direct3D 9 on this Mac"
-    state_set dxvk.checking "$$ $(sha "$dxvk_dir/SHA256SUMS")"
-    if ! dxvk_check; then
-        dxvk_failed "it does not work on this Mac"
-        result "DXVK does not work on this Mac, so games keep Wine's own Direct3D 9. Details in ~/Library/Logs/TwoFly/launcher.log"
-        return 1
-    fi
     state_set dxvk.installed_by_us yes dxvk.installed_at "$(now)" dxvk.declined no dxvk.last_error "" dxvk.failed_payload "" \
         dxvk.checking "" dxvk.version "$version"
     # After a failed check the launcher does not give games the variables for DXVK, so that takes a new start.
@@ -523,6 +539,14 @@ undo_dxvk() {
 cmd_ensure_dxvk() {
     local checking
     dxvk_payload && prefix_ready || return 0
+    if dxvk_not_here; then
+        say "dxvk: not used on Intel Macs"
+        if [ "$(state_get dxvk.installed_by_us)" = yes ]; then  # a prefix moved here from an Apple Silicon Mac
+            dxvk_restore
+            state_set dxvk.installed_by_us no dxvk.installed_at ""
+        fi
+        return 0
+    fi
     checking="$(state_get dxvk.checking)"
     if [ -n "$checking" ] && kill -0 "${checking%% *}" 2>/dev/null; then
         say "dxvk: another start of TwoFly is checking it now"
