@@ -3,8 +3,8 @@
 //   clear   Clear + Present
 //   draws   the same with many small textured draw calls from a dynamic vertex buffer through a vertex and a pixel
 //           shader, the way games of that time draw
-//   d3d9test.exe [--frames n] [--draws n] [--width n] [--height n] [--log file] [--seconds n]
-// Vsync is off. --seconds ends a load early on a slow machine. Exit code: 0 all fine, 1 something failed.
+//   d3d9test.exe [--frames n] [--draws n] [--width n] [--height n] [--log file] [--seconds n] [--hidden 1]
+// Vsync is off. --hidden 1 does not show the window. --seconds ends a load early on a slow machine. Exit code: 0 all fine, 1 something failed.
 #include <windows.h>
 #include <d3d9.h>
 #include <d3dcompiler.h>
@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <initializer_list>
 
 static FILE* g_log;
 
@@ -101,6 +102,7 @@ static bool Near(DWORD a, DWORD b) {
 }
 
 int main(int argc, char** argv) {
+    bool hidden = false;
     int frames = 300, draws = 1000, width = 640, height = 480, seconds = 30;
     for (int i = 1; i + 1 < argc; i += 2) {
         if (!strcmp(argv[i], "--frames")) frames = atoi(argv[i + 1]);
@@ -109,6 +111,7 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--height")) height = atoi(argv[i + 1]);
         else if (!strcmp(argv[i], "--seconds")) seconds = atoi(argv[i + 1]);
         else if (!strcmp(argv[i], "--log")) g_log = fopen(argv[i + 1], "w");
+        else if (!strcmp(argv[i], "--hidden")) hidden = atoi(argv[i + 1]) != 0;
     }
     Say("d3d9test: %d-bit, frames=%d draws=%d size=%dx%d", (int)sizeof(void*) * 8, frames, draws, width, height);
     char env[1024];
@@ -125,7 +128,7 @@ int main(int argc, char** argv) {
     HWND wnd = CreateWindowExA(WS_EX_NOACTIVATE, wc.lpszClassName, "d3d9test", WS_OVERLAPPEDWINDOW, 20, 20,
                                rc.right - rc.left, rc.bottom - rc.top, nullptr, nullptr, wc.hInstance, nullptr);
     if (!wnd) return Fail("CreateWindow", (HRESULT)GetLastError());
-    ShowWindow(wnd, SW_SHOWNOACTIVATE);
+    if (!hidden) ShowWindow(wnd, SW_SHOWNOACTIVATE);
     Pump();
 
     IDirect3D9* d3d = Direct3DCreate9(D3D_SDK_VERSION);

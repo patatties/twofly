@@ -28,15 +28,18 @@ run() {  # run <name> <d3d9.dll or ""> <override> [VAR=v ...]
     local name="$1" dll="$2" ov="$3"; shift 3
     cp "${dll:-$w/builtin-d3d9.dll}" "$sys/d3d9.dll"
     echo "=== $name"
-    ( cd "$w"; env WINEDLLOVERRIDES="winemenubuilder.exe=d;d3d9=$ov" "$@" perl -e 'alarm shift @ARGV; exec @ARGV' 150 "$wine/bin/wine" "$w/d3d9test.exe" --seconds 15 >"$ev/$name.txt" 2>&1 )
+    ( cd "$w"; env WINEDLLOVERRIDES="winemenubuilder.exe=d;d3d9=$ov" "$@" perl -e 'alarm shift @ARGV; exec @ARGV' 45 "$wine/bin/wine" "$w/d3d9test.exe" --seconds 6 >"$ev/$name.txt" 2>&1 )
     echo "exit $?" | tee -a "$ev/$name.txt"
     grep -aE 'D3D9TEST|^adapter|d3d9.dll:|pixels|err:|Skipping|equired|not support' "$ev/$name.txt" | head -40
     "$wine/bin/wineserver" -k; "$wine/bin/wineserver" -w
 }
+if [ "${3:-all}" != dxvk ]; then
 run wined3d-gl "" b
 run wined3d-vulkan "" b WINE_D3D_CONFIG=renderer=vulkan
 run dxvk-3.2.1-official "$w/dl/dxvk-3.2.1/x32/d3d9.dll" n
+fi
+if [ "${3:-all}" != wine ]; then
 run dxvk-1.10.3-gcenx "$w/dl/dxvk-macOS-async-v1.10.3-20230507/x32/d3d9.dll" n
-for p in "$patched"/*/d3d9.dll; do n="$(basename "$(dirname "$p")")"; run "$n" "$p" n; run "$n-verbose" "$p" n WINEDEBUG=err+all,warn+vulkan; done
-run wined3d-gl-again "" b
+for p in "$patched"/*/d3d9.dll; do run "$(basename "$(dirname "$p")")" "$p" n; done
+fi
 exit 0

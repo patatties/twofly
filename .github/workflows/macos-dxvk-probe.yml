@@ -8,43 +8,44 @@ permissions:
   contents: read
 jobs:
   dxvk:
+    strategy:
+      matrix:
+        include:
+          - { name: upstream, repo: "https://github.com/doitsujin/dxvk", ref: v1.10.3 }
+          - { name: gcenx, repo: "https://github.com/Gcenx/DXVK-macOS", ref: 1.10.x }
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y meson ninja-build glslang-tools g++-mingw-w64 mingw-w64-tools
-      - name: Patched DXVK 1.10.3 (upstream and Gcenx source)
+      - uses: actions/cache@v4
+        id: c
+        with: { path: out, key: "dxvk-probe-1-${{ matrix.name }}" }
+      - if: steps.c.outputs.cache-hit != 'true'
         run: |
           set -eux
-          mkdir -p out
-          for v in "upstream https://github.com/doitsujin/dxvk v1.10.3" "gcenx https://github.com/Gcenx/DXVK-macOS 1.10.x"; do
-            set -- $v
-            git clone -q --depth 1 -b "$3" "$2" "src-$1"
-            ( cd "src-$1"
-              git log -1 --format='%H %cs %s'
-              sed -i -E 's/(enabled\.core\.features\.(geometryShader|shaderCullDistance) *= )VK_TRUE/\1supported.core.features.\2/' src/d3d9/d3d9_device.cpp
-              git diff
-              sed 's/i686-w64-mingw32-\(gcc\|g++\)/i686-w64-mingw32-\1-posix/' build-win32.txt >../cross32.txt
-              meson setup --cross-file ../cross32.txt --buildtype release --strip -Denable_d3d10=false -Denable_d3d11=false -Denable_dxgi=false b32 -Dcpp_args="-include cstdint -Wno-error" \
-                || meson setup --cross-file ../cross32.txt --buildtype release --strip -Dcpp_args="-include cstdint" b32
-              ninja -C b32 src/d3d9/d3d9.dll )
-            mkdir -p "out/patched-$1"; cp "src-$1/b32/src/d3d9/d3d9.dll" "out/patched-$1/"
-          done
-          ls -lR out
+          sudo apt-get update && sudo apt-get install -y meson ninja-build glslang-tools g++-mingw-w64-i686
+          git clone -q --depth 1 -b "${{ matrix.ref }}" "${{ matrix.repo }}" src
+          cd src
+          sed -i -E 's/(enabled\.core\.features\.(geometryShader|shaderCullDistance) *= )VK_TRUE/\1supported.core.features.\2/' src/d3d9/d3d9_device.cpp
+          git diff
+          sed 's/i686-w64-mingw32-\(gcc\|g++\)/i686-w64-mingw32-\1-posix/' build-win32.txt >../cross32.txt
+          meson setup --cross-file ../cross32.txt --buildtype release --strip -Dcpp_args="-include cstdint" b32
+          ninja -C b32 src/d3d9/d3d9.dll
+          mkdir -p "../out/patched-${{ matrix.name }}"; cp b32/src/d3d9/d3d9.dll "../out/patched-${{ matrix.name }}/"
       - uses: actions/upload-artifact@v4
-        with: { name: dxvk-patched, path: out }
+        with: { name: "dxvk-patched-${{ matrix.name }}", path: out }
   probe:
     needs: dxvk
     strategy:
       fail-fast: false
       matrix:
         runner: [macos-15, macos-15-intel]
+        group: [wine, dxvk]
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: { name: dxvk-patched, path: patched }
-      - run: bash macos/tools/dxvk-probe.sh patched evidence
+        with: { pattern: "dxvk-patched-*", merge-multiple: true, path: patched }
+      - run: bash macos/tools/dxvk-probe.sh patched evidence ${{ matrix.group }}
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: "probe-${{ matrix.runner }}", path: evidence }
+        with: { name: "probe-${{ matrix.runner }}-${{ matrix.group }}", path: evidence }
