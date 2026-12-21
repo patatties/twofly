@@ -113,8 +113,8 @@ if [ ! -f "$WINEPREFIX/.twofly-ready" ]; then
     started=$(date +%s)
     "$wine" wineboot --init >>"$log" 2>&1
     "$wineserver" -w >>"$log" 2>&1
-    [ -n "$note_pid" ] && kill "$note_pid" 2>/dev/null
     if [ ! -f "$WINEPREFIX/system.reg" ]; then
+        [ -n "$note_pid" ] && kill "$note_pid" 2>/dev/null
         alert "TwoFly could not set up Wine. See $log"
         exit 4
     fi
@@ -128,9 +128,14 @@ fi
 # --- Direct3D 9 on Metal: DXVK and MoltenVK (Resources/dxvk) ------------------------------------------------------
 # On by default, off after UNDO on the MAC tab or when the check on this Mac failed (macprereqs.sh). These variables
 # go to TwoFly.exe and from there to every game it starts. "n,b": DXVK's d3d9.dll when it is in the prefix, else
-# Wine's own, so INSTALL and UNDO work for the next game without restarting TwoFly.
+# Wine's own, so INSTALL and UNDO work for the next game without restarting TwoFly. After a failed check games get none of
+# this: a MoltenVK that hangs on this Mac would take Wine's own Direct3D down with it.
 prereq ensure-dxvk >/dev/null 2>&1
-if [ -f "$res/dxvk/MoltenVK_icd.json" ] && [ "$(prereq get dxvk.existed_before)" != yes ]; then
+[ -n "${note_pid:-}" ] && kill "$note_pid" 2>/dev/null
+if [ -n "$(prereq get dxvk.failed_payload)" ]; then
+    export TWOFLY_DXVK_OFF=1
+    say "dxvk: off after a failed check; games get Wine's own Direct3D 9 and Vulkan"
+elif [ -f "$res/dxvk/MoltenVK_icd.json" ] && [ "$(prereq get dxvk.existed_before)" != yes ]; then
     export WINEDLLOVERRIDES="winemenubuilder.exe=d;d3d9=n,b${own_overrides:+;$own_overrides}"
     # The MoltenVK that comes with DXVK: the one in Wine is older and refuses the memory of 32-bit programs.
     export VK_ICD_FILENAMES="$res/dxvk/MoltenVK_icd.json" VK_DRIVER_FILES="$res/dxvk/MoltenVK_icd.json"

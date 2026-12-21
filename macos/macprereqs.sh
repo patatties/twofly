@@ -433,16 +433,30 @@ dxvk_restore() {
 # Draws a few pictures with Direct3D 9 in the prefix and checks their colours (d3d9test.exe, no visible window). A Mac
 # where this fails keeps Wine's own Direct3D 9.
 dxvk_check() {
-    local o code icd="$dxvk_dir/MoltenVK_icd.json"
+    local out code secs icd="$dxvk_dir/MoltenVK_icd.json"
     case "$(tv TWOFLY_PREREQ_FAKE_DXVK_CHECK)" in ok) return 0 ;; fail) return 1 ;; esac
-    o="$(cd "$dxvk_dir" && WINEPREFIX="$prefix" WINEDEBUG=-all WINEDLLOVERRIDES="winemenubuilder.exe=d;d3d9=n,b" \
+    # To a file, not through a pipe: a wineserver that stays behind would keep a pipe open and TwoFly would never start.
+    secs="$(tv TWOFLY_PREREQ_DXVK_CHECK_SECONDS)"
+    out="$(mktemp "${TMPDIR:-/tmp}/twofly-dxvk.XXXXXX")" || return 1
+    ( cd "$dxvk_dir" && WINEPREFIX="$prefix" WINEDEBUG=-all WINEDLLOVERRIDES="winemenubuilder.exe=d;d3d9=n,b" \
         VK_ICD_FILENAMES="$icd" VK_DRIVER_FILES="$icd" MVK_CONFIG_LOG_LEVEL=1 DXVK_LOG_LEVEL=warn DXVK_LOG_PATH=none \
-        DXVK_STATE_CACHE=0 limit 60 "$wine_dir/bin/wine" d3d9test.exe --hidden 1 --frames 60 --draws 200 --seconds 5 2>&1)"
+        DXVK_STATE_CACHE=0 limit "${secs:-45}" "$wine_dir/bin/wine" d3d9test.exe --hidden 1 --frames 60 --draws 200 --seconds 5 ) \
+        >"$out" 2>&1 </dev/null
     code=$?
-    o="$(printf '%s\n' "$o" | tr -d '\r')"
-    printf '%s\n' "$o" | tail -n 40 | while IFS= read -r line; do say "dxvk: check: $line"; done
+    # After a timeout only this test program is ended, never anything else in the prefix.
+    [ "$code" = 0 ] || pkill -9 -f 'd3d9test\.exe --hidden 1' 2>/dev/null
+    tr -d '\r' <"$out" | tail -n 40 | while IFS= read -r line; do say "dxvk: check: $line"; done
     [ "$code" = 0 ] || say "dxvk: check: exit code $code"
-    printf '%s\n' "$o" | grep -q '^D3D9TEST: DONE$'
+    [ "$code" = 142 ] && say "dxvk: check: no answer within ${secs:-45} seconds"
+    tr -d '\r' <"$out" | grep -q '^D3D9TEST: DONE$'
+    code=$?
+    rm -f "$out"
+    return "$code"
+}
+
+dxvk_failed() {  # dxvk_failed <reason>: Wine's own files back, and no new try with these same files at the next starts
+    dxvk_restore
+    state_set dxvk.installed_by_us no dxvk.last_error "$1" dxvk.failed_payload "$(sha "$dxvk_dir/SHA256SUMS")" dxvk.checking ""
 }
 
 install_dxvk() {
@@ -477,15 +491,17 @@ install_dxvk() {
         say "dxvk: $f sha256 $(state_get "dxvk.${a}_sha256")"
     done
     info "Checking Direct3D 9 on this Mac"
+    state_set dxvk.checking "$$ $(sha "$dxvk_dir/SHA256SUMS")"
     if ! dxvk_check; then
-        dxvk_restore
-        state_set dxvk.installed_by_us no dxvk.last_error "it does not work on this Mac" dxvk.failed_payload "$(sha "$dxvk_dir/SHA256SUMS")"
+        dxvk_failed "it does not work on this Mac"
         result "DXVK does not work on this Mac, so games keep Wine's own Direct3D 9. Details in ~/Library/Logs/TwoFly/launcher.log"
         return 1
     fi
     state_set dxvk.installed_by_us yes dxvk.installed_at "$(now)" dxvk.declined no dxvk.last_error "" dxvk.failed_payload "" \
-        dxvk.version "$version"
-    result "DXVK is on: Direct3D 9 games use it from their next start."
+        dxvk.checking "" dxvk.version "$version"
+    # After a failed check the launcher does not give games the variables for DXVK, so that takes a new start.
+    if [ "${TWOFLY_DXVK_OFF:-}" = 1 ]; then result "DXVK is on: close TwoFly and start it again, then Direct3D 9 games use it."
+    else result "DXVK is on: Direct3D 9 games use it from their next start."; fi
     return 0
 }
 
@@ -505,7 +521,18 @@ undo_dxvk() {
 # At every start, before TwoFly.exe: DXVK is on unless the player undid it, it failed on this Mac with these same
 # files, or there is another d3d9.dll. A new TwoFly.dmg with other files replaces TwoFly's own older ones.
 cmd_ensure_dxvk() {
+    local checking
     dxvk_payload && prefix_ready || return 0
+    checking="$(state_get dxvk.checking)"
+    if [ -n "$checking" ] && kill -0 "${checking%% *}" 2>/dev/null; then
+        say "dxvk: another start of TwoFly is checking it now"
+        return 0
+    fi
+    if [ "${checking#* }" = "$(sha "$dxvk_dir/SHA256SUMS")" ]; then
+        say "dxvk: the last check never finished; off (INSTALL on the MAC tab tries again)"
+        dxvk_failed "the check on this Mac did not finish"
+        return 0
+    fi
     if [ "$(state_get dxvk.installed_by_us)" = yes ]; then
         dxvk_on && [ "$(state_get dxvk.x32_sha256)" = "$(sha "$dxvk_dir/x32/d3d9.dll")" ] &&
             [ "$(state_get dxvk.x64_sha256)" = "$(sha "$dxvk_dir/x64/d3d9.dll")" ] && return 0

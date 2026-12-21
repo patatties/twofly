@@ -36,7 +36,7 @@ fresh() {
     export TWOFLY_PREREQ_FAKE_ARCH="${1:-arm64}" TWOFLY_PREREQ_FAKE_ROSETTA="$C/rosetta-installed"
     export TWOFLY_PREREQ_FAKE_STEAM_RUN=1 TWOFLY_PREREQ_FAKE_DXVK_CHECK=ok
     export TWOFLY_PREREQ_DXVK_DIR="$C/dxvk" TWOFLY_MAC_WINE="$C/wine"
-    unset TWOFLY_PREREQ_STEAM_URL TWOFLY_PREREQ_STEAM_SHA256 TWOFLY_PREREQ_FAKE_ROSETTA_FAIL
+    unset TWOFLY_DXVK_OFF TWOFLY_PREREQ_DXVK_CHECK_SECONDS TWOFLY_PREREQ_STEAM_URL TWOFLY_PREREQ_STEAM_SHA256 TWOFLY_PREREQ_FAKE_ROSETTA_FAIL
     note ""
     note "--- case $case_no: $2"
 }
@@ -353,6 +353,30 @@ ok "status says so, INSTALL offered" eq "$(sv dxvk.status)/$(sv dxvk.status_text
 ok "not tried again at every start" eval 'hq ensure-dxvk && wine_files'
 make_dxvk two
 ok "tried again with other files in a new TwoFly.app" eval 'hq ensure-dxvk && dxvk_files'
+
+
+# 13b the check itself, with a fake Wine: one that leaves a process behind, one that hangs, one that was cut off
+fresh x86_64 "the check on this Mac: a process stays behind, a hang, a check that never finished"
+hq init; make_prefix; make_wine_d3d9; make_dxvk one; mkdir -p "$C/wine/bin"
+unset TWOFLY_PREREQ_FAKE_DXVK_CHECK
+fake_wine() { printf '#!/bin/bash\n%s\n' "$1" >"$C/wine/bin/wine"; chmod +x "$C/wine/bin/wine"; }
+quick() { local t0=$SECONDS; "$@"; code=$?; [ $((SECONDS - t0)) -lt 15 ] || { note "      took $((SECONDS - t0)) s"; return 1; }; }
+fake_wine 'sleep 25 & echo "D3D9TEST: DONE"'
+ok "a process that stays behind does not hold up the start" quick h ensure-dxvk
+ok "DXVK is on" eval '[ $code = 0 ] && dxvk_files && [ "$(g dxvk.installed_by_us)/$(g dxvk.checking)" = yes/ ]'
+hq undo dxvk; fake_wine 'sleep 25 & exec sleep 25'
+export TWOFLY_PREREQ_DXVK_CHECK_SECONDS=2
+ok "a hang is cut off" quick h install dxvk
+ok "exit 1, Wine's own files back, logged" eval '[ $code = 1 ] && wine_files && grep -q "no answer within 2 seconds" "$L"'
+export TWOFLY_PREREQ_FAKE_DXVK_CHECK=ok TWOFLY_DXVK_OFF=1
+h install dxvk >"$C/out.txt" 2>&1
+ok "INSTALL after a failed check: asks for a new start of TwoFly" grep -q '^result: DXVK is on: close TwoFly and start it again' "$C/out.txt"
+unset TWOFLY_DXVK_OFF
+sum="$(shasum -a 256 "$C/dxvk/SHA256SUMS" | cut -d' ' -f1)"
+sed -i.bak -e 's/^dxvk.installed_by_us=yes/dxvk.installed_by_us=no/' -e "s/^dxvk.checking=.*/dxvk.checking=999999 $sum/" "$S/prereqs.state"
+ok "a check that never finished: off at the next start, not tried again" eval 'hq ensure-dxvk && wine_files && [ "$(g dxvk.failed_payload)/$(g dxvk.checking)" = "$sum/" ]'
+sed -i.bak -e "s/^dxvk.checking=.*/dxvk.checking=$$ $sum/" -e 's/^dxvk.failed_payload=.*/dxvk.failed_payload=/' "$S/prereqs.state"
+ok "a check still running in another start is left alone" eval 'hq ensure-dxvk && wine_files && [ "$(g dxvk.checking)" = "$$ $sum" ]'
 
 # 14 a native d3d9.dll that was there before TwoFly
 fresh arm64 "somebody's own d3d9.dll in an older prefix"

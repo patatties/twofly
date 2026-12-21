@@ -48,7 +48,7 @@ already there. The buttons never touch `~/Documents/My Games/TwoFly` or `~/Games
 `prefix.existed_before`, `prefix.remove_pending`, `steam.existed_before`, `steam.installed_by_us`,
 `steam.installed_at`, `steam.last_error`, `dxvk.existed_before`, `dxvk.installed_by_us`, `dxvk.declined` (undone, so
 not put back), `dxvk.x32_sha256`, `dxvk.x64_sha256` (the files TwoFly placed), `dxvk.version`, `dxvk.failed_payload`
-(these files did not work here), `dxvk.last_error`, and a few timestamps. When the prefix is removed, Steam and DXVK went
+(these files did not work here), `dxvk.checking` (a check is running, or was cut off), `dxvk.last_error`, and a few timestamps. When the prefix is removed, Steam and DXVK went
 with it: `steam.*` and `dxvk.*` start over for the new prefix.
 
 How the Windows exe asks the Mac: through files and a watcher. (Wine 11.23's `start /unix <script>` does run a macOS
@@ -65,7 +65,8 @@ Helper test switches (only with `TWOFLY_PREREQ_TEST=1`): `TWOFLY_PREREQ_FAKE_ARC
 `TWOFLY_PREREQ_FAKE_ROSETTA=<file>` (exists = installed; installing creates it, `TWOFLY_PREREQ_FAKE_ROSETTA_FAIL=1`
 makes that fail), `TWOFLY_PREREQ_FAKE_STEAM_RUN=1` (a fake `steam.exe` instead of running the installer),
 `TWOFLY_PREREQ_STEAM_URL` and `TWOFLY_PREREQ_STEAM_SHA256` (another installer and pin), `TWOFLY_PREREQ_DXVK_DIR=<folder>`
-(other DXVK files than those in the app) and `TWOFLY_PREREQ_FAKE_DXVK_CHECK=ok|fail` (the outcome of the check). `macos/test-prereqs.sh` tests
+(other DXVK files than those in the app) and `TWOFLY_PREREQ_FAKE_DXVK_CHECK=ok|fail` (the outcome of the check) and
+`TWOFLY_PREREQ_DXVK_CHECK_SECONDS=<n>` (its time limit, else 45). `macos/test-prereqs.sh` tests
 the helper with these; `macos/smoke-test.sh` with `TWOFLY_SMOKE_PREREQS=1` tests the tab, its requests and the
 reminders in the real app.
 
@@ -84,6 +85,7 @@ Direct3D 8, 10, 11 or OpenGL are not affected.
 - The launcher sets `WINEDLLOVERRIDES` (`d3d9=n,b`: DXVK when it is there, else Wine's own), `VK_ICD_FILENAMES` and
   `VK_DRIVER_FILES` (the MoltenVK in `Resources/dxvk`), `DXVK_STATE_CACHE_PATH=C:\TwoFly\dxvk-cache` (so nothing is written
   next to a game), `DXVK_LOG_PATH=none` and `DXVK_LOG_LEVEL=error`. Every game started by TwoFly inherits them.
+  After a failed check none of these are set, so games run as they did before TwoFly had DXVK.
   `DXVK_HUD=fps` set before starting the app shows DXVK's own counter, a quick way to see that a game uses it.
 
 **Why a patched DXVK 1.10.3.** Released DXVK does not run on a Mac: 1.10.3, 2.7.1 and 3.2.1 all demand Vulkan features Metal
@@ -169,7 +171,7 @@ later; the license, the authors and where to get the source are in `TwoFly.app/C
   macOS 27 and is limited after that; a later TwoFly.dmg may then need a native arm64 Wine.
 - **DXVK** is checked on GitHub's virtual Macs with a small Direct3D 9 program, not with real games. The Apple Silicon one
   runs it; on the Intel one MoltenVK 1.4.2 hangs with every Vulkan program, so there TwoFly keeps Wine's own Direct3D 9
-  (its check gives up after a minute, once). How much faster a real game gets on a real Mac is not measured: these
+  (its check gives up after 45 seconds, once). How much faster a real game gets on a real Mac is not measured: these
   virtual Macs have no OpenGL to compare with.
 - The star of favorites on JOIN shows as an empty box: Wine's own fonts have no star.
 - **Not notarized**: there is no Apple Developer ID, so the first start needs the Gatekeeper step above, and again

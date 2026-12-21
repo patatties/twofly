@@ -145,6 +145,13 @@ hget() { /bin/bash "$helper" get "$1"; }
 d3d9() {  # d3d9 <name> [arguments]: d3d9test.exe with the variables the launcher sets; output in <name>.txt
     local name="$1" icd="$dx/MoltenVK_icd.json" c
     shift
+    if [ "$expect" != on ]; then  # after a failed check the launcher sets none of them
+        ( cd "$dx" && WINEPREFIX="$t/support/prefix" WINEDEBUG=-all WINEDLLOVERRIDES="winemenubuilder.exe=d" MVK_CONFIG_LOG_LEVEL=3 \
+            limit 45 "$app/Contents/Resources/wine/bin/wine" d3d9test.exe --seconds 5 "$@" ) >"$ev/$name.txt" 2>&1
+        c=$?
+        grep -aE '^D3D9TEST|^adapter:|MoltenVK version|^err:' "$ev/$name.txt" | tr -d '\r' | sed 's/^/      /' | tee -a "$report"
+        return "$c"
+    fi
     ( cd "$dx" && WINEPREFIX="$t/support/prefix" WINEDEBUG=-all WINEDLLOVERRIDES="winemenubuilder.exe=d;d3d9=n,b" \
         VK_ICD_FILENAMES="$icd" VK_DRIVER_FILES="$icd" MVK_CONFIG_LOG_LEVEL=3 DXVK_LOG_LEVEL=info DXVK_LOG_PATH=none \
         DXVK_STATE_CACHE=0 limit 45 "$app/Contents/Resources/wine/bin/wine" d3d9test.exe --seconds 5 "$@" ) >"$ev/$name.txt" 2>&1
@@ -154,8 +161,8 @@ d3d9() {  # d3d9 <name> [arguments]: d3d9test.exe with the variables the launche
 }
 dxvk_in_prefix() { cmp -s "$dx/x32/d3d9.dll" "$sysdir/syswow64/d3d9.dll" && cmp -s "$dx/x64/d3d9.dll" "$sysdir/system32/d3d9.dll"; }
 wine_in_prefix() { cmp -s "$wlib/i386-windows/d3d9.dll" "$sysdir/syswow64/d3d9.dll" && cmp -s "$wlib/x86_64-windows/d3d9.dll" "$sysdir/system32/d3d9.dll"; }
-check "launcher log names the overrides and the Vulkan driver" grep -q 'dxvk: installed_by_us=.*d3d9=n,b.*Resources/dxvk/MoltenVK_icd.json' "$ev/logs/launcher.log"
 if [ "$expect" = on ]; then
+    check "launcher log names the overrides and the Vulkan driver" grep -q 'dxvk: installed_by_us=.*d3d9=n,b.*Resources/dxvk/MoltenVK_icd.json' "$ev/logs/launcher.log"
     check "first start: DXVK is on without any action" test "$(hget dxvk.installed_by_us)" = yes
     check "first start: d3d9.dll in syswow64 (32-bit) and system32 (64-bit) are DXVK's" dxvk_in_prefix
     check "DXVK draws the right pictures" d3d9 d3d9-dxvk
@@ -184,6 +191,8 @@ if [ "$expect" = on ]; then
 else
     check "first start: the check failed and DXVK is not claimed" test "$(hget dxvk.installed_by_us)" = no
     check "first start: Wine's own d3d9.dll is back" wine_in_prefix
+    check "first start: games get none of DXVK's variables" eval \
+        'grep -q "dxvk: off after a failed check" "$ev/logs/launcher.log" && ! grep -q "dxvk: installed_by_us=" "$ev/logs/launcher.log"'
     check "the check that hung or failed left no process behind" eval '! pgrep -fl d3d9test.exe'
 fi
 d3d9 d3d9-wine
