@@ -31,15 +31,18 @@ run() {  # run <name> <d3d9.dll or ""> <override> [VAR=v ...]
     ( cd "$w"; env WINEDLLOVERRIDES="winemenubuilder.exe=d;d3d9=$ov" "$@" perl -e 'alarm shift @ARGV; exec @ARGV' 45 "$wine/bin/wine" "$w/d3d9test.exe" --seconds 6 >"$ev/$name.txt" 2>&1 )
     echo "exit $?" | tee -a "$ev/$name.txt"
     grep -aE 'D3D9TEST|^adapter|d3d9.dll:|pixels|err:|Skipping|equired|not support' "$ev/$name.txt" | head -40
-    "$wine/bin/wineserver" -k; "$wine/bin/wineserver" -w
+    limit 15 "$wine/bin/wineserver" -k; limit 15 "$wine/bin/wineserver" -w
 }
+fetch https://github.com/KhronosGroup/MoltenVK/releases/download/v1.4.2/MoltenVK-macos.tar "$w/dl/m.tar" f95765a6229cb7b915990a2890ce12ebe36a730b021545d3d52ae69ce4c4024e
+tar -xf "$w/dl/m.tar" -C "$w/dl"
+new="$w/dl/MoltenVK/MoltenVK/dynamic/dylib/macOS"; ls -la "$new"; cat "$new/MoltenVK_icd.json"; lipo -info "$new/libMoltenVK.dylib"
+mvk=(VK_ICD_FILENAMES="$new/MoltenVK_icd.json" VK_DRIVER_FILES="$new/MoltenVK_icd.json")
 if [ "${3:-all}" != dxvk ]; then
 run wined3d-gl "" b
-run wined3d-vulkan "" b WINE_D3D_CONFIG=renderer=vulkan
-run dxvk-3.2.1-official "$w/dl/dxvk-3.2.1/x32/d3d9.dll" n
+run wined3d-vulkan-mvk142 "" b WINE_D3D_CONFIG=renderer=vulkan "${mvk[@]}"
 fi
 if [ "${3:-all}" != wine ]; then
-run dxvk-1.10.3-gcenx "$w/dl/dxvk-macOS-async-v1.10.3-20230507/x32/d3d9.dll" n
-for p in "$patched"/*/d3d9.dll; do run "$(basename "$(dirname "$p")")" "$p" n; done
+for p in "$patched"/*/d3d9.dll; do run "$(basename "$(dirname "$p")")-mvk142" "$p" n "${mvk[@]}"; done
 fi
+grep -ah 'MoltenVK version' "$ev"/*.txt | sort | uniq -c
 exit 0
