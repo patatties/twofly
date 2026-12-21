@@ -39,12 +39,14 @@ tar -xf "$w/dl/m.tar" -C "$w/dl"
 new="$w/dl/MoltenVK/MoltenVK/dynamic/dylib/macOS"; ls -la "$new"; cat "$new/MoltenVK_icd.json"; lipo -info "$new/libMoltenVK.dylib"
 mvk=(VK_ICD_FILENAMES="$new/MoltenVK_icd.json" VK_DRIVER_FILES="$new/MoltenVK_icd.json")
 p="$patched/x32/d3d9.dll"
+mvk+=(MVK_CONFIG_LOG_LEVEL=1 DXVK_LOG_LEVEL=warn)
 if [ "${3:-all}" != dxvk ]; then
-run wined3d-vulkan "" b WINE_D3D_CONFIG=renderer=vulkan "${mvk[@]}"
+run base-a "$p" n "${mvk[@]}"
+run async-submit "$p" n "${mvk[@]}" MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS=0
 fi
 if [ "${3:-all}" != wine ]; then
-run twofly "$p" n "${mvk[@]}"
-run twofly-3000draws "$p" n "${mvk[@]}" D3D9TEST_ARGS="--draws 3000"
+run prefill "$p" n "${mvk[@]}" MVK_CONFIG_PREFILL_METAL_COMMAND_BUFFERS=1
+run base-b "$p" n "${mvk[@]}"
 fi
 grep -ah 'MoltenVK version' "$ev"/*.txt | sort | uniq -c
 exit 0
