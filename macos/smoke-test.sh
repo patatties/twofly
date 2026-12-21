@@ -100,6 +100,8 @@ check "Wine prefix created" test -f "$t/support/prefix/.twofly-ready" -a -f "$t/
 check "TwoFly.exe installed in C:\\TwoFly" cmp "$app/Contents/Resources/TwoFly.exe" "$t/support/prefix/drive_c/TwoFly/TwoFly.exe"
 check "C:\\TwoFly\\Games links to the games folder" test "$(readlink "$t/support/prefix/drive_c/TwoFly/Games")" = "$t/games"
 check "games folder has its how-to file" test -f "$t/games/Put your Windows game folders here.txt"
+# The Windows cloud-placeholder APIs must not crash TwoFly under Wine (cldapi.dll stub; used to abort at start).
+check "cloud placeholder APIs do not crash under Wine" limit 90 "$app/Contents/MacOS/TwoFly" --cloud-test
 
 # TwoFly's screenshot: a 24-bit BMP of its window that is more than one colour.
 bmp_check() {

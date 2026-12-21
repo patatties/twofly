@@ -27,6 +27,7 @@
 #include <vector>
 
 #include "feedback.h"
+#include "cloud.h"
 #include "fps.h"
 #include "gameupdate.h"
 #include "games.h"
@@ -4178,6 +4179,13 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
         bool ok = feedback::Zip(files, zip) && feedback::Send("**TwoFly v" TWOFLY_VERSION "** · test\nDry-run", zip, &err);
         DeleteFileW(zip.c_str());
         return ok ? 0 : 1;
+    }
+    // Test of the cloud placeholder calls without UI: under Wine's cldapi stub these used to end TwoFly.
+    if (argc >= 2 && std::wstring(argv[1]) == L"--cloud-test" && Env(L"TWOFLY_TESTMODE") == L"1") {
+        const std::wstring exe = util::ExePath();
+        util::Log("cloud test: state=" + std::to_string(cloud::PlaceholderState(exe)) +
+                  " synced=" + (cloud::Synced(exe) ? "1" : "0"));
+        return 0;
     }
     g_inst = inst;
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);

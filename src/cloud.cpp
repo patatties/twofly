@@ -27,9 +27,21 @@ bool Under(const std::wstring& path, std::wstring root) {
     return p.compare(0, r.size(), r) == 0;
 }
 
+bool IsWine() {
+    // Wine's cldapi.dll exports CfGetPlaceholderStateFromFindData as an unimplemented stub: calling it ends TwoFly
+    // with "unimplemented function cldapi.dll.CfGetPlaceholderStateFromFindData". Wine has no Cloud Files
+    // placeholders; the OneDrive environment fallback in Synced() is enough there.
+    static const bool wine = [] {
+        HMODULE nt = GetModuleHandleW(L"ntdll.dll");
+        return nt && GetProcAddress(nt, "wine_get_version") != nullptr;
+    }();
+    return wine;
+}
+
 }  // namespace
 
 long PlaceholderState(const std::wstring& path) {
+    if (IsWine()) return -1;
     // cldapi.dll is there from Windows 10 1709; load it on demand so TwoFly still starts without it.
     static HMODULE cld = LoadLibraryExW(L"cldapi.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
     static HMODULE nt = GetModuleHandleW(L"ntdll.dll");
@@ -51,6 +63,7 @@ long PlaceholderState(const std::wstring& path) {
 }
 
 bool Synced(const std::wstring& path) {
+    if (IsWine()) return false;  // no Cloud Files here; do not wait for a sync that does not exist
     long s = PlaceholderState(path);
     if (s > 0 && (s & 0x1 /* PLACEHOLDER */)) return true;
     for (const wchar_t* v : {L"OneDrive", L"OneDriveConsumer", L"OneDriveCommercial"})
