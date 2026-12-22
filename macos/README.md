@@ -108,6 +108,15 @@ translate shaders in which two kinds share one. The build has `d3d9.dll` only.
 The official MoltenVK 1.4.2 (`MoltenVK-macos.tar`, SHA-256
 `f95765a6229cb7b915990a2890ce12ebe36a730b021545d3d52ae69ce4c4024e`) accepts it. The Wine in the app is not changed.
 
+## Call of Duty 2 on a Mac
+
+On macOS TwoFly gives CoD2 Online its settings through `TWOFLY_COD2_SETTINGS` (`r_fullscreen=0 com_maxfps=0`):
+`r_fullscreen=0` is a borderless fullscreen window instead of exclusive fullscreen (exclusive fullscreen switches the
+Mac's panel to 60 Hz), and `com_maxfps=0` means no frame-rate limit. The game's launcher applies them at every start, so
+they do not depend on the player's `My Games` folder: a fresh `My Games` or another Mac plays the same. The resolution
+stays the player's choice. TwoFly's launcher exports the variable for `TwoFly.exe` and everything it starts, so
+`CoD2Online.exe` and the game inherit it.
+
 ## Where your games go
 
 **The `Games` folder next to what you run — just like next to `TwoFly.exe` on Windows.** Put it next to

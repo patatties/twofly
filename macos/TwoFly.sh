@@ -15,6 +15,8 @@
 # a watcher this script runs next to TwoFly.exe (requests and status in <support>/prereqs, see macos/README.md).
 # Arguments given to the app go to TwoFly.exe. Any TWOFLY_* variable whose value starts with "/" is turned into the
 # matching Windows path (Z:\...), so the test switches from the README work with macOS paths too.
+# TWOFLY_COD2_SETTINGS (dvar=value pairs) is exported for TwoFly.exe and everything it starts: the CoD2 Online launcher
+# applies it to the game at every start, so a Mac gets borderless fullscreen and no frame cap without My Games settings.
 #
 # For tests: TWOFLY_MAC_SUPPORT, TWOFLY_MAC_GAMES and TWOFLY_MAC_LOGS replace the three folders above;
 # TWOFLY_TESTMODE=1 also means: no dialogs and no Finder window from this script.
@@ -248,6 +250,9 @@ fi
 
 # --- The MAC tab: status now, and the watcher for its requests while TwoFly runs ---------------------------------
 export TWOFLY_MAC=1 TWOFLY_MAC_DIR="$support/prereqs"
+# CoD2 Online on a Mac: borderless fullscreen (exclusive fullscreen switches the panel to 60 Hz), no frame-rate cap.
+# TwoFly owns these, so they do not depend on the player's My Games; the resolution stays the player's choice.
+export TWOFLY_COD2_SETTINGS="r_fullscreen=0 com_maxfps=0"
 prereq status >/dev/null 2>&1 || say "prereqs: status failed"
 
 # --- macOS paths in TWOFLY_* variables become Windows paths (for TwoFly.exe only) --------------------------------

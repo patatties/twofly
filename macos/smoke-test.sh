@@ -67,6 +67,31 @@ ditto "$app_on_dmg" "$app"
 check "hdiutil detach" hdiutil detach "$mnt"
 check "codesign --verify after copying out of the dmg" codesign --verify --deep --strict "$app"
 
+# --- The launcher gives CoD2 Online its Mac settings --------------------------------------------------------------
+# TWOFLY_COD2_SETTINGS (dvar=value pairs) is exported by the launcher, so TwoFly.exe, CoD2Online.exe and the game inherit
+# it: borderless fullscreen and no frame-rate cap, owned by TwoFly instead of the player's My Games. A dry run of the
+# app's own launcher with a stub Wine that records what it was started with.
+check "launcher exports TWOFLY_COD2_SETTINGS (r_fullscreen=0 com_maxfps=0)" \
+    grep -q '^export TWOFLY_COD2_SETTINGS="r_fullscreen=0 com_maxfps=0"' "$app/Contents/MacOS/TwoFly"
+cod2app="$t/cod2-settings/TwoFly.app"
+mkdir -p "$cod2app/Contents/MacOS" "$cod2app/Contents/Resources/wine/bin" "$t/cod2-settings/support/prefix" \
+    "$t/cod2-settings/logs" "$t/cod2-settings/games"
+cp "$app/Contents/MacOS/TwoFly" "$cod2app/Contents/MacOS/TwoFly"
+printf '#!/bin/bash\nprintf "%%s\\n" "${TWOFLY_COD2_SETTINGS-}" >"%s"\nexit 0\n' "$t/cod2-settings/wine-env.txt" \
+    >"$cod2app/Contents/Resources/wine/bin/wine"
+chmod 755 "$cod2app/Contents/MacOS/TwoFly" "$cod2app/Contents/Resources/wine/bin/wine"
+printf 'fake TwoFly.exe\n' >"$cod2app/Contents/Resources/TwoFly.exe"
+printf 'fake-sha\n' >"$cod2app/Contents/Resources/TwoFly.exe.sha256"
+: >"$t/cod2-settings/support/prefix/.twofly-ready"
+: >"$t/cod2-settings/support/prefix/system.reg"
+TWOFLY_MAC_SUPPORT="$t/cod2-settings/support" TWOFLY_MAC_LOGS="$t/cod2-settings/logs" \
+    TWOFLY_MAC_GAMES="$t/cod2-settings/games" TWOFLY_TESTMODE=1 \
+    limit 60 "$cod2app/Contents/MacOS/TwoFly" >>"$ev/commands.log" 2>&1
+code=$?
+check "launcher dry run with a stub Wine: exit code 0" test "$code" = 0
+check "the Wine process inherits TWOFLY_COD2_SETTINGS=r_fullscreen=0 com_maxfps=0" \
+    eval '[ "$(cat "$t/cod2-settings/wine-env.txt" 2>/dev/null)" = "r_fullscreen=0 com_maxfps=0" ]'
+
 # --- Rosetta on Apple Silicon -------------------------------------------------------------------------------------
 if [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ]; then
     if arch -x86_64 /usr/bin/true 2>/dev/null; then
