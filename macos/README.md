@@ -122,11 +122,14 @@ stays the player's choice. TwoFly's launcher exports the variable for `TwoFly.ex
 
 ## GamesMac: games on their own Apple Silicon runtime
 
-A game can come with a Mac package in a `GamesMac` folder next to `Games`, for example
-`OneDrive/games/GamesMac/CoD2 Online/twofly.json` next to `OneDrive/games/Games/CoD2 Online/`. The package holds no game
-files: it names the Windows game in `Games` (a relative path), the Wine runtime it runs best on, and its settings.
-CoD2 Online's package runs it on [Mach9](https://github.com/athei/mach9) (an arm64 Wine with FEX and its own Direct3D 9 on
-Metal, no Rosetta), which is several times faster than the bundled Wine on Apple Silicon.
+A game can come with a Mac app or package in a `GamesMac` folder next to `Games`: CoD2 Online has
+`OneDrive/games/GamesMac/Call of Duty 2.app` next to `OneDrive/games/Games/CoD2 Online/` (built by cod2-online, `mac/app`).
+The app starts the game on its own with a double-click; TwoFly reads the same manifest inside it
+(`Contents/Resources/twofly.json`; a plain package folder `GamesMac/<name>/twofly.json` works too). It holds no game files:
+it names the Windows game in `Games` (a path relative to the app), the Wine runtime it runs best on, and its settings.
+CoD2 Online runs on [Mach9](https://github.com/athei/mach9) (an arm64 Wine with FEX and its own Direct3D 9 on Metal, no
+Rosetta), which is several times faster than the bundled Wine on Apple Silicon. The app and TwoFly share the runtime, its
+prefix and the CD key copy below, so it does not matter which one starts the game first.
 
 - On a Mac that fits the package (Apple Silicon, at least the macOS it names: 27 for Mach9) the game's card on GAMES
   says `Apple Silicon`, and PLAY, HOST and JOIN start it on that runtime with the same arguments as always. There is
@@ -134,7 +137,8 @@ Metal, no Rosetta), which is several times faster than the bundled Wine on Apple
 - The first PLAY downloads the runtime once (Mach9: about 115 MB, checked by SHA-256) into
   `~/Library/Application Support/TwoFly/runtimes`; the bar under the tabs shows the progress. The runtime gets its own
   Windows environment, `~/Library/Application Support/TwoFly/prefix-mach9`, with the same `C:\TwoFly\Games`. Documents is
-  the Mac's own in both, so `My Games` (settings, saves, logs, the CD key the CoD2 prelauncher keeps) is shared.
+  the Mac's own in both, so `My Games` (settings, saves, logs) is shared. When that prefix has no CD key yet, the helper
+  (and the app) copies the one of TwoFly's own prefix into it, so the player is not asked again; the key is never logged.
 - The runtime is a program of its own for macOS: the first time it reads a game in OneDrive (or Downloads, Desktop,
   Documents, iCloud Drive), macOS asks once whether "wine" may access those files. Choose Allow; the bar says so during
   that first start ("If macOS asks about OneDrive, choose Allow"). After Don't Allow, PLAY ends with the reason and

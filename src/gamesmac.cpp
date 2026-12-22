@@ -307,7 +307,11 @@ std::vector<Package> Scan(const std::wstring& root) {
     FindClose(h);
     std::sort(names.begin(), names.end(), [](const std::wstring& a, const std::wstring& b) { return _wcsicmp(a.c_str(), b.c_str()) < 0; });
     for (const auto& n : names) {
-        const std::wstring dir = base + L"\\" + n, file = dir + L"\\twofly.json";
+        // A Mac app (<name>.app, its manifest in Contents\Resources) or a package folder (twofly.json in it). Either way the
+        // folder itself is the package folder the manifest's exe is relative to (GamesMac\<name>[.app]\..\..\Games\...).
+        const bool app = n.size() > 4 && _wcsicmp(n.c_str() + n.size() - 4, L".app") == 0;
+        const std::wstring dir = base + L"\\" + n;
+        const std::wstring file = dir + (app ? L"\\Contents\\Resources\\twofly.json" : L"\\twofly.json");
         if (GetFileAttributesW(file.c_str()) == INVALID_FILE_ATTRIBUTES) continue;  // a folder without a manifest
         Package p;
         Parse(util::ReadFile(file), dir, root, &p);
