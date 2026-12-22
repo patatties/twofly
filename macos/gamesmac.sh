@@ -376,7 +376,9 @@ serve() {
     : >"$bridge/owners/$owner"
     local other
     other="$(cat "$bridge/helper.pid" 2>/dev/null)"
-    if [ -n "$other" ] && [ "$other" != "$$" ] && kill -0 "$other" 2>/dev/null; then
+    # another helper serves already (a pid of a helper that is gone may belong to another program by now)
+    if [ -n "$other" ] && [ "$other" != "$$" ] && kill -0 "$other" 2>/dev/null &&
+        { ! ps -p "$other" -o command= >/dev/null 2>&1 || ps -p "$other" -o command= 2>/dev/null | grep -q 'gamesmac.sh serve'; }; then
         say "helper $other already serves $bridge; it serves TwoFly.sh $owner too"
         return 0
     fi
