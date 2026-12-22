@@ -238,6 +238,14 @@ a confirmation is answered by `TWOFLY_TEST_ANSWER=yes`). With `TWOFLY_MAC=1` a s
 `<file.bmp>.txt` on MAC (`item|<id>|<title>|<status>|<status text>|<buttons or ->|<reason>` and the lines
 `status_file|`, `watcher|`, `steam_ready|`, `marker|`, `buttons|`), on HOST and GAMES, and the line
 `reminder|<text>` on JOIN and HOST while Steam is not set up.
+GamesMac (macOS only, [macos/README.md](macos/README.md) "GamesMac"): `TWOFLY_GAMESMAC_DIR=<folder>` is the helper's
+bridge folder (`alive`, `requests\`, `runs\`), `TWOFLY_MAC_ARCH=arm64|x86_64` and `TWOFLY_MAC_OS=<macOS version>`
+describe the Mac; the launcher sets all three. Tests: `TwoFly.exe --mod-test gamesmac` (with `TWOFLY_TESTMODE=1`,
+`TWOFLY_GAMES_DIR`, `TWOFLY_TEST_OUT`) writes the packages, the route of each card and the requests its buttons would
+send; `TWOFLY_TEST_GAMESMAC_URL=<folder or URL>` replaces the games' release downloads for `twofly-mac.json` and
+`checksums.txt`; `TWOFLY_GAMESMAC_SHOTS=<path prefix>` (test mode) saves `<prefix>-<state>.bmp` at every step of a run.
+A screenshot on GAMES with `TWOFLY_MAC=1` also writes `bar|<text>`, `card|<name>|mac or windows|v<version>` and
+`status|<the line at the bottom>` lines. `tools\test-gamesmac.ps1` runs all of it on Windows with a fake helper.
 On a Mac the launcher also sets `TWOFLY_COD2_SETTINGS` (`r_fullscreen=0 com_maxfps=0`), the CoD2 Online settings string:
 `CoD2Online.exe` applies it to the game at every start (borderless fullscreen window, no frame-rate limit; the resolution
 stays the player's choice), so the settings do not depend on `My Games`.

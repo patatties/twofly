@@ -31,6 +31,7 @@
 #include <vector>
 
 #include "cloud.h"
+#include "gamesmac.h"
 #include "json.h"
 #include "modfolder.h"
 #include "running.h"
@@ -2684,6 +2685,8 @@ bool Run(const games::Game& g, const std::function<void(int)>& progress, std::st
     std::string block = Blocker(g);
     if (!block.empty()) return *msg = block, false;
     if (RunningFrom(g.exe)) return *msg = "the game is still running: close it first", false;
+    // GamesMac (macOS): a game the Mac helper runs on another Wine is invisible to RunningFrom; its status file says it
+    if (gamesmac::RunningExe(g.exe)) return *msg = "the game is still running on this Mac: close it first", false;
     std::string id = g.profile->id;
     if (g.plain == games::Plain::No) {  // the game of a one-file build runs from another folder; modfolder.cpp checks a plain one
         // FlatOut2.exe is also the name of the original game, which has nothing to do with our exe

@@ -120,6 +120,47 @@ they do not depend on the player's `My Games` folder: a fresh `My Games` or anot
 stays the player's choice. TwoFly's launcher exports the variable for `TwoFly.exe` and everything it starts, so
 `CoD2Online.exe` and the game inherit it.
 
+## GamesMac: games on their own Apple Silicon runtime
+
+A game can come with a Mac package in a `GamesMac` folder next to `Games`, for example
+`OneDrive/games/GamesMac/CoD2 Online/twofly.json` next to `OneDrive/games/Games/CoD2 Online/`. The package holds no game
+files: it names the Windows game in `Games` (a relative path), the Wine runtime it runs best on, and its settings.
+CoD2 Online's package runs it on [Mach9](https://github.com/athei/mach9) (an arm64 Wine with FEX and its own Direct3D 9 on
+Metal, no Rosetta), which is several times faster than the bundled Wine on Apple Silicon.
+
+- On a Mac that fits the package (Apple Silicon, at least the macOS it names: 27 for Mach9) the game's card on GAMES
+  says `Apple Silicon`, and PLAY, HOST and JOIN start it on that runtime with the same arguments as always. There is
+  no second card. On other Macs nothing changes.
+- The first PLAY downloads the runtime once (Mach9: about 115 MB, checked by SHA-256) into
+  `~/Library/Application Support/TwoFly/runtimes`; the bar under the tabs shows the progress. The runtime gets its own
+  Windows environment, `~/Library/Application Support/TwoFly/prefix-mach9`, with the same `C:\TwoFly\Games`. Documents is
+  the Mac's own in both, so `My Games` (settings, saves, logs, the CD key the CoD2 prelauncher keeps) is shared.
+- The runtime is a program of its own for macOS: the first time it reads a game in OneDrive (or Downloads, Desktop,
+  Documents, iCloud Drive), macOS asks once whether "wine" may access those files. Choose Allow; the bar says so during
+  that first start ("If macOS asks about OneDrive, choose Allow"). After Don't Allow, PLAY ends with the reason and
+  where to change it (System Settings > Privacy & Security > Files & Folders > wine) instead of failing silently.
+- LAN games with Windows players are unchanged: the same game, protocol and ports.
+- A newer package comes with the game's own releases (an asset `twofly-mac.json`, listed with its SHA-256 in
+  `checksums.txt`), so a new runtime or other settings need neither a new TwoFly.dmg nor a change in the shared folder.
+
+How it works: `TwoFly.exe` runs in the bundled (Rosetta) Wine and cannot start a native Wine itself. The launcher
+links `C:\TwoFly\GamesMac` to the `GamesMac` folder and runs `Resources/mac/gamesmac.sh` next to `TwoFly.exe`, a helper
+that does it in a clean environment. They talk through files in `~/Library/Application Support/TwoFly/gamesmac`:
+
+| File | Who writes it | What |
+| --- | --- | --- |
+| `alive` | helper, every second | unix time; TwoFly uses a package only while this is at most 10 s old |
+| `requests/<id>.req` | TwoFly.exe (via `.tmp`, then renamed) | `version=1`, `id`, `package`, `title`, `what`, `game=Games\...\<name>.exe`, one `arg=` per argument, one `env=NAME=value` per variable, `runtime.name/tag/url/sha256/size/min_macos/arch/wine` |
+| `runs/<id>.status` | helper (via `.tmp`, then renamed) | `state` (preparing, downloading, unpacking, setup, starting, running, exited, failed), `text` (for the bar), `message` (why it failed), `progress`, `code` (exit code), `updated` (unix time, at least every 3 s while it runs), `game`, `title`, `what`, `pid` |
+| `owners/<pid>` | launcher | the helper stops when none of these is alive and no game runs |
+
+The helper checks a request again as TwoFly checks the manifest (known runtime and source, SHA-256, a game inside
+`Games`, no variables that would take Wine or the shell out of its hands), runs the game as
+`C:\TwoFly\Games\...` in the runtime's prefix and follows it until that prefix's wineserver ends (a launcher may hand
+over to the real game). The game's own output is in `~/Library/Logs/TwoFly/gamesmac-<package>.log`, the helper's in
+`gamesmac.log`. TwoFly shows the game in the bar while its status is fresh, refuses UPDATE meanwhile, and puts a game
+that still runs back in the bar when TwoFly is opened again.
+
 ## Where your games go
 
 **The `Games` folder next to what you run — just like next to `TwoFly.exe` on Windows.** Put it next to
@@ -150,6 +191,8 @@ TwoFly looks two folders deep, and each game becomes a card on GAMES. After addi
 | TwoFly.exe (updates itself there, as on Windows) | `~/Library/Application Support/TwoFly/prefix/drive_c/TwoFly` |
 | Launcher and Wine messages | `~/Library/Logs/TwoFly/launcher.log` |
 | What was here before TwoFly, and what it installed (MAC tab) | `~/Library/Application Support/TwoFly/prereqs.state` |
+| GamesMac runtimes and their Windows environments | `~/Library/Application Support/TwoFly/runtimes`, `.../prefix-<runtime>` |
+| GamesMac helper and game output | `~/Library/Logs/TwoFly/gamesmac.log`, `gamesmac-<package>.log` |
 
 To remove what TwoFly put on this Mac: on the MAC tab UNDO the Steam it installed and REMOVE the Windows environment,
 close TwoFly, then delete TwoFly.app and `~/Library/Application Support/TwoFly` (or, to start over completely, quit
@@ -200,7 +243,8 @@ On Intel Macs the brand string does not match and the DLL behaves like Wine's ow
   [Wine AppDB](https://appdb.winehq.org) is a good place to look. Games using DirectX 10/11/12 or anti-cheat are the
   most likely to have trouble.
 - **Apple Silicon** runs Wine through Rosetta 2. Apple has announced that Rosetta 2 stays fully available up to
-  macOS 27 and is limited after that; a later TwoFly.dmg may then need a native arm64 Wine.
+  macOS 27 and is limited after that; a later TwoFly.dmg may then need a native arm64 Wine. Games with a GamesMac
+  package (see above) already run without Rosetta on macOS 27 and newer.
 - **DXVK** is checked automatically on GitHub's virtual Apple Silicon Mac with a small Direct3D 9 program, not with real
   games. How much faster a game gets differs per game and Mac: that virtual Mac has no OpenGL to compare with.
 - The star of favorites on JOIN shows as an empty box: Wine's own fonts have no star.
