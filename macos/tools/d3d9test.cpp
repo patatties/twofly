@@ -319,6 +319,31 @@ int main(int argc, char** argv) {
         return Fail("fixed function picture", E_FAIL);
     }
 
+    // --- Alpha test: DXVK compares against a push constant, so a pixel stage whose push constant range is
+    // missing (the 1.10.3 size typo) reads an alpha reference of 0 and lets alpha 0.25 through. Both the fixed
+    // function pixel stage and ps_2_0 (what Call of Duty 2 uses for foliage) must discard 0.25 and keep 1.0. ---
+    dev->SetTexture(0, tex[0]);
+    auto alphaTest = [&](IDirect3DPixelShader9* shader, DWORD argb, const char* what) -> bool {
+        dev->Clear(0, nullptr, D3DCLEAR_TARGET, 0, 1.0f, 0);
+        dev->BeginScene();
+        tl[0].c = tl[1].c = tl[2].c = tl[3].c = argb;
+        dev->SetPixelShader(shader);
+        dev->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, tl, sizeof tl[0]);
+        dev->EndScene();
+        const DWORD want = ((argb >> 24) & 0xff) > 128 ? (argb & 0xffffff) : 0;
+        DWORD got = 0;
+        if (!Pixel(dev, width / 2, height / 2, &got) || !Near(got, want)) {
+            Say("alpha test %s: pixel 0x%06lx, expected 0x%06lx", what, (unsigned long)got, (unsigned long)want);
+            return false;
+        }
+        return true;
+    };
+    if (!alphaTest(nullptr, 0xffc86432, "fixed function keep")) return Fail("alpha test picture", E_FAIL);
+    if (!alphaTest(nullptr, 0x40c86432, "fixed function discard")) return Fail("alpha test picture", E_FAIL);
+    if (!alphaTest(ps, 0xffc86432, "ps_2_0 keep")) return Fail("alpha test picture", E_FAIL);
+    if (!alphaTest(ps, 0x40c86432, "ps_2_0 discard")) return Fail("alpha test picture", E_FAIL);
+    dev->SetPixelShader(nullptr);
+
     // --- Pixel shader 1.1 (its texture type is only known when drawing) with a plain and with a cube texture ---
     static const DWORD kPs11[] = {0xffff0101, 0x00000042, 0xb00f0000,                              // tex t0
                                   0x00000005, 0x800f0000, 0xb0e40000, 0x90e40000, 0x0000ffff};     // mul r0, t0, v0
