@@ -3676,6 +3676,7 @@ void SaveScreenshot(const std::wstring& path, HWND dialog = nullptr) {
             for (size_t i = 0; i < g_games.size(); ++i)
                 dump += "card|" + util::N(g_games[i].name) + "|" + (MacRoute((int)i) ? "mac" : "windows") + "|v" +
                         g_games[i].localVersion + "\n";
+        if (!g_status.empty()) dump += "status|" + g_status + "\n";  // the line at the bottom (e.g. why a start failed)
         util::WriteFile(path + L".txt", dump);
     }
     if (g_screen == kMac && !dialog) util::WriteFile(path + L".txt", mac::Dump(g_mac, g_mac.alive && !g_macBusy));
@@ -4115,6 +4116,7 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 if (!u->text.empty()) r->detail = W(u->text);
             } else {
                 const bool started = !r->starting;  // it got as far as running
+                const bool gone = u->state == "gone";
                 const bool failed = u->state != "exited";
                 const std::wstring name = r->name;
                 r->playing = false;
@@ -4124,9 +4126,9 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                     KillTimer(h, kTimerFps);
                     fps::Hide();
                 }
-                if (failed && started) {  // the helper went away while the game ran: it may still be open
+                if (gone && started) {  // the helper went away while the game ran: it may still be open
                     g_status = "TwoFly lost track of " + util::N(name) + " (its Mac helper stopped): it may still be open";
-                } else if (failed) {
+                } else if (failed) {  // the helper's reason (also when the game stopped right after it was started)
                     const std::string why = u->message.empty() ? "see ~/Library/Logs/TwoFly/launcher.log" : u->message;
                     g_status = util::N(name) + " did not start: " + why;
                     if (Env(L"TWOFLY_TESTMODE") != L"1")

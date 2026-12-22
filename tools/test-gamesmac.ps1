@@ -234,6 +234,10 @@ if ($Scenario -eq 'ok') {
 } elseif ($Scenario -eq 'adopt') {
     $id = 'adopt-1'
     $steps = @(@('running', '', '', 0, 8), @('exited', '', '', 0, 0))
+} elseif ($Scenario -eq 'denied') {  # macOS: the player chose Don't Allow when asked whether "wine" may read OneDrive
+    $steps = @(@('preparing', 'Getting ready', '', 0, 0.5), @('starting', 'If macOS asks about OneDrive, choose Allow', '', 0, 2),
+               @('running', '', '', 0, 1.5),
+               @('failed', '', 'macOS does not let "wine" read the game in OneDrive. Allow "wine" for OneDrive in System Settings > Privacy & Security > Files & Folders, then press PLAY again.', 0, 0))
 }
 $end = (Get-Date).AddSeconds($Seconds)
 while ((Get-Date) -lt $end) {
@@ -298,6 +302,15 @@ while ((Get-Date) -lt $end) {
     $d = Dump "$shots\fail-failed.bmp.txt"
     Check ($d -notmatch 'bar\|') "after a failed start: no bar: $d"
     Check (-not (Test-Path "$gameDir\stub-args.txt")) 'a failed Mac start does not fall back to starting the Windows exe'
+
+    # macOS asked whether "wine" may read OneDrive and the player said no: the hint while it starts, then the reason (not
+    # "lost track", also when the helper had already said running)
+    Ui 'denied' 'denied' 14 @{ TWOFLY_TEST_PLAY = 'CoD2Online' }
+    $d = Dump "$shots\denied-starting.bmp.txt"
+    Check ($d -match 'bar\|.+Call of Duty 2 Online is starting  \u00B7  If macOS asks about OneDrive, choose Allow') "bar on the first start from OneDrive: $d"
+    $d = Dump "$shots\denied-failed.bmp.txt"
+    Check ($d -notmatch 'bar\|' -and $d -match 'status\|Call of Duty 2 Online did not start: macOS does not let "wine" read the game in OneDrive\. Allow "wine" for OneDrive in System Settings > Privacy & Security > Files & Folders' -and $d -notmatch 'lost track') "Don't Allow: the reason on the status line: $d"
+    Check (-not (Test-Path "$gameDir\stub-args.txt")) 'Don''t Allow does not fall back to starting the Windows exe'
 
     # TwoFly closed and opened again while the Mac still runs the game: back in the bar, until it ends
     Ui 'adopt' 'adopt' 14

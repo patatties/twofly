@@ -135,6 +135,10 @@ Metal, no Rosetta), which is several times faster than the bundled Wine on Apple
   `~/Library/Application Support/TwoFly/runtimes`; the bar under the tabs shows the progress. The runtime gets its own
   Windows environment, `~/Library/Application Support/TwoFly/prefix-mach9`, with the same `C:\TwoFly\Games`. Documents is
   the Mac's own in both, so `My Games` (settings, saves, logs, the CD key the CoD2 prelauncher keeps) is shared.
+- The runtime is a program of its own for macOS: the first time it reads a game in OneDrive (or Downloads, Desktop,
+  Documents, iCloud Drive), macOS asks once whether "wine" may access those files. Choose Allow; the bar says so during
+  that first start ("If macOS asks about OneDrive, choose Allow"). After Don't Allow, PLAY ends with the reason and
+  where to change it (System Settings > Privacy & Security > Files & Folders > wine) instead of failing silently.
 - LAN games with Windows players are unchanged: the same game, protocol and ports.
 - A newer package comes with the game's own releases (an asset `twofly-mac.json`, listed with its SHA-256 in
   `checksums.txt`), so a new runtime or other settings need neither a new TwoFly.dmg nor a change in the shared folder.

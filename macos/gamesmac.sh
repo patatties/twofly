@@ -72,6 +72,23 @@ version_at_least() {
 
 this_arch() { if [ "$(/usr/sbin/sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ]; then echo arm64; else echo x86_64; fi; }
 
+# The macOS privacy area a folder is in, for the player: macOS asks once per program ("wine" wants to access files
+# managed by "OneDrive") before that program may read there. Prints "OneDrive" (or another cloud folder in
+# ~/Library/CloudStorage), "iCloud Drive", "the Downloads folder", ... or nothing.
+privacy_place() {
+    local d="$1" p
+    case "$d" in
+        "$HOME"/Library/CloudStorage/*)
+            p="${d#"$HOME"/Library/CloudStorage/}"
+            p="${p%%/*}"
+            printf '%s' "${p%%-*}" ;;
+        "$HOME/Library/Mobile Documents" | "$HOME/Library/Mobile Documents"/*) printf 'iCloud Drive' ;;
+        "$HOME"/Downloads | "$HOME"/Downloads/*) printf 'the Downloads folder' ;;
+        "$HOME"/Desktop | "$HOME"/Desktop/*) printf 'the Desktop folder' ;;
+        "$HOME"/Documents | "$HOME"/Documents/*) printf 'the Documents folder' ;;
+    esac
+}
+
 # --- One request ---------------------------------------------------------------------------------------------------
 handle() {
     local id="$1"
@@ -280,8 +297,14 @@ handle() {
     local game_log="$logs/gamesmac-$package.log"
     [ -f "$game_log" ] && mv -f "$game_log" "$game_log.old"
     local win_exe="C:\\TwoFly\\$game"
-    status starting "Starting" ""
-    say "run $id: starting $win_exe ${args[*]:-} (output in $game_log)"
+    local real_dir place hint=""
+    real_dir="$(cd "$(dirname "$exe_unix")" 2>/dev/null && pwd -P)"
+    place="$(privacy_place "${real_dir:-$(dirname "$exe_unix")}")"
+    # The first start from such a place: macOS asks the player once whether this Wine may read there. TwoFly's bar says
+    # what to choose while that question may be on screen.
+    [ -n "$place" ] && [ ! -f "$pfx/.twofly-read-ok" ] && hint="If macOS asks about $place, choose Allow"
+    status starting "${hint:-Starting}" ""
+    say "run $id: starting $win_exe ${args[*]:-} (output in $game_log; the game is in ${real_dir:-?}${place:+, $place})"
     local t_start
     t_start=$(date +%s)
     (
@@ -289,7 +312,15 @@ handle() {
         exec env -i "${base[@]}" ${envs[@]+"${envs[@]}"} "$wine" "$win_exe" ${args[@]+"${args[@]}"}
     ) >>"$game_log" 2>&1 &
     gpid=$!
-    status running "" ""
+    if [ -n "$hint" ]; then
+        local i
+        for i in 1 2 3 4; do
+            sleep 2
+            kill -0 "$gpid" 2>/dev/null || break
+            status starting "$hint" ""
+        done
+    fi
+    kill -0 "$gpid" 2>/dev/null && status running "" ""
     while kill -0 "$gpid" 2>/dev/null; do
         sleep 3
         kill -0 "$gpid" 2>/dev/null && status running "" ""
@@ -310,10 +341,20 @@ handle() {
     fi
     secs=$(( $(date +%s) - t_start ))
     if [ "$code" != 0 ] && [ "$secs" -lt 10 ]; then
+        # Wine could not open the game: macOS said no (the player chose Don't Allow) or the folder's permissions do.
+        # Wine reports it as c0000022 (STATUS_ACCESS_DENIED, from EPERM or EACCES).
+        if grep -qiE 'c0000022|access denied|operation not permitted|permission denied' "$game_log" 2>/dev/null; then
+            local msg="Wine may not read the game (access denied): ${real_dir:-$(dirname "$exe_unix")}. Check that folder's permissions, then press PLAY again."
+            [ -n "$place" ] && msg="macOS does not let \"wine\" read the game in $place. Allow \"wine\" for $place in System Settings > Privacy & Security > Files & Folders, then press PLAY again."
+            say "run $id: failed: Wine may not read the game (${place:-access denied}, exit code $code)"
+            status failed "" "$msg" -1 "$code"
+            return 1
+        fi
         say "run $id: failed: the game stopped right after the start (exit code $code)"
         status failed "" "The game stopped right after the start (exit code $code). See ~/Library/Logs/TwoFly/gamesmac-$package.log" -1 "$code"
         return 1
     fi
+    : >"$pfx/.twofly-read-ok"  # it got going: this Wine may read the game's folder (no more hint about macOS asking)
     say "run $id: exited with $code after $secs s"
     status exited "" "" -1 "$code"
     return 0
