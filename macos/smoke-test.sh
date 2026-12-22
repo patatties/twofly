@@ -447,8 +447,12 @@ if [ "${TWOFLY_SMOKE_PREREQS:-}" = 1 ]; then
 #!/bin/bash
 # The smoke test's runtime: records how it is started. "wineboot" makes a prefix.
 if [ "\$1" = wineboot ]; then mkdir -p "\$WINEPREFIX/drive_c"; : >"\$WINEPREFIX/system.reg"; echo "wineboot \$*" >>"$rec"; exit 0; fi
-# As Wine when it may not open the game (macOS said Don't Allow, or the folder's permissions): c0000022, at once
-if [ -f "$gm/deny" ]; then echo "wine: failed to open L\"\$1\": c0000022" >&2; exit 34; fi
+# As Mach9 when it may not open the game (test e on an M4: chmod 000; macOS Don't Allow is refused the same way)
+if [ ! -r ./CoD2Online.exe ]; then
+    echo "Application could not be started, or no application associated with the specified file."
+    echo "ShellExecuteEx failed: File not found."
+    exit 1
+fi
 {
     echo "start: \$*"
     echo "cwd: \$(pwd)"
@@ -531,12 +535,12 @@ EOF
     sleep 3
     check "the helper stops when TwoFly and the game are gone" eval '[ ! -f "$t/support/gamesmac/helper.pid" ] && grep -q "helper stopped" "$gmlog"'
 
-    # 4 Wine may not open the game (macOS said Don't Allow, or the folder's permissions): TwoFly says why, nothing else starts
-    : >"$gm/deny"
+    # 4 Wine may not open the game (the folder's permissions here; macOS Don't Allow fails the same way): TwoFly says why
+    chmod 000 "$gmgame/CoD2Online.exe"
     gm_run gamesmac-denied 25 TWOFLY_TEST_PLAY=CoD2Online
-    rm -f "$gm/deny"
+    chmod 644 "$gmgame/CoD2Online.exe"
     check "Wine may not read the game: the reason on TwoFly's status line (not 'lost track'), no bar" eval 'grep -q "^status|Call of Duty 2 Online did not start: Wine may not read the game (access denied)" "$ev/gamesmac-denied-failed.bmp.txt" && ! grep -q "lost track" "$ev/gamesmac-denied-failed.bmp.txt" && ! grep -q "^bar|" "$ev/gamesmac-denied-failed.bmp.txt"'
-    check "...and in the helper's log" grep -q "failed: Wine may not read the game (access denied, exit code 34)" "$gmlog"
+    check "...and in the helper's log" grep -q "failed: Wine may not read the game (access denied, exit code 1)" "$gmlog"
     cp "$gmpkg/twofly.json" "$ev/gamesmac-package.json"
     cp "$rec" "$ev/gamesmac-wine-calls.txt"
     cp "$t/support/gamesmac/runs/"*.status "$ev/" 2>/dev/null

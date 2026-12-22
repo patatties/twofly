@@ -341,12 +341,22 @@ handle() {
     fi
     secs=$(( $(date +%s) - t_start ))
     if [ "$code" != 0 ] && [ "$secs" -lt 10 ]; then
-        # Wine could not open the game: macOS said no (the player chose Don't Allow) or the folder's permissions do.
-        # Wine reports it as c0000022 (STATUS_ACCESS_DENIED, from EPERM or EACCES).
-        if grep -qiE 'c0000022|access denied|operation not permitted|permission denied' "$game_log" 2>/dev/null; then
-            local msg="Wine may not read the game (access denied): ${real_dir:-$(dirname "$exe_unix")}. Check that folder's permissions, then press PLAY again."
-            [ -n "$place" ] && msg="macOS does not let \"wine\" read the game in $place. Allow \"wine\" for $place in System Settings > Privacy & Security > Files & Folders, then press PLAY again."
-            say "run $id: failed: Wine may not read the game (${place:-access denied}, exit code $code)"
+        # Wine could not open the game. Mach9 then says "Application could not be started ... ShellExecuteEx failed: File
+        # not found" (test e on an M4); plain Wine says c0000022 (STATUS_ACCESS_DENIED, from EPERM or EACCES). This
+        # helper reads as TwoFly: if TwoFly may read the game and Wine may not, macOS refused this Wine (the player chose
+        # Don't Allow when macOS asked); if TwoFly may not either, it is the folder's permissions.
+        local msg="" why=""
+        if grep -qiE 'c0000022|access denied|operation not permitted|permission denied|ShellExecuteEx failed|could not be started' "$game_log" 2>/dev/null; then
+            if [ ! -r "$exe_unix" ]; then
+                why="access denied"
+                msg="Wine may not read the game (access denied): ${real_dir:-$(dirname "$exe_unix")}. Check that folder's permissions, then press PLAY again."
+            elif [ -n "$place" ]; then
+                why="macOS did not allow it for $place"
+                msg="macOS does not let \"wine\" read the game in $place. Allow \"wine\" for $place in System Settings > Privacy & Security > Files & Folders, then press PLAY again."
+            fi
+        fi
+        if [ -n "$msg" ]; then
+            say "run $id: failed: Wine may not read the game ($why, exit code $code)"
             status failed "" "$msg" -1 "$code"
             return 1
         fi
