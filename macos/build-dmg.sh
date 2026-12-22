@@ -134,9 +134,10 @@ cp "$dxvk_dir/x64/d3d9.dll" "$dx/x64/d3d9.dll"
 cp "$dxvk_dir/d3d9test.exe" "$dxvk_dir/LICENSE-dxvk.txt" "$dx/"
 cp "$mvk_src/libMoltenVK.dylib" "$mvk_src/MoltenVK_icd.json" "$dx/"
 cp "$work/moltenvk/MoltenVK/LICENSE" "$dx/LICENSE-MoltenVK.txt"
+cp "$here/dxvk/dxvk.conf" "$dx/dxvk.conf"   # DXVK options for every game; TwoFly.sh puts it in C:\TwoFly
 printf 'DXVK %s and MoltenVK %s\n%s\nsha256 %s\n' "$dxvk_version" "$MOLTENVK_VERSION" "$MOLTENVK_URL" "$MOLTENVK_SHA256" >"$dx/version.txt"
 # Not libMoltenVK.dylib: signing the app below may change it (version.txt has the hash of its download).
-( cd "$dx" && shasum -a 256 x32/d3d9.dll x64/d3d9.dll d3d9test.exe MoltenVK_icd.json version.txt >SHA256SUMS && cat SHA256SUMS )
+( cd "$dx" && shasum -a 256 x32/d3d9.dll x64/d3d9.dll d3d9test.exe MoltenVK_icd.json dxvk.conf version.txt >SHA256SUMS && cat SHA256SUMS )
 mkdir -p "$app/Contents/Resources/wine-licenses"
 cp "$here/wine-licenses/"* "$app/Contents/Resources/wine-licenses/"
 cp "$here/wine/wow64cpu-rosetta2.patch" "$app/Contents/Resources/wine-licenses/wow64cpu-rosetta2.patch"

@@ -145,7 +145,14 @@ elif [ "$apple_silicon" = 1 ] && [ -f "$res/dxvk/MoltenVK_icd.json" ] && [ "$(pr
     mkdir -p "$WINEPREFIX/drive_c/TwoFly/dxvk-cache"
     export DXVK_STATE_CACHE_PATH="${DXVK_STATE_CACHE_PATH:-C:\\TwoFly\\dxvk-cache}"
     export DXVK_LOG_PATH="${DXVK_LOG_PATH:-none}" DXVK_LOG_LEVEL="${DXVK_LOG_LEVEL:-error}"
-    say "dxvk: installed_by_us=$(prereq get dxvk.installed_by_us), overrides $WINEDLLOVERRIDES, Vulkan $VK_ICD_FILENAMES"
+    # DXVK's options for every game (Resources/dxvk/dxvk.conf, three swap chain images with vsync off): copied into
+    # the prefix when it changed, so DXVK reads it from a plain Windows path wherever the app is.
+    if [ -f "$res/dxvk/dxvk.conf" ]; then
+        cmp -s "$res/dxvk/dxvk.conf" "$WINEPREFIX/drive_c/TwoFly/dxvk.conf" \
+            || cp -f "$res/dxvk/dxvk.conf" "$WINEPREFIX/drive_c/TwoFly/dxvk.conf"
+        export DXVK_CONFIG_FILE="${DXVK_CONFIG_FILE:-C:\\TwoFly\\dxvk.conf}"
+    fi
+    say "dxvk: installed_by_us=$(prereq get dxvk.installed_by_us), overrides $WINEDLLOVERRIDES, Vulkan $VK_ICD_FILENAMES, config ${DXVK_CONFIG_FILE:-none}"
 fi
 
 # --- TwoFly.exe in a writable folder ------------------------------------------------------------------------------
