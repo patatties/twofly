@@ -238,6 +238,9 @@ a confirmation is answered by `TWOFLY_TEST_ANSWER=yes`). With `TWOFLY_MAC=1` a s
 `<file.bmp>.txt` on MAC (`item|<id>|<title>|<status>|<status text>|<buttons or ->|<reason>` and the lines
 `status_file|`, `watcher|`, `steam_ready|`, `marker|`, `buttons|`), on HOST and GAMES, and the line
 `reminder|<text>` on JOIN and HOST while Steam is not set up.
+On a Mac the launcher also sets `TWOFLY_COD2_SETTINGS` (`r_fullscreen=0 com_maxfps=0`), the CoD2 Online settings string:
+`CoD2Online.exe` applies it to the game at every start (borderless fullscreen window, no frame-rate limit; the resolution
+stays the player's choice), so the settings do not depend on `My Games`.
 `TWOFLY_JOIN_GAME=<game id|all>`, `TWOFLY_SORT=<column>[:d]` and `TWOFLY_JOIN_FILTER=<key>=<value>;...` (JOIN game,
 sort and filters for a test; keys as in `ColKey` and `Toggles` in `src/join.cpp`, plus `search`; the Dutch names of 0.2.3 still work), `TWOFLY_TEST_DATA=<folder>` (replaces
 `Documents\My Games\TwoFly`, so a test never touches the real favourites and settings), `TWOFLY_TEST_LOBBIES=<file>`
@@ -294,6 +297,9 @@ falls back to the shared OneDrive games folder, then `~/Games/TwoFly`. It is bui
 by GitHub Actions (`.github/workflows/macos-dmg.yml`); installing, the Gatekeeper step, limits and the build are in
 [macos/README.md](macos/README.md). On a Mac TwoFly has an extra **MAC** tab: what it needs there (Rosetta 2, its
 Windows environment, DXVK for Direct3D 9 games on Apple Silicon, Windows Steam) with INSTALL and UNDO, where UNDO only ever removes what TwoFly installed itself.
+On a Mac TwoFly gives CoD2 Online its settings with `TWOFLY_COD2_SETTINGS` (`r_fullscreen=0` borderless fullscreen
+window, `com_maxfps=0` no limit); the game's launcher applies them at every start, so they do not depend on `My Games`,
+and the resolution stays the player's choice.
 
 ## Not yet
 
