@@ -20,11 +20,37 @@ index 734a7a0..1e047f7 100644
  
      // Ensure we support real BC formats and unofficial vendor ones.
      enabled.core.features.textureCompressionBC = VK_TRUE;
+diff --git a/src/d3d9/d3d9_fixed_function.cpp b/src/d3d9/d3d9_fixed_function.cpp
+index 37f6e1a..307c26e 100644
+--- a/src/d3d9/d3d9_fixed_function.cpp
++++ b/src/d3d9/d3d9_fixed_function.cpp
+@@ -718,7 +718,9 @@ namespace dxvk {
+     info.inputMask = m_inputMask;
+     info.outputMask = m_outputMask;
+     info.pushConstOffset = m_pushConstOffset;
+-    info.pushConstSize = m_pushConstOffset;
++    // TwoFly: same typo as in dxso_compiler.cpp; without the real size the fixed function pixel stage loses
++    // its alpha test and fog constants on MoltenVK.
++    info.pushConstSize = m_pushConstSize;
+ 
+     return new DxvkShader(info, m_module.compile());
+   }
 diff --git a/src/dxso/dxso_compiler.cpp b/src/dxso/dxso_compiler.cpp
-index b68608a..a456878 100644
+index b68608a..1ab0eef 100644
 --- a/src/dxso/dxso_compiler.cpp
 +++ b/src/dxso/dxso_compiler.cpp
-@@ -820,16 +820,32 @@ namespace dxvk {
+@@ -253,7 +253,9 @@ namespace dxvk {
+     info.inputMask = m_inputMask;
+     info.outputMask = m_outputMask;
+     info.pushConstOffset = m_pushConstOffset;
+-    info.pushConstSize = m_pushConstOffset;
++    // TwoFly: this was m_pushConstOffset, which is 0 for SM 1 and 2 pixel shaders. With a size of 0 the
++    // push constant range of the pixel stage is not declared and its data (alpha ref, fog) never reaches it.
++    info.pushConstSize = m_pushConstSize;
+ 
+     return new DxvkShader(info, m_module.compile());
+   }
+@@ -820,16 +822,32 @@ namespace dxvk {
  
      const bool implicit = m_programInfo.majorVersion() < 2 || m_moduleInfo.options.forceSamplerTypeSpecConstants;
  
@@ -60,7 +86,7 @@ index b68608a..a456878 100644
      }
      else {
        // Could be any of these!
-@@ -837,10 +853,10 @@ namespace dxvk {
+@@ -837,10 +855,10 @@ namespace dxvk {
        for (uint32_t i = 0; i < SamplerTypeCount; i++) {
          auto samplerType = static_cast<DxsoSamplerType>(i);
  
