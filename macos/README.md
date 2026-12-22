@@ -101,8 +101,11 @@ Direct3D 8, 10, 11 or OpenGL are not affected.
 does not have (`geometryShader`, `shaderCullDistance`), and a Direct3D 9 game then stops at its start. Gcenx's macOS build of
 DXVK is for Direct3D 10 and 11 only. `macos/build-dxvk.sh` builds the official v1.10.3 sources (commit
 `e4fd5e9e8d335e8a2c0814829207cbd421f7e40e`) with `macos/dxvk/dxvk-1.10.3-macos.patch`: those two features become optional
-(the Direct3D 9 part works without them), and each kind of texture gets its own slot, because MoltenVK 1.4.2 cannot
-translate shaders in which two kinds share one. The build has `d3d9.dll` only.
+(the Direct3D 9 part works without them), each kind of texture gets its own slot, because MoltenVK 1.4.2 cannot
+translate shaders in which two kinds share one, and the push constant size is no longer taken from the offset (the
+1.10.3 code has `pushConstSize = m_pushConstOffset` in two places, so a pixel shader with Shader Model 1 or 2 declared
+an empty range and its alpha test and fog constants never reached it on MoltenVK; in Call of Duty 2 the leaves stayed
+opaque polygons). The build has `d3d9.dll` only.
 
 **Why a second MoltenVK.** The MoltenVK 1.4.0 in the bundled Wine refuses the memory that Wine uses for 32-bit programs.
 The official MoltenVK 1.4.2 (`MoltenVK-macos.tar`, SHA-256
