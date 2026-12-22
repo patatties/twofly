@@ -102,6 +102,19 @@ handle() {
         rm -f "$file"
         return 1
     }
+    # beat <state> <text> <command...>: a long step (unpacking, wineboot) in the background, the status kept fresh meanwhile
+    # (TwoFly gives up on a run whose status is older than 20 s)
+    beat() {
+        local st="$1" tx="$2" p
+        shift 2
+        "$@" >>"$log" 2>&1 &
+        p=$!
+        while kill -0 "$p" 2>/dev/null; do
+            status "$st" "$tx" ""
+            sleep 2
+        done
+        wait "$p"
+    }
     while IFS= read -r line || [ -n "$line" ]; do
         line="${line%$'\r'}"
         key="${line%%=*}"
@@ -173,7 +186,7 @@ handle() {
     mkdir -p "$rt_root"
     local lock="$rt_root/.$rt_name-$rt_tag.lock" waited=0
     until mkdir "$lock" 2>/dev/null; do  # another start is getting the same runtime
-        [ "$waited" = 0 ] && status downloading "Waiting for the runtime download" ""
+        status downloading "Waiting for the runtime download" ""
         waited=$((waited + 1))
         # a lock of a helper that is gone (older than an hour) is stale
         if [ "$waited" -gt 3600 ] || [ -n "$(find "$lock" -maxdepth 0 -mmin +60 2>/dev/null)" ]; then rm -rf "$lock"; fi
@@ -193,15 +206,12 @@ handle() {
         say "run $id: downloading $rt_url ($rt_size bytes)"
         status downloading "Getting the Apple Silicon runtime (once)" "" 0
         /usr/bin/curl -fL --retry 3 --connect-timeout 20 -sS -o "$tmp" "$rt_url" >>"$log" 2>&1 &
-        local curl_pid=$! got pct last_pct=-1
+        local curl_pid=$! got pct
         while kill -0 "$curl_pid" 2>/dev/null; do
             got="$(stat -f %z "$tmp" 2>/dev/null || echo 0)"
             pct=$(( got * 100 / (rt_size > 0 ? rt_size : 1) ))
             [ "$pct" -gt 99 ] && pct=99
-            if [ "$pct" != "$last_pct" ]; then
-                status downloading "Getting the Apple Silicon runtime (once): $pct%" "" "$pct"
-                last_pct="$pct"
-            fi
+            status downloading "Getting the Apple Silicon runtime (once): $pct%" "" "$pct"
             sleep 1
         done
         wait "$curl_pid"
@@ -223,9 +233,8 @@ handle() {
             return 1
         fi
         say "run $id: SHA-256 ok ($sha), unpacking"
-        status unpacking "Unpacking the Apple Silicon runtime (once)" ""
         mkdir -p "$part"
-        if ! /usr/bin/tar -xf "$tmp" -C "$part" >>"$log" 2>&1 || [ ! -x "$part/$rt_wine" ]; then
+        if ! beat unpacking "Unpacking the Apple Silicon runtime (once)" /usr/bin/tar -xf "$tmp" -C "$part" || [ ! -x "$part/$rt_wine" ]; then
             rm -rf "$part" "$tmp"
             rmdir "$lock"
             fail "The Apple Silicon runtime could not be unpacked (see ~/Library/Logs/TwoFly/gamesmac.log)." "unpack failed or no $rt_wine"
@@ -248,13 +257,12 @@ handle() {
                 TMPDIR="${TMPDIR:-/tmp/}" LANG="${LANG:-en_US.UTF-8}" WINEPREFIX="$pfx" WINEDEBUG=fixme-all)
     [ -n "${__CF_USER_TEXT_ENCODING:-}" ] && base+=(__CF_USER_TEXT_ENCODING="$__CF_USER_TEXT_ENCODING")
     if [ ! -f "$pfx/.twofly-ready" ]; then
-        status setup "Setting up the Apple Silicon runtime (once)" ""
         say "run $id: creating the prefix $pfx"
         local t0
         t0=$(date +%s)
         mkdir -p "$pfx"
-        env -i "${base[@]}" "$wine" wineboot --init >>"$log" 2>&1
-        [ -x "$wineserver" ] && env -i "${base[@]}" "$wineserver" -w >>"$log" 2>&1
+        beat setup "Setting up the Apple Silicon runtime (once)" env -i "${base[@]}" "$wine" wineboot --init
+        [ -x "$wineserver" ] && beat setup "Setting up the Apple Silicon runtime (once)" env -i "${base[@]}" "$wineserver" -w
         if [ ! -f "$pfx/system.reg" ]; then
             fail "Windows could not be set up for the Apple Silicon runtime (see ~/Library/Logs/TwoFly/gamesmac.log)." "wineboot made no system.reg"
             return 1
