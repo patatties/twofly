@@ -31,6 +31,7 @@
 #include "fps.h"
 #include "gameupdate.h"
 #include "games.h"
+#include "gamesmac.h"
 #include "join.h"
 #include "mac.h"
 #include "modfolder.h"
@@ -89,6 +90,7 @@ constexpr UINT WM_FOLDER = WM_APP + 11;      // something changed in the games f
 constexpr UINT WM_SCANNED = WM_APP + 12;     // LPARAM Scanned*
 constexpr UINT WM_MODPLAN = WM_APP + 13;     // LPARAM ModPlan*
 constexpr UINT WM_MACDONE = WM_APP + 14;     // LPARAM MacDone* (the macOS helper answered a request)
+constexpr UINT WM_MACRUN = WM_APP + 15;      // LPARAM gamesmac::Update* (a game started through GamesMac)
 
 // Timers: 1 screenshot, 2 the running time, 3 repaint after a burst of rows, and for the games folder:
 constexpr UINT_PTR kTimerHourly = 4, kTimerFolder = 5, kTimerApply = 6, kTimerPlan = 7, kTimerTestPlay = 8,
@@ -150,6 +152,8 @@ ULONGLONG g_macMsgUntil = 0;
 
 std::wstring g_folder;
 std::vector<games::Game> g_games;
+// GamesMac (macOS only, gamesmac.h): the packages in GamesMac next to Games. A usable one is the route of its game's card.
+std::vector<gamesmac::Package> g_macs;
 std::map<int, int> g_gameUpdating;      // index into g_games -> percent of the update running for it
 std::map<int, std::string> g_gameUpdErr;  // index into g_games -> why its last update failed
 std::map<int, Action> g_gameOp;         // index into g_games -> what runs or failed: kUpdateGame, kModInstall, kModRemove
@@ -157,6 +161,7 @@ std::map<int, Action> g_gameOp;         // index into g_games -> what runs or fa
 struct Scanned {
     std::vector<games::Game> games;
     std::vector<std::wstring> busy;
+    std::vector<gamesmac::Package> macs;  // GamesMac, on a Mac
     bool ok = true, full = false, check = false;
 };
 rescan::Memory g_scanMemory;
@@ -224,8 +229,14 @@ struct Running {
     DWORD pid = 0;          // the process TwoFly started; fps.cpp follows it and the children it spawns
     bool playing = true;    // false: closed, but something of it is still open in the background
     bool hidden = false;    // the user took it off the bar
+    // GamesMac: started through the Mac helper (gamesmac.h) on another Wine; TwoFly cannot see its processes, the
+    // helper's status file says how it goes. starting: the helper is still getting the runtime or the prefix ready.
+    std::string macId;
+    bool starting = false;
+    std::wstring detail;    // the helper's line while it starts ("Getting the Apple Silicon runtime (once): 42%")
 };
 std::vector<Running> g_runs;
+unsigned g_lastRun = 0;                  // Running::id of the newest run
 std::atomic<bool> g_gameRunning{false};  // one is in the bar
 bool g_showFps = true;                   // discreet FPS counter over games started here (SETTINGS; twofly.ini showfps)
 
@@ -682,6 +693,40 @@ std::vector<int> AllGames() {
     return all;
 }
 
+// GamesMac: the package that runs this card on this Mac (nullptr = the Windows route, as before). exe: another
+// program of the card than its own exe ("" = the card's exe).
+const gamesmac::Package* MacRoute(int index, std::string* why = nullptr, const std::wstring& exe = L"") {
+    if (why) why->clear();
+    if (g_macs.empty() || index < 0 || index >= (int)g_games.size()) return nullptr;
+    return gamesmac::RouteFor(g_macs, exe.empty() ? g_games[index].exe : exe, why);
+}
+
+// One line per package and which route its card takes, at the start and whenever that changes.
+std::string g_macsLogged;
+void LogMacs() {
+    std::string text;
+    for (const auto& p : g_macs) {
+        text += gamesmac::Describe(p);
+        int card = -1;
+        for (size_t i = 0; i < g_games.size() && p.error.empty(); ++i)
+            if (_wcsicmp(g_games[i].exe.c_str(), p.exe.c_str()) == 0) card = (int)i;
+        std::string why;
+        if (!p.error.empty()) text += "\n  route: none";
+        else if (card < 0) text += "\n  route: none, " + util::N(p.exe) + " is not in the games folder";
+        else if (MacRoute(card, &why)) text += "\n  route: the card of " + util::N(g_games[card].name) + " starts it through GamesMac";
+        else text += "\n  route: " + util::N(g_games[card].name) + " keeps the Windows route: " + why;
+        text += "\n";
+    }
+    if (text == g_macsLogged) return;
+    g_macsLogged = text;
+    if (g_macs.empty()) util::Log("gamesmac: no packages in " + util::N(g_folder) + "\\GamesMac");
+    std::string line;
+    for (char c : text) {
+        if (c != '\n') line += c;
+        else util::Log("gamesmac: " + line), line.clear();
+    }
+}
+
 void LoadGames() {
     std::vector<std::wstring> busy;
     g_games = games::Scan(g_folder, &busy);
@@ -699,6 +744,10 @@ void LoadGames() {
         }
     }
     util::Log("games folder " + util::N(g_folder) + ": " + std::to_string(g_games.size()) + " exe(s)");
+    if (mac::Enabled()) {
+        g_macs = gamesmac::Scan(g_folder);
+        LogMacs();
+    }
     ReadVersionsAsync(AllGames(), true);
     if (!busy.empty()) SetTimer(g_wnd, kTimerFolder, 3000, nullptr);  // an exe is being copied: look again
 }
@@ -725,6 +774,7 @@ void Rescan(bool full, bool check = false) {
         s->full = full;
         s->check = check;
         s->games = games::Scan(folder, &s->busy, &s->ok);
+        if (mac::Enabled()) s->macs = gamesmac::Scan(folder);
         if (!PostMessageW(wnd, WM_SCANNED, 0, (LPARAM)s)) delete s;
     }).detach();
 }
@@ -787,6 +837,50 @@ std::string NotInstalled(const games::Profile* p) {
 // Starts a game and follows it, with the processes it starts (stubs that hand over to the real game): running.cpp.
 // TwoFly itself stays open and the Steam worker keeps running (see README).
 // exe: another program of the game's folder ("" = the game's own exe).
+void SaveScreenshot(const std::wstring& path, HWND dialog);
+
+// Background tests of GamesMac (TWOFLY_TESTMODE=1, TWOFLY_GAMESMAC_SHOTS=<path prefix>): a screenshot of the window at
+// every step of a run, <prefix>-<step>.bmp (requested, the helper's states, and the end).
+void MacShot(const std::string& step) {
+    const std::wstring prefix = Env(L"TWOFLY_GAMESMAC_SHOTS");
+    if (prefix.empty() || Env(L"TWOFLY_TESTMODE") != L"1") return;
+    SaveScreenshot(prefix + L"-" + W(step) + L".bmp", nullptr);
+}
+
+// GamesMac: the helper on the Mac side starts it on the package's runtime (gamesmac.h). Same arguments and the same bar
+// as the Windows route; the helper's status file stands in for the processes TwoFly cannot see.
+bool StartMacGame(int index, const games::Game& g, const gamesmac::Package& p, const std::wstring& args,
+                  const games::Env& env, const char* what) {
+    const std::string id = gamesmac::NewId();
+    std::string err;
+    const std::string req = gamesmac::Request(p, g_folder, g.exe, args, env, id, what, &err);
+    if (req.empty() || !gamesmac::Send(id, req)) {
+        g_status = "Starting " + util::N(g.name) + " on this Mac failed: " +
+                   (req.empty() ? err : std::string("TwoFly cannot write to its Mac helper"));
+        util::Log("gamesmac: " + g_status);
+        return false;
+    }
+    Running r;
+    r.id = ++g_lastRun;
+    r.game = index;
+    r.name = g.name;
+    r.what = what;
+    r.start = GetTickCount();
+    r.macId = id;
+    r.starting = true;
+    r.detail = L"Getting ready";
+    g_runs.push_back(r);
+    g_gameRunning = true;
+    g_status = std::string(what) + ": " + util::N(g.name);
+    LayoutControls();  // the bar under the tabs moves everything down
+    SetTimer(g_wnd, 2, 1000, nullptr);
+    util::Log(std::string(what) + ": " + util::N(g.name) + " #" + std::to_string(r.id) + " through GamesMac (" + p.runtime.name +
+              " " + p.runtime.tag + ", package " + p.version + ", run " + id + "): " + util::N(games::HidePasswords(args)));
+    gamesmac::Follow(id, r.id, g_wnd, WM_MACRUN);
+    MacShot("requested");
+    return true;
+}
+
 bool StartGame(int index, const std::wstring& args, const games::Env& env, const char* what, const std::wstring& exe = L"") {
     if (index < 0 || index >= (int)g_games.size()) return false;
     games::Game g = g_games[index];
@@ -810,6 +904,9 @@ bool StartGame(int index, const std::wstring& args, const games::Env& env, const
             return false;
         }
     }
+    std::string macWhy;  // GamesMac: this Mac runs the game on the runtime of its package
+    if (const gamesmac::Package* mac = MacRoute(index, &macWhy, g.exe)) return StartMacGame(index, g, *mac, args, env, what);
+    if (!macWhy.empty()) util::Log("gamesmac: " + util::N(g.name) + " takes the Windows route: " + macWhy);
     HANDLE job = Env(L"TWOFLY_TESTMODE") == L"1" && Env(L"TWOFLY_TEST_NOJOB") == L"1" ? nullptr : CreateJobObjectW(nullptr, nullptr);
     HANDLE h = games::Launch(g, args, env, job);
     if (!h) {
@@ -824,9 +921,8 @@ bool StartGame(int index, const std::wstring& args, const games::Env& env, const
     }
     g_status = std::string(what) + ": " + util::N(g.name);
     if (g.cloudOnly || g.partsOnline) g_status += "  - OneDrive downloads the game first, this can take a while";
-    static unsigned lastId = 0;
     Running r;
-    r.id = ++lastId;
+    r.id = ++g_lastRun;
     r.game = index;
     r.name = g.name;
     r.what = what;
@@ -840,6 +936,51 @@ bool StartGame(int index, const std::wstring& args, const games::Env& env, const
     util::Log(std::string(what) + ": " + util::N(g.name) + " #" + std::to_string(r.id));
     running::Follow(h, job, g.profile ? g.profile->id : "", g.plain != games::Plain::No, g.exe, g.name, g_wnd, WM_GAMESTATE, r.id);
     return true;
+}
+
+// GamesMac, at the start: a game that the Mac helper still runs (TwoFly was closed and opened again) goes back in the
+// bar, so UPDATE waits for it as for any running game.
+void AdoptMacRuns() {
+    for (const auto& live : gamesmac::LiveRuns()) {
+        if (std::any_of(g_runs.begin(), g_runs.end(), [&](const Running& x) { return x.macId == live.first; })) continue;
+        int index = -1;
+        const std::wstring rel = L"\\" + W(live.second);
+        for (size_t i = 0; i < g_games.size() && index < 0; ++i)
+            if (g_games[i].exe.size() > rel.size() &&
+                _wcsicmp(g_games[i].exe.c_str() + g_games[i].exe.size() - rel.size(), rel.c_str()) == 0)
+                index = (int)i;
+        if (index < 0) continue;
+        const gamesmac::Status s = gamesmac::ReadStatus(live.first);
+        Running r;
+        r.id = ++g_lastRun;
+        r.game = index;
+        r.name = g_games[index].name;
+        r.what = s.what.empty() ? "Playing" : s.what;
+        r.start = GetTickCount();
+        r.macId = live.first;
+        r.starting = s.state != "running";
+        r.detail = W(s.text);
+        g_runs.push_back(r);
+        g_gameRunning = true;
+        LayoutControls();
+        SetTimer(g_wnd, 2, 1000, nullptr);
+        util::Log("gamesmac: " + util::N(r.name) + " still runs on this Mac (run " + live.first + ", " + s.state +
+                  "): back in the bar as #" + std::to_string(r.id));
+        gamesmac::Follow(live.first, r.id, g_wnd, WM_MACRUN);
+    }
+}
+
+// GamesMac, at the start: a newer package from the latest release of its game (gamesmac::RefreshFromReleases), on a
+// thread. A newer one is used from the next PLAY: the folder is looked at again.
+void RefreshMacsAsync() {
+    if (g_macs.empty()) return;
+    if (Env(L"TWOFLY_NOUPDATE") == L"1" && Env(L"TWOFLY_TEST_GAMESMAC_URL").empty()) return;
+    const auto pkgs = g_macs;
+    const std::wstring root = g_folder;
+    HWND wnd = g_wnd;
+    std::thread([pkgs, root, wnd] {
+        if (gamesmac::RefreshFromReleases(pkgs, root)) PostMessageW(wnd, WM_FOLDER, 0, 0);
+    }).detach();
 }
 
 std::wstring Replace(std::wstring s, const std::wstring& from, const std::wstring& to) {
@@ -1113,6 +1254,16 @@ std::wstring Duration(DWORD ms) {
     return buf;
 }
 
+// The line in the bar under the tabs. GamesMac: while the Mac helper gets the runtime or the prefix ready, its own short
+// line (with the download's %) instead of what was started.
+std::wstring BarText(const Running& run, int count) {
+    std::wstring t = L"\x25B6  " + run.name + (run.starting ? L" is starting  ·  " : L" is running  ·  ") +
+                     (run.starting && !run.detail.empty() ? run.detail : W(run.what)) + L"  ·  " +
+                     Duration(GetTickCount() - run.start);
+    if (count > 1) t += L"  ·  " + std::to_wstring(count) + L" games";
+    return t;
+}
+
 void PaintBand(HDC dc, const RECT& cr) {
     RECT band = Rc(0, 0, cr.right, S(64));
     Fill(dc, band, kPanel);
@@ -1163,10 +1314,7 @@ void PaintBand(HDC dc, const RECT& cr) {
         RECT bar = Rc(0, S(66), cr.right, S(66) + S(36));
         Fill(dc, bar, RGB(18, 64, 40));
         Fill(dc, Rc(0, bar.bottom, cr.right, bar.bottom + S(1)), kGreen);
-        std::wstring t = L"\x25B6  " + run->name + L" is running  ·  " + W(run->what) + L"  ·  " +
-                         Duration(GetTickCount() - run->start);
-        if (count > 1) t += L"  ·  " + std::to_wstring(count) + L" games";
-        Text(dc, t, Rc(S(20), bar.top, cr.right - S(20), bar.bottom), g_fButton, kGreen,
+        Text(dc, BarText(*run, count), Rc(S(20), bar.top, cr.right - S(20), bar.bottom), g_fButton, kGreen,
              DT_LEFT | DT_VCENTER | DT_SINGLELINE);
         // In case TwoFly has it wrong: off the bar by hand. The game itself is left alone.
         const RECT hide = Rc(cr.right - S(20) - S(90), bar.top + S(7), cr.right - S(20), bar.bottom - S(7));
@@ -1546,7 +1694,7 @@ void PaintGameRow(HDC dc, int i, const RECT& r) {
     std::wstring ver;
     if (!g.localVersion.empty()) ver = L"v" + W(g.localVersion);
     if (!g.latestVersion.empty()) ver += (ver.empty() ? L"" : L"  ·  ") + (L"newest v" + W(g.latestVersion));
-    std::wstring info = g.file + L"  ·  " + SizeText(g.size + g.parts);
+    std::wstring info = g.file + L"  ·  " + SizeText(g.size + g.parts) + (MacRoute(i) ? L"  ·  Apple Silicon" : L"");
     if (!ver.empty()) info += L"  ·  " + ver;
     Text(dc, info, Rc(x, r.top + S(34), textRight, r.top + S(52)), g_fSmall, kMuted,
          DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
@@ -1655,7 +1803,9 @@ void PaintGames(HDC dc, const RECT& cr) {
             PaintPlainCard(dc, (int)i, x, y, right, r.bottom - S(12) - S(36));
             continue;
         }
-        Text(dc, g.file + L"  ·  " + SizeText(g.size + g.parts), Rc(x, y, right, y + S(18)), g_fSmall, kMuted);
+        // GamesMac: one small word says that PLAY starts it on the Mac's own runtime (no Rosetta).
+        Text(dc, g.file + L"  ·  " + SizeText(g.size + g.parts) + (MacRoute((int)i) ? L"  ·  Apple Silicon" : L""),
+             Rc(x, y, right, y + S(18)), g_fSmall, kMuted);
         y += S(20);
         std::wstring ver;
         if (!g.localVersion.empty()) ver = L"v" + W(g.localVersion);
@@ -3186,6 +3336,10 @@ void ApplyScan() {
     g_hostPick = moved(g_hostPick);
     g_formGame = formMoved ? g_hostPick : -1;  // the same form: what was typed there stays
     g_games = std::move(r.games);
+    if (mac::Enabled()) {
+        g_macs = std::move(s->macs);
+        LogMacs();  // only what changed
+    }
     if (r.changed) {
         g_hits.clear();  // they hold old indices; the repaint below makes new ones
         FillSettingsGames();
@@ -3514,7 +3668,15 @@ void SaveScreenshot(const std::wstring& path, HWND dialog = nullptr) {
     }
     if (g_macOn && !dialog && (g_screen == kHost || g_screen == kGames)) {  // CI on the Mac reads these
         const std::string note = g_screen == kHost ? MacReminder() : std::string();  // never on GAMES
-        util::WriteFile(path + L".txt", util::N(TabName(g_screen)) + "\n" + (note.empty() ? "" : "reminder|" + note + "\n"));
+        std::string dump = util::N(TabName(g_screen)) + "\n" + (note.empty() ? "" : "reminder|" + note + "\n");
+        // GamesMac: the bar and the route of each card (mac = PLAY goes through the Mac helper)
+        int count = 0;
+        if (const Running* run = Playing(&count)) dump += "bar|" + util::N(BarText(*run, count)) + "\n";
+        if (g_screen == kGames)
+            for (size_t i = 0; i < g_games.size(); ++i)
+                dump += "card|" + util::N(g_games[i].name) + "|" + (MacRoute((int)i) ? "mac" : "windows") + "|v" +
+                        g_games[i].localVersion + "\n";
+        util::WriteFile(path + L".txt", dump);
     }
     if (g_screen == kMac && !dialog) util::WriteFile(path + L".txt", mac::Dump(g_mac, g_mac.alive && !g_macBusy));
     SelectObject(m, old);
@@ -3938,6 +4100,44 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             InvalidateRect(h, nullptr, FALSE);
             return 0;
         }
+        case WM_MACRUN: {  // GamesMac: how a game started through the Mac helper goes (gamesmac::Follow)
+            std::unique_ptr<gamesmac::Update> u((gamesmac::Update*)lp);
+            auto r = std::find_if(g_runs.begin(), g_runs.end(), [&](const Running& x) { return x.id == u->run; });
+            if (r == g_runs.end()) return 0;
+            util::Log("gamesmac: " + util::N(r->name) + " #" + std::to_string(r->id) + " (run " + u->id + "): " + u->state +
+                      (u->text.empty() ? "" : ", " + u->text) + (u->message.empty() ? "" : ": " + u->message) +
+                      (u->state == "exited" ? ", exit code " + std::to_string(u->code) : ""));
+            if (u->state == "running") {
+                r->starting = false;
+                r->detail.clear();
+            } else if (!gamesmac::Final(u->state) && u->state != "gone") {
+                r->starting = true;
+                if (!u->text.empty()) r->detail = W(u->text);
+            } else {
+                const bool started = !r->starting;  // it got as far as running
+                const bool failed = u->state != "exited";
+                const std::wstring name = r->name;
+                r->playing = false;
+                AfterRun(*r);  // the bar, the Steam worker, the versions (the launcher may have updated itself)
+                g_runs.erase(std::find_if(g_runs.begin(), g_runs.end(), [&](const Running& x) { return x.id == u->run; }));
+                if (g_runs.empty()) {
+                    KillTimer(h, kTimerFps);
+                    fps::Hide();
+                }
+                if (failed && started) {  // the helper went away while the game ran: it may still be open
+                    g_status = "TwoFly lost track of " + util::N(name) + " (its Mac helper stopped): it may still be open";
+                } else if (failed) {
+                    const std::string why = u->message.empty() ? "see ~/Library/Logs/TwoFly/launcher.log" : u->message;
+                    g_status = util::N(name) + " did not start: " + why;
+                    if (Env(L"TWOFLY_TESTMODE") != L"1")
+                        MessageBoxW(g_wnd, (name + L" did not start on this Mac.\n\n" + W(why)).c_str(), L"TwoFly",
+                                    MB_OK | MB_ICONINFORMATION);
+                }
+            }
+            InvalidateRect(h, nullptr, FALSE);
+            MacShot(u->state);
+            return 0;
+        }
         case WM_GAMESTATE: {
             auto r = std::find_if(g_runs.begin(), g_runs.end(), [&](const Running& x) { return x.id == (unsigned)wp; });
             if (r == g_runs.end()) return 0;
@@ -4095,6 +4295,37 @@ int ModTest(const std::string& what, const std::wstring& part) {
     std::string out;
     auto line = [&out](const std::wstring& s) { out += util::N(s) + "\n"; };
     int code = 0;
+    if (what == "gamesmac") {  // GamesMac: the packages, the route of each card, and the requests its buttons would send
+        const std::wstring root = Env(L"TWOFLY_GAMES_DIR");
+        auto pkgs = gamesmac::Scan(root);
+        if (!Env(L"TWOFLY_TEST_GAMESMAC_URL").empty()) {  // a newer package from a (fake) release first
+            out += std::string("refresh\t") + (gamesmac::RefreshFromReleases(pkgs, root) ? "saved" : "none") + "\n";
+            pkgs = gamesmac::Scan(root);
+        }
+        for (const auto& p : pkgs) out += "package\t" + gamesmac::Describe(p) + "\n";
+        for (games::Game& g : games::Scan(root)) {
+            std::string why;
+            const gamesmac::Package* p = gamesmac::RouteFor(pkgs, g.exe, &why);
+            out += "card\t" + util::N(g.name) + "\t" + (p ? "mac" : "windows") + (why.empty() ? "" : "\t" + why) + "\n";
+            if (!p) continue;
+            auto request = [&](const char* label, const std::wstring& args, const games::Env& env) {
+                std::string err;
+                const std::string r = gamesmac::Request(*p, root, g.exe, args, env, "test", label, &err);
+                out += std::string("request ") + label + "\n" + (r.empty() ? "error=" + err + "\n" : r);
+            };
+            request("Playing", games::PlayArgs(g), {});
+            std::wstring args, exe, label;
+            games::Env env;
+            games::HostCommand(g, {{"net", L"lan"}, {"who", L"all"}, {"name", L"Mac Test"}, {"map", L"mp_toujane"},
+                                   {"type", L"tdm"}, {"max", L"16"}, {"pass", L"sec ret"}}, &args, &env);
+            request("Hosting", args, env);
+            if (games::AddressJoin(g, "192.168.1.20:28960", L"", &args, &env)) request("Joining", args, env);
+            if (g.profile && *g.profile->joinArgs) request("Joining (Steam)", Replace(g.profile->joinArgs, L"{lobby}", L"1234"), {});
+            if (games::Second(g, &exe, &args, &label, &env) && exe.empty()) request("Settings", args, env);
+        }
+        util::WriteFile(Env(L"TWOFLY_TEST_OUT"), out);
+        return 0;
+    }
     for (games::Game& g : games::Scan(Env(L"TWOFLY_GAMES_DIR"))) {
         if (!part.empty() && StrStrIW(g.exe.c_str(), part.c_str()) == nullptr) continue;
         games::ReadVersions(g);
@@ -4234,6 +4465,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
         g_mac = mac::Load();
         SetTimer(g_wnd, kTimerMac, 2000, nullptr);
         if (!Env(L"TWOFLY_MAC_TEST_ACTION").empty()) SetTimer(g_wnd, kTimerMacTest, 1500, nullptr);
+        AdoptMacRuns();      // GamesMac: a game that still runs on the Mac's own runtime
+        RefreshMacsAsync();  // GamesMac: newer packages from the games' releases
     }
     // New games appear by themselves: a watch on the folder, a look when TwoFly gets the focus, and every hour
     // also the versions. Tests: TWOFLY_RESCAN_SECONDS=<n> instead of an hour, TWOFLY_NOWATCH=1 for only that.

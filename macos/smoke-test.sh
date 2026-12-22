@@ -428,6 +428,111 @@ if [ "${TWOFLY_SMOKE_PREREQS:-}" = 1 ]; then
     cp "$sup2/prereqs.state" "$ev/prereqs-older-install.state" 2>/dev/null
 fi
 
+# --- GamesMac: a package next to Games starts its game on its own runtime, through the helper ----------------------
+# Only with an exe built from these sources. The runtime is the "test" one (a file:/// archive, accepted in test mode
+# only) with a fake wine that records how it was started; the game is Wine's notepad named CoD2Online.exe, so the card
+# is CoD2's. TWOFLY_TEST_PLAY presses PLAY; TwoFly's own screenshots (TWOFLY_GAMESMAC_SHOTS) show each step.
+if [ "${TWOFLY_SMOKE_PREREQS:-}" = 1 ]; then
+    note ""
+    note "--- GamesMac ---"
+    gm="$t/gamesmac"
+    gmgame="$gm/games/Games/CoD2 Online"
+    gmpkg="$gm/games/GamesMac/CoD2 Online"
+    mkdir -p "$gmgame" "$gmpkg" "$gm/rt/fake/bin" "$gm/profile/CoD2-Online" "$gm/data"
+    cp "$app/Contents/Resources/wine/lib/wine/i386-windows/notepad.exe" "$gmgame/CoD2Online.exe"
+    printf 'fake game data' >"$gmgame/CoD2Online.bin"
+    printf '0.2.28' >"$gm/profile/CoD2-Online/mod-version.txt"
+    rec="$gm/wine-calls.txt"
+    cat >"$gm/rt/fake/bin/wine" <<EOF
+#!/bin/bash
+# The smoke test's runtime: records how it is started. "wineboot" makes a prefix.
+if [ "\$1" = wineboot ]; then mkdir -p "\$WINEPREFIX/drive_c"; : >"\$WINEPREFIX/system.reg"; echo "wineboot \$*" >>"$rec"; exit 0; fi
+{
+    echo "start: \$*"
+    echo "cwd: \$(pwd)"
+    echo "WINEPREFIX=\${WINEPREFIX:-}"
+    echo "TWOFLY_MAC=\${TWOFLY_MAC:-}"
+    echo "MTLD3D_CONFIG=\${MTLD3D_CONFIG:-}"
+    echo "TWOFLY_COD2_SETTINGS=\${TWOFLY_COD2_SETTINGS:-}"
+    echo "WINEDLLOVERRIDES=\${WINEDLLOVERRIDES:-}"
+    echo "VK_ICD_FILENAMES=\${VK_ICD_FILENAMES:-}"
+    echo "DXVK_STATE_CACHE_PATH=\${DXVK_STATE_CACHE_PATH:-}"
+} >>"$rec"
+sleep 8
+exit 0
+EOF
+    printf '#!/bin/bash\nexit 0\n' >"$gm/rt/fake/bin/wineserver"
+    chmod 755 "$gm/rt/fake/bin/wine" "$gm/rt/fake/bin/wineserver"
+    tar -czf "$gm/fake-runtime.tar.gz" -C "$gm/rt" fake
+    gmsha="$(shasum -a 256 "$gm/fake-runtime.tar.gz" | cut -d' ' -f1)"
+    gmsize="$(stat -f %z "$gm/fake-runtime.tar.gz")"
+    gmarch=x86_64
+    [ "$(/usr/sbin/sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ] && gmarch=arm64
+    gm_manifest() {  # gm_manifest <min macOS>
+        cat >"$gmpkg/twofly.json" <<EOF
+{
+  "schema": 1, "type": "mac", "id": "call-of-duty-2", "title": "Call of Duty 2 Online", "version": "1.0.0",
+  "runtime": { "name": "test", "tag": "t1", "url": "file://$gm/fake-runtime.tar.gz", "sha256": "$gmsha", "size": $gmsize,
+               "min_macos": "$1", "arch": "$gmarch", "wine": "fake/bin/wine" },
+  "exe": "../../Games/CoD2 Online/CoD2Online.exe",
+  "args": ["--from-package"],
+  "env": { "TWOFLY_MAC": "1", "MTLD3D_CONFIG": "cursor.software=true" },
+  "settings": { "env": "TWOFLY_COD2_SETTINGS", "values": { "r_fullscreen": "0", "com_maxfps": "0" } }
+}
+EOF
+    }
+    gm_run() {  # gm_run <name> <seconds> [VAR=value ...]: one start through the launcher, with the GamesMac test folders
+        local name="$1" secs="$2" b
+        shift 2
+        (
+            for kv in "$@"; do export "$kv"; done
+            export TWOFLY_MAC_GAMES="$gm/games/Games" TWOFLY_TEST_DATA="$gm/data" TWOFLY_TEST_PROFILE_ROOT="$gm/profile" \
+                TWOFLY_TAB=games TWOFLY_SCREENSHOT="$ev/$name.bmp" TWOFLY_SCREENSHOT_SECONDS="$secs" TWOFLY_GAMESMAC_SHOTS="$ev/$name"
+            limit 400 "$app/Contents/MacOS/TwoFly"
+        ) >>"$ev/commands.log" 2>&1
+        for b in "$ev/$name"*.bmp; do [ -f "$b" ] && sips -s format png "$b" --out "${b%.bmp}.png" >/dev/null 2>&1; done
+        for b in "$ev/$name"*.bmp.txt; do [ -f "$b" ] && { note "      $(basename "$b"):"; sed 's/^/        /' "$b" | tee -a "$report" >/dev/null; }; done
+        return 0
+    }
+    gmlog="$ev/logs/gamesmac.log"
+    gmtwofly() { cat "$gm/data/logs/"*.log 2>/dev/null; }
+
+    check "GamesMac helper is in the bundle" test -x "$app/Contents/Resources/mac/gamesmac.sh"
+    # 1 A Mac that is too old for the package: the card keeps the Windows route, nothing is asked of the helper
+    gm_manifest 99.0
+    gm_run gamesmac-old 12
+    check "macOS older than the package: GAMES shows the CoD2 card on the Windows route" grep -q 'card|Call of Duty 2 Online|windows' "$ev/gamesmac-old.bmp.txt"
+    check "the log says why" eval 'gmtwofly | grep -q "keeps the Windows route: macOS .* is older than 99.0"'
+    check "launcher: GamesMac next to the games folder, as C:\\TwoFly\\GamesMac" eval 'grep -q "GamesMac: $gm/games/GamesMac" "$ev/logs/launcher.log" && [ -L "$t/support/prefix/drive_c/TwoFly/GamesMac" ]'
+    check "launcher: the helper started" grep -q 'gamesmac: helper for ' "$ev/logs/launcher.log"
+
+    # 2 PLAY on a Mac that fits: the runtime once (SHA-256 checked), its own prefix, the game with the package's settings
+    gm_manifest 11.0
+    : >"$rec"
+    gm_run gamesmac-play 40 TWOFLY_TEST_PLAY=CoD2Online
+    note "      wine-calls.txt:"
+    sed 's/^/        /' "$rec" | tee -a "$report" >/dev/null
+    check "PLAY went through GamesMac (TwoFly log)" eval 'gmtwofly | grep -q "through GamesMac (test t1, package 1.0.0"'
+    check "helper: runtime downloaded, SHA-256 checked, unpacked" eval 'grep -q "SHA-256 ok ($gmsha)" "$gmlog" && grep -q "runtime test t1 ready" "$gmlog" && [ -f "$t/support/runtimes/test-t1/.twofly-runtime" ]'
+    check "helper: its own prefix (prefix-test), with C:\\TwoFly\\Games -> the games folder" eval '[ -f "$t/support/prefix-test/.twofly-ready" ] && [ "$(readlink "$t/support/prefix-test/drive_c/TwoFly/Games")" = "$gm/games/Games" ]'
+    check "the game was started as C:\\TwoFly\\Games\\... with the package's and TwoFly's arguments" grep -qF 'start: C:\TwoFly\Games\CoD2 Online\CoD2Online.exe --from-package' "$rec"
+    check "...in the game's folder" grep -qF "cwd: $gmgame" "$rec"
+    check "...in the runtime's own prefix" grep -qF "WINEPREFIX=$t/support/prefix-test" "$rec"
+    check "...with the package's environment and dvar settings" eval 'grep -q "^TWOFLY_MAC=1$" "$rec" && grep -q "^MTLD3D_CONFIG=cursor.software=true$" "$rec" && grep -q "^TWOFLY_COD2_SETTINGS=r_fullscreen=0 com_maxfps=0$" "$rec"'
+    check "...and nothing of TwoFly's own Wine (DLL overrides, MoltenVK, DXVK)" eval 'grep -q "^WINEDLLOVERRIDES=$" "$rec" && grep -q "^VK_ICD_FILENAMES=$" "$rec" && grep -q "^DXVK_STATE_CACHE_PATH=$" "$rec"'
+    check "the bar while it runs (TwoFly's screenshot)" grep -q 'bar|.*Call of Duty 2 Online is running' "$ev/gamesmac-play-running.bmp.txt"
+    check "status back after the game: exited with 0, no bar, one CoD2 card on the GamesMac route" eval 'gmtwofly | grep -q "exited, exit code 0" && ! grep -q "^bar|" "$ev/gamesmac-play.bmp.txt" && [ "$(grep -c "^card|Call of Duty 2 Online|mac|v0.2.28" "$ev/gamesmac-play.bmp.txt")" = 1 ]'
+
+    # 3 The second PLAY: the runtime and the prefix are kept
+    gm_run gamesmac-again 30 TWOFLY_TEST_PLAY=CoD2Online
+    check "second PLAY: the runtime is not downloaded again, the prefix not made again" eval '[ "$(grep -c "downloading file://" "$gmlog")" = 1 ] && [ "$(grep -c "creating the prefix" "$gmlog")" = 1 ] && [ "$(grep -c "^start: " "$rec")" = 2 ]'
+    sleep 3
+    check "the helper stops when TwoFly and the game are gone" eval '[ ! -f "$t/support/gamesmac/helper.pid" ] && grep -q "helper stopped" "$gmlog"'
+    cp "$gmpkg/twofly.json" "$ev/gamesmac-package.json"
+    cp "$rec" "$ev/gamesmac-wine-calls.txt"
+    cp "$t/support/gamesmac/runs/"*.status "$ev/" 2>/dev/null
+fi
+
 # --- Without a window: Wine itself in the same prefix -------------------------------------------------------------
 wine="$app/Contents/Resources/wine/bin/wine"
 out="$(WINEPREFIX="$t/support/prefix" WINEDEBUG=-all limit 120 "$wine" cmd /c echo twofly-smoke-ok 2>>"$ev/commands.log" | tr -d '\r')"

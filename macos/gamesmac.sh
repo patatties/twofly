@@ -1,0 +1,359 @@
+#!/bin/bash
+# GamesMac helper of TwoFly.app (macOS): runs the games of the GamesMac packages on their own Wine runtime.
+#
+# A GamesMac package (GamesMac/<name>/twofly.json next to the Games folder, "type": "mac") says on which runtime one of the
+# Windows games in Games runs on a Mac: CoD2 Online on Mach9 (arm64 Wine + FEX + mtld3d, no Rosetta). TwoFly.exe runs in
+# the Rosetta Wine of this app and cannot start a native Wine itself, so it writes a launch request into the bridge folder
+# and this helper, started by TwoFly.sh next to TwoFly.exe, does the rest:
+#   - the runtime: downloaded once into <support>/runtimes/<name>-<tag>/ (size and SHA-256 checked, unpacked with tar,
+#     which keeps the permissions and the runtime's own code signature; nothing in it is changed);
+#   - its own Wine prefix <support>/prefix-<name>, made on first use, with C:\TwoFly\Games -> the games folder, so the game
+#     has the same Windows path as on the Rosetta route; Documents is the Mac's own (Wine maps it), so My Games, the
+#     settings, the saves and the logs are the same as on the Rosetta route;
+#   - the game: started with the package's environment and TwoFly's arguments, followed until the runtime's wineserver of
+#     that prefix has ended (a stub may hand over to the real game), and the state written to runs/<id>.status.
+#
+#   gamesmac.sh serve <owner pid>     the loop TwoFly.sh starts; it ends when no owner is left and no game runs
+#   gamesmac.sh handle <id>           one request (the loop runs this in the background)
+#
+# Environment: TWOFLY_MAC_SUPPORT (support folder), TWOFLY_MAC_LOGS (log folder), TWOFLY_GAMESMAC_GAMES (the games folder,
+# C:\TwoFly\Games of TwoFly.exe), TWOFLY_TESTMODE=1 (allows the "test" runtime: a file:/// archive, for the smoke test).
+# The bridge folder <support>/gamesmac (TWOFLY_GAMESMAC_DIR for TwoFly.exe) and the request and status files:
+# macos/README.md, "GamesMac". macOS /bin/bash 3.2: no associative arrays.
+
+set -u
+
+support="${TWOFLY_MAC_SUPPORT:-$HOME/Library/Application Support/TwoFly}"
+logs="${TWOFLY_MAC_LOGS:-$HOME/Library/Logs/TwoFly}"
+games="${TWOFLY_GAMESMAC_GAMES:-}"
+bridge="$support/gamesmac"
+log="$logs/gamesmac.log"
+mkdir -p "$logs" "$bridge/requests" "$bridge/runs" "$bridge/owners" 2>/dev/null
+if [ -f "$log" ] && [ "$(stat -f %z "$log" 2>/dev/null || echo 0)" -gt 2097152 ]; then mv -f "$log" "$log.old"; fi
+say() { printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >>"$log"; }
+
+# Runtimes TwoFly knows and where they may come from (as gamesmac.cpp): a new runtime needs a new TwoFly, a new tag of
+# a known one only a new package.
+runtime_source() {  # <name> -> URL prefix; "" = unknown
+    case "$1" in
+        mach9) printf '%s' 'https://github.com/athei/mach9/releases/download/' ;;
+        test) [ "${TWOFLY_TESTMODE:-}" = 1 ] && printf '%s' 'file:///' ;;
+    esac
+}
+
+# Variables a package may not set (as gamesmac.cpp).
+env_allowed() {
+    case "$1" in
+        '' | [0-9]* | *[!A-Za-z0-9_]*) return 1 ;;
+    esac
+    local up
+    up="$(printf '%s' "$1" | tr '[:lower:]' '[:upper:]')"
+    case "$up" in
+        WINEPREFIX | WINESERVER | WINELOADER | WINEDLLPATH | WINEARCH | WINEUSERNAME | PATH | HOME | USER | LOGNAME | SHELL | \
+            TMPDIR | IFS | ENV | BASH_ENV | CDPATH | PS4 | SHELLOPTS | BASHOPTS | DYLD_* | LD_* | BASH_FUNC*) return 1 ;;
+    esac
+    return 0
+}
+
+# "27.2" >= "27": 0 (true) or 1.
+version_at_least() {
+    local have="$1" need="$2" a b i
+    for i in 1 2 3; do
+        a="$(printf '%s' "$have" | cut -d. -f"$i")"
+        b="$(printf '%s' "$need" | cut -d. -f"$i")"
+        a="${a:-0}"
+        b="${b:-0}"
+        case "$a$b" in *[!0-9]*) return 1 ;; esac
+        [ "$a" -gt "$b" ] && return 0
+        [ "$a" -lt "$b" ] && return 1
+    done
+    return 0
+}
+
+this_arch() { if [ "$(/usr/sbin/sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ]; then echo arm64; else echo x86_64; fi; }
+
+# --- One request ---------------------------------------------------------------------------------------------------
+handle() {
+    local id="$1"
+    case "$id" in '' | *[!A-Za-z0-9._-]*) say "request with an unusable id ignored"; return 1 ;; esac
+    local file="$bridge/requests/$id.taken"
+    local status_file="$bridge/runs/$id.status"
+    local package="" title="" what="" game="" rt_name="" rt_tag="" rt_url="" rt_sha="" rt_size="" rt_min="" rt_arch="" rt_wine=""
+    local args=() envs=() bad="" line key value gpid=""
+    # status <state> <text> <message> [progress] [code]: one value per line, replaced in one step
+    status() {
+        local tmp="$status_file.tmp"
+        {
+            printf 'state=%s\n' "$1"
+            printf 'text=%s\n' "$(printf '%s' "$2" | tr -d '\r\n')"
+            printf 'message=%s\n' "$(printf '%s' "$3" | tr -d '\r\n')"
+            printf 'progress=%s\n' "${4:--1}"
+            printf 'code=%s\n' "${5:-0}"
+            printf 'updated=%s\n' "$(date +%s)"
+            printf 'game=%s\n' "$game"
+            printf 'title=%s\n' "$title"
+            printf 'what=%s\n' "$what"
+            printf 'pid=%s\n' "$gpid"
+        } >"$tmp" && mv -f "$tmp" "$status_file"
+    }
+    fail() {  # fail <message for the player> <for the log>
+        say "run $id ($package): failed: ${2:-$1}"
+        status failed "" "$1"
+        rm -f "$file"
+        return 1
+    }
+    while IFS= read -r line || [ -n "$line" ]; do
+        line="${line%$'\r'}"
+        key="${line%%=*}"
+        value="${line#*=}"
+        [ "$key" = "$line" ] && continue
+        case "$key" in
+            version) [ "$value" = 1 ] || bad="request version $value" ;;
+            package) package="$value" ;;
+            title) title="$value" ;;
+            what) what="$value" ;;
+            game) game="$value" ;;
+            arg) args+=("$value") ;;
+            env) envs+=("$value") ;;
+            runtime.name) rt_name="$value" ;;
+            runtime.tag) rt_tag="$value" ;;
+            runtime.url) rt_url="$value" ;;
+            runtime.sha256) rt_sha="$(printf '%s' "$value" | tr '[:upper:]' '[:lower:]')" ;;
+            runtime.size) rt_size="$value" ;;
+            runtime.min_macos) rt_min="$value" ;;
+            runtime.arch) rt_arch="$value" ;;
+            runtime.wine) rt_wine="$value" ;;
+        esac
+    done <"$file"
+    status preparing "Getting ready" ""
+    say "run $id: $what $title ($package): game $game, runtime $rt_name $rt_tag, ${#args[@]} argument(s), ${#envs[@]} variable(s)"
+
+    # The request comes from a Windows program: check it as gamesmac.cpp checks the manifest.
+    [ -z "$bad" ] || { fail "TwoFly sent a request this helper does not know. Update TwoFly." "$bad"; return 1; }
+    local prefix_ok
+    prefix_ok="$(runtime_source "$rt_name")"
+    [ -n "$prefix_ok" ] || { fail "This TwoFly.app does not know the runtime \"$rt_name\". Update TwoFly." "unknown runtime $rt_name"; return 1; }
+    case "$rt_url" in "$prefix_ok"*) ;; *) fail "The runtime of this game comes from a place TwoFly does not trust." "url $rt_url"; return 1 ;; esac
+    case "$rt_url" in *[[:space:]]*) fail "The runtime address is not usable." "url $rt_url"; return 1 ;; esac
+    case "$rt_tag" in '' | *[!A-Za-z0-9._-]*) fail "The runtime tag is not usable." "tag $rt_tag"; return 1 ;; esac
+    case "$rt_sha" in *[!0-9a-f]* | '') fail "The runtime checksum is not usable." "sha $rt_sha"; return 1 ;; esac
+    [ "${#rt_sha}" = 64 ] || { fail "The runtime checksum is not usable." "sha $rt_sha"; return 1; }
+    case "$rt_size" in '' | *[!0-9]*) fail "The runtime size is not usable." "size $rt_size"; return 1 ;; esac
+    case "/$rt_wine/" in '//' | *'/../'* | '///'*) fail "The runtime's wine path is not usable." "wine $rt_wine"; return 1 ;; esac
+    case "$rt_wine" in /* | *[!A-Za-z0-9._/-]*) fail "The runtime's wine path is not usable." "wine $rt_wine"; return 1 ;; esac
+
+    # The game: Games\<folder>\...\<name>.exe inside the games folder of this TwoFly.app.
+    local rel="${game//\\//}" sub
+    case "$rel" in Games/*) sub="${rel#Games/}" ;; *) fail "The game is not in TwoFly's games folder." "game $game"; return 1 ;; esac
+    case "/$sub/" in *'/../'* | *'/./'* | *'//'*) fail "The game is not in TwoFly's games folder." "game $game"; return 1 ;; esac
+    case "$sub" in *.[eE][xX][eE]) ;; *) fail "The game is not an .exe." "game $game"; return 1 ;; esac
+    [ -n "$games" ] && [ -d "$games" ] || { fail "TwoFly's games folder is not there." "games folder '$games'"; return 1; }
+    local exe_unix="$games/$sub"
+    [ -f "$exe_unix" ] || { fail "The game was not found: $rel" "no $exe_unix"; return 1; }
+    local e name
+    for e in ${envs[@]+"${envs[@]}"}; do
+        name="${e%%=*}"
+        env_allowed "$name" || { fail "The game's settings set $name, which TwoFly does not allow." "env $name"; return 1; }
+    done
+
+    # This Mac.
+    local os arch
+    os="$(sw_vers -productVersion 2>/dev/null)"
+    arch="$(this_arch)"
+    if [ "$rt_arch" != "$arch" ]; then
+        fail "This runtime needs a Mac with $([ "$rt_arch" = arm64 ] && echo 'Apple Silicon' || echo "$rt_arch")." "arch $arch, runtime $rt_arch"
+        return 1
+    fi
+    version_at_least "$os" "$rt_min" || { fail "This needs macOS $rt_min or newer; this Mac has macOS $os." "macOS $os < $rt_min"; return 1; }
+    rm -f "$file"
+
+    # --- The runtime, once -----------------------------------------------------------------------------------------
+    local rt_root="$support/runtimes" rt_dir="$support/runtimes/$rt_name-$rt_tag"
+    local wine="$rt_dir/$rt_wine"
+    mkdir -p "$rt_root"
+    local lock="$rt_root/.$rt_name-$rt_tag.lock" waited=0
+    until mkdir "$lock" 2>/dev/null; do  # another start is getting the same runtime
+        [ "$waited" = 0 ] && status downloading "Waiting for the runtime download" ""
+        waited=$((waited + 1))
+        # a lock of a helper that is gone (older than an hour) is stale
+        if [ "$waited" -gt 3600 ] || [ -n "$(find "$lock" -maxdepth 0 -mmin +60 2>/dev/null)" ]; then rm -rf "$lock"; fi
+        sleep 1
+    done
+    if [ ! -x "$wine" ] || [ "$(cat "$rt_dir/.twofly-runtime" 2>/dev/null)" != "$rt_name $rt_tag $rt_sha" ]; then
+        local need_kb free_kb
+        need_kb=$(( rt_size / 1024 * 10 + 400000 ))  # unpacked about 8x the archive, plus the prefix
+        free_kb="$(df -Pk "$rt_root" 2>/dev/null | awk 'NR == 2 { print $4 }')"
+        if [ -n "$free_kb" ] && [ "$free_kb" -lt "$need_kb" ]; then
+            rmdir "$lock"
+            fail "Not enough free disk space for the Apple Silicon runtime (about $(( need_kb / 1024 / 1024 + 1 )) GB needed)." "free ${free_kb} KB, need ${need_kb} KB"
+            return 1
+        fi
+        local tmp="$rt_root/.$rt_name-$rt_tag.download" part="$rt_dir.partial"
+        rm -rf "$tmp" "$part"
+        say "run $id: downloading $rt_url ($rt_size bytes)"
+        status downloading "Getting the Apple Silicon runtime (once)" "" 0
+        /usr/bin/curl -fL --retry 3 --connect-timeout 20 -sS -o "$tmp" "$rt_url" >>"$log" 2>&1 &
+        local curl_pid=$! got pct last_pct=-1
+        while kill -0 "$curl_pid" 2>/dev/null; do
+            got="$(stat -f %z "$tmp" 2>/dev/null || echo 0)"
+            pct=$(( got * 100 / (rt_size > 0 ? rt_size : 1) ))
+            [ "$pct" -gt 99 ] && pct=99
+            if [ "$pct" != "$last_pct" ]; then
+                status downloading "Getting the Apple Silicon runtime (once): $pct%" "" "$pct"
+                last_pct="$pct"
+            fi
+            sleep 1
+        done
+        wait "$curl_pid"
+        local curl_code=$?
+        got="$(stat -f %z "$tmp" 2>/dev/null || echo 0)"
+        if [ "$curl_code" != 0 ] || [ "$got" != "$rt_size" ]; then
+            rm -f "$tmp"
+            rmdir "$lock"
+            fail "The Apple Silicon runtime could not be downloaded. Check the internet connection and press PLAY again." \
+                "download: curl exit $curl_code, $got of $rt_size bytes"
+            return 1
+        fi
+        local sha
+        sha="$(shasum -a 256 "$tmp" | cut -d' ' -f1)"
+        if [ "$sha" != "$rt_sha" ]; then
+            rm -f "$tmp"
+            rmdir "$lock"
+            fail "The downloaded runtime did not match its checksum. Press PLAY again to download it again." "SHA-256 $sha, expected $rt_sha"
+            return 1
+        fi
+        say "run $id: SHA-256 ok ($sha), unpacking"
+        status unpacking "Unpacking the Apple Silicon runtime (once)" ""
+        mkdir -p "$part"
+        if ! /usr/bin/tar -xf "$tmp" -C "$part" >>"$log" 2>&1 || [ ! -x "$part/$rt_wine" ]; then
+            rm -rf "$part" "$tmp"
+            rmdir "$lock"
+            fail "The Apple Silicon runtime could not be unpacked (see ~/Library/Logs/TwoFly/gamesmac.log)." "unpack failed or no $rt_wine"
+            return 1
+        fi
+        rm -f "$tmp"
+        printf '%s %s %s\n' "$rt_name" "$rt_tag" "$rt_sha" >"$part/.twofly-runtime"
+        rm -rf "$rt_dir"
+        mv "$part" "$rt_dir"
+        say "run $id: runtime $rt_name $rt_tag ready in $rt_dir"
+    fi
+    rmdir "$lock" 2>/dev/null
+
+    # --- Its own prefix, once ----------------------------------------------------------------------------------------
+    local pfx="$support/prefix-$rt_name"
+    local wineserver
+    wineserver="$(dirname "$wine")/wineserver"
+    # The game's environment: the Mac's basics, the prefix, then the package's variables and TwoFly's (they win).
+    local base=(HOME="$HOME" USER="${USER:-$(id -un)}" LOGNAME="${LOGNAME:-$(id -un)}" PATH=/usr/bin:/bin:/usr/sbin:/sbin
+                TMPDIR="${TMPDIR:-/tmp/}" LANG="${LANG:-en_US.UTF-8}" WINEPREFIX="$pfx" WINEDEBUG=fixme-all)
+    [ -n "${__CF_USER_TEXT_ENCODING:-}" ] && base+=(__CF_USER_TEXT_ENCODING="$__CF_USER_TEXT_ENCODING")
+    if [ ! -f "$pfx/.twofly-ready" ]; then
+        status setup "Setting up the Apple Silicon runtime (once)" ""
+        say "run $id: creating the prefix $pfx"
+        local t0
+        t0=$(date +%s)
+        mkdir -p "$pfx"
+        env -i "${base[@]}" "$wine" wineboot --init >>"$log" 2>&1
+        [ -x "$wineserver" ] && env -i "${base[@]}" "$wineserver" -w >>"$log" 2>&1
+        if [ ! -f "$pfx/system.reg" ]; then
+            fail "Windows could not be set up for the Apple Silicon runtime (see ~/Library/Logs/TwoFly/gamesmac.log)." "wineboot made no system.reg"
+            return 1
+        fi
+        touch "$pfx/.twofly-ready"
+        say "run $id: prefix ready in $(( $(date +%s) - t0 )) s"
+    fi
+    # C:\TwoFly\Games -> the games folder (a real folder that is already there is left alone)
+    mkdir -p "$pfx/drive_c/TwoFly"
+    if [ -L "$pfx/drive_c/TwoFly/Games" ] || [ ! -e "$pfx/drive_c/TwoFly/Games" ]; then
+        ln -sfn "$games" "$pfx/drive_c/TwoFly/Games"
+    fi
+
+    # --- The game ----------------------------------------------------------------------------------------------------
+    local game_log="$logs/gamesmac-$package.log"
+    [ -f "$game_log" ] && mv -f "$game_log" "$game_log.old"
+    local win_exe="C:\\TwoFly\\$game"
+    status starting "Starting" ""
+    say "run $id: starting $win_exe ${args[*]:-} (output in $game_log)"
+    local t_start
+    t_start=$(date +%s)
+    (
+        cd "$(dirname "$exe_unix")" || exit 1
+        exec env -i "${base[@]}" ${envs[@]+"${envs[@]}"} "$wine" "$win_exe" ${args[@]+"${args[@]}"}
+    ) >>"$game_log" 2>&1 &
+    gpid=$!
+    status running "" ""
+    while kill -0 "$gpid" 2>/dev/null; do
+        sleep 3
+        kill -0 "$gpid" 2>/dev/null && status running "" ""
+    done
+    wait "$gpid"
+    local code=$?
+    local secs=$(( $(date +%s) - t_start ))
+    say "run $id: $win_exe ended with $code after $secs s; waiting for the rest of its Wine session"
+    # A stub may have handed over to the real game: the session ends with the last Windows program in this prefix.
+    if [ -x "$wineserver" ]; then
+        env -i "${base[@]}" "$wineserver" -w >/dev/null 2>&1 &
+        local wpid=$!
+        while kill -0 "$wpid" 2>/dev/null; do
+            status running "" ""
+            sleep 3
+        done
+        wait "$wpid"
+    fi
+    secs=$(( $(date +%s) - t_start ))
+    if [ "$code" != 0 ] && [ "$secs" -lt 10 ]; then
+        say "run $id: failed: the game stopped right after the start (exit code $code)"
+        status failed "" "The game stopped right after the start (exit code $code). See ~/Library/Logs/TwoFly/gamesmac-$package.log" -1 "$code"
+        return 1
+    fi
+    say "run $id: exited with $code after $secs s"
+    status exited "" "" -1 "$code"
+    return 0
+}
+
+# --- The loop TwoFly.sh starts ---------------------------------------------------------------------------------------
+serve() {
+    local owner="$1"
+    : >"$bridge/owners/$owner"
+    local other
+    other="$(cat "$bridge/helper.pid" 2>/dev/null)"
+    if [ -n "$other" ] && [ "$other" != "$$" ] && kill -0 "$other" 2>/dev/null; then
+        say "helper $other already serves $bridge; it serves TwoFly.sh $owner too"
+        return 0
+    fi
+    printf '%s\n' "$$" >"$bridge/helper.pid"
+    say "helper started (pid $$) for TwoFly.sh $owner: games folder $games"
+    # old status files (a week) go
+    find "$bridge/runs" -name '*.status' -mtime +7 -delete 2>/dev/null
+    local req id o pid alive_owner
+    while :; do
+        date +%s >"$bridge/alive.tmp" && mv -f "$bridge/alive.tmp" "$bridge/alive"
+        for req in "$bridge"/requests/*.req; do
+            [ -f "$req" ] || continue
+            id="$(basename "$req" .req)"
+            mv -f "$req" "$bridge/requests/$id.taken" 2>/dev/null || continue
+            /bin/bash "$0" handle "$id" </dev/null >/dev/null 2>&1 &
+        done
+        alive_owner=0
+        for o in "$bridge"/owners/*; do
+            [ -f "$o" ] || continue
+            pid="$(basename "$o")"
+            if kill -0 "$pid" 2>/dev/null; then alive_owner=1; else rm -f "$o"; fi
+        done
+        if [ "$alive_owner" = 0 ] && [ -z "$(jobs -rp)" ]; then
+            rm -f "$bridge/helper.pid" "$bridge/alive"
+            # one more look: a TwoFly.sh that came just now
+            for o in "$bridge"/owners/*; do [ -f "$o" ] && kill -0 "$(basename "$o")" 2>/dev/null && alive_owner=1; done
+            [ "$alive_owner" = 0 ] && break
+            printf '%s\n' "$$" >"$bridge/helper.pid"
+        fi
+        sleep 1
+    done
+    say "helper stopped (no TwoFly and no game left)"
+}
+
+case "${1:-}" in
+    serve) serve "${2:-$PPID}" ;;
+    handle) handle "${2:-}" ;;
+    *) echo "usage: gamesmac.sh serve <owner pid> | handle <id>" >&2; exit 2 ;;
+esac

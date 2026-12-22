@@ -40,4 +40,8 @@ std::string FeedbackUrl();    // "" = use the built-in webhook
 
 std::string Sha256Hex(const std::string& data);
 
+// GET of a full http(s) URL with the updater's short time-outs (3 s), following redirects. GamesMac (gamesmac.cpp) fetches
+// the newest Mac package of a game with it.
+bool HttpGetUrl(const std::wstring& url, std::string* body, size_t maxBytes);
+
 }  // namespace update

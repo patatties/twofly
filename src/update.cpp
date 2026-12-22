@@ -341,6 +341,8 @@ std::string Sha256Hex(const std::string& data) {
     return std::string(hex, 64);
 }
 
+bool HttpGetUrl(const std::wstring& url, std::string* body, size_t maxBytes) { return HttpGet(url, body, maxBytes); }
+
 void CleanupOld() {
     std::wstring exe = util::ExePath();
     DeleteFileW((exe + L".old").c_str());

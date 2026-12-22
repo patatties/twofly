@@ -127,6 +127,8 @@ cp "$here/NOTICE" "$app/Contents/Resources/NOTICE"
 mkdir -p "$app/Contents/Resources/mac"
 cp "$here/macprereqs.sh" "$app/Contents/Resources/mac/macprereqs.sh"
 chmod 755 "$app/Contents/Resources/mac/macprereqs.sh"
+cp "$here/gamesmac.sh" "$app/Contents/Resources/mac/gamesmac.sh"  # GamesMac: games on their own runtime (README)
+chmod 755 "$app/Contents/Resources/mac/gamesmac.sh"
 dx="$app/Contents/Resources/dxvk"
 mkdir -p "$dx/x32" "$dx/x64"
 cp "$dxvk_dir/x32/d3d9.dll" "$dx/x32/d3d9.dll"
