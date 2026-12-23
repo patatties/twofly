@@ -21,7 +21,13 @@ $root = Join-Path $repo 'build\gamesmac-test'
 if (Test-Path $root) { Remove-Item $root -Recurse -Force }
 $top = New-Item -ItemType Directory -Force "$root\games"                    # TwoFly's folder: Games and GamesMac
 $gameDir = New-Item -ItemType Directory -Force "$top\Games\CoD2 Online"
-$pkgDir = New-Item -ItemType Directory -Force "$top\GamesMac\CoD2 Online"
+# The Mac app as cod2-online ships it (GamesMac\Call of Duty 2.app, its manifest in Contents\Resources), plus a package folder
+# (GamesMac\<name>\twofly.json) of another game and a folder without a manifest: both must be harmless.
+$appDir = New-Item -ItemType Directory -Force "$top\GamesMac\Call of Duty 2.app"
+$pkgDir = New-Item -ItemType Directory -Force "$appDir\Contents\Resources"
+New-Item -ItemType Directory -Force "$appDir\Contents\MacOS" | Out-Null
+[IO.File]::WriteAllText("$appDir\Contents\MacOS\Call of Duty 2", "#!/bin/bash`n")
+New-Item -ItemType Directory -Force "$top\GamesMac\Empty" | Out-Null
 $data = New-Item -ItemType Directory -Force "$root\data"
 $profileRoot = New-Item -ItemType Directory -Force "$root\profile"
 $bridge = New-Item -ItemType Directory -Force "$root\bridge"
@@ -41,7 +47,7 @@ Save "$gameDir\CoD2Online.bin.001" 'fake game data 2'
 New-Item -ItemType Directory -Force "$profileRoot\CoD2-Online" | Out-Null
 Save "$profileRoot\CoD2-Online\mod-version.txt" '0.2.27'
 
-# The package as cod2-online ships it (mac\GamesMac\CoD2 Online\twofly.json), with an mtld3d option to see it pass.
+# The manifest as cod2-online ships it (mac\app\twofly.json), with an mtld3d option to see it pass.
 $manifest = @'
 {
   "schema": 1,
@@ -67,7 +73,6 @@ $manifest = @'
 }
 '@
 Save "$pkgDir\twofly.json" $manifest
-Save "$pkgDir\README.txt" 'test'
 
 $base = @{ TWOFLY_TESTMODE = '1'; TWOFLY_TEST_DATA = "$data"; TWOFLY_NOUPDATE = '1'; TWOFLY_NOWATCH = '1'; TWOFLY_TEST_API = 'http://127.0.0.1:9'
            TWOFLY_GAMES_DIR = "$top"; TWOFLY_TEST_PROFILE_ROOT = "$profileRoot"; TWOFLY_MAC = '1'; TWOFLY_MAC_DIR = "$macDir"
@@ -103,7 +108,7 @@ function Req($lines, $label) {  # the lines of one request block
 Alive
 $r = ModTest
 Write-Host ($r -join "`n")
-Check (($r -join "`n") -match "package`tCoD2 Online: Call of Duty 2 Online 1\.0\.0 \(folder\), runtime mach9 v0\.8\.1 \(arm64, macOS 27\.0\+\), game \.\./\.\./Games/CoD2 Online/CoD2Online\.exe") 'package read: title, version, runtime, game'
+Check (($r -join "`n") -match "package`tCall of Duty 2\.app: Call of Duty 2 Online 1\.0\.0 \(folder\), runtime mach9 v0\.8\.1 \(arm64, macOS 27\.0\+\), game \.\./\.\./Games/CoD2 Online/CoD2Online\.exe") 'package read: title, version, runtime, game'
 Check ((Card $r) -eq "card`tCall of Duty 2 Online`tmac") 'Apple Silicon, macOS 27.2, helper alive: the CoD2 card goes through GamesMac (one card)'
 $play = Req $r 'Playing'
 Check ($play -contains 'version=1' -and $play -contains 'what=Playing' -and $play -contains 'package=call-of-duty-2') 'PLAY request: version, what, package'
@@ -295,6 +300,17 @@ while ((Get-Date) -lt $end) {
     $log = Get-Content "$data\logs\*.log" -Raw
     Check ($log -match 'Playing: Call of Duty 2 Online #\d+ through GamesMac \(mach9 v0\.8\.1, package 1\.0\.0, run [0-9-]+\)') 'log: PLAY went through GamesMac'
     Check ($log -match 'gamesmac: Call of Duty 2 Online #\d+ \(run [0-9-]+\): running' -and $log -match 'exited, exit code 0') 'log: running, then exited with code 0'
+
+    # HOST and JOIN on the Mac route: the same requests through the bridge (test hooks host:/join: press the buttons' code)
+    Ui 'ok' 'host' 14 @{ TWOFLY_TEST_PLAY = 'host:CoD2Online' }
+    $seen = @(Get-ChildItem "$bridge\seen-*.req" -ErrorAction SilentlyContinue)
+    $req = if ($seen.Count) { Get-Content $seen[0].FullName } else { @() }
+    Check ($seen.Count -eq 1 -and $req -contains 'what=Hosting' -and $req -contains 'arg=+map' -and $req -contains 'arg=mp_toujane' -and $req -contains 'env=TWOFLY_MAC=1') "HOST through the bridge: $((($req | Where-Object { $_ -like 'what=*' -or $_ -like 'arg=*' }) -join ' '))"
+    Ui 'ok' 'join' 14 @{ TWOFLY_TEST_PLAY = 'join:CoD2Online@192.168.1.20:28960' }
+    $seen = @(Get-ChildItem "$bridge\seen-*.req" -ErrorAction SilentlyContinue)
+    $req = if ($seen.Count) { Get-Content $seen[0].FullName } else { @() }
+    Check ($seen.Count -eq 1 -and $req -contains 'what=Joining' -and ($req -join ' ') -match 'arg=\+connect arg=192\.168\.1\.20:28960|arg=\+connect 192\.168\.1\.20:28960') "JOIN through the bridge: $((($req | Where-Object { $_ -like 'what=*' -or $_ -like 'arg=*' }) -join ' '))"
+    Check (-not (Test-Path "$gameDir\stub-args.txt")) 'HOST and JOIN started nothing on this side'
 
     Ui 'fail' 'fail' 12 @{ TWOFLY_TEST_PLAY = 'CoD2Online' }
     $log = Get-Content "$data\logs\*.log" -Raw

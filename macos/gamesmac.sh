@@ -75,6 +75,42 @@ this_arch() { if [ "$(/usr/sbin/sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ];
 # The macOS privacy area a folder is in, for the player: macOS asks once per program ("wine" wants to access files
 # managed by "OneDrive") before that program may read there. Prints "OneDrive" (or another cloud folder in
 # ~/Library/CloudStorage), "iCloud Drive", "the Downloads folder", ... or nothing.
+# The CD key of a game (CoD2: "codkey" under Activision\Call of Duty 2, HKLM and the prelauncher's VirtualStore copy in HKCU) from
+# TwoFly's own prefix into the runtime's prefix, when that has none: the player is not asked again. reg.exe imports it from a
+# private .reg file in the prefix's C:\TwoFly that is deleted right after: never on a command line, in a log or on screen.
+# Uses the caller's pfx, wine, wineserver and base (the same steps as Call of Duty 2.app of cod2-online).
+key_into_prefix() {
+    local from="$support/prefix" f n=0 c kind root inprefix="$pfx/drive_c/TwoFly/twofly-key.reg"
+    local keyawk='
+        /^\[/ { sec = $0; sub(/\][^]]*$/, "", sec); sub(/^\[/, "", sec); next }
+        /^"codkey"="[A-Za-z0-9-]*"$/ { printf "[%s\\%s]\r\n%s\r\n\r\n", root, sec, $0 >> out; count++ }
+        END { print count + 0 }'
+    if grep -q '^"codkey"=' "$pfx/system.reg" "$pfx/user.reg" 2>/dev/null; then return 0; fi
+    [ -f "$from/system.reg" ] || [ -f "$from/user.reg" ] || return 0
+    rm -f "$inprefix"
+    ( umask 077; printf 'REGEDIT4\r\n\r\n' >"$inprefix" )
+    for kind in system user; do
+        f="$from/$kind.reg"
+        [ -f "$f" ] || continue
+        root=HKEY_LOCAL_MACHINE
+        [ "$kind" = user ] && root=HKEY_CURRENT_USER
+        c="$(awk -v root="$root" -v out="$inprefix" "$keyawk" "$f" 2>/dev/null)"
+        case "$c" in '' | *[!0-9]*) c=0 ;; esac
+        n=$(( n + c ))
+    done
+    if [ "$n" -gt 0 ]; then
+        /usr/bin/sed -i '' '/^\[HKEY_/ s/\\\\/\\/g' "$inprefix"
+        env -i "${base[@]}" "$wine" reg import 'C:\TwoFly\twofly-key.reg' >/dev/null 2>&1
+        [ -x "$wineserver" ] && env -i "${base[@]}" "$wineserver" -w >/dev/null 2>&1
+        if grep -q '^"codkey"=' "$pfx/system.reg" "$pfx/user.reg" 2>/dev/null; then
+            say "CD key: copied from TwoFly's prefix ($n value(s))"
+        else
+            say "CD key: could not be copied from TwoFly's prefix"
+        fi
+    fi
+    rm -f "$inprefix"
+}
+
 privacy_place() {
     local d="$1" p
     case "$d" in
@@ -202,19 +238,23 @@ handle() {
     local wine="$rt_dir/$rt_wine"
     mkdir -p "$rt_root"
     local lock="$rt_root/.$rt_name-$rt_tag.lock" waited=0
-    until mkdir "$lock" 2>/dev/null; do  # another start is getting the same runtime
+    until mkdir "$lock" 2>/dev/null; do  # another start (or Call of Duty 2.app) is getting the same runtime
+        local holder
+        holder="$(cat "$lock/pid" 2>/dev/null)"
+        if [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null; then rm -rf "$lock"; continue; fi
         status downloading "Waiting for the runtime download" ""
         waited=$((waited + 1))
         # a lock of a helper that is gone (older than an hour) is stale
         if [ "$waited" -gt 3600 ] || [ -n "$(find "$lock" -maxdepth 0 -mmin +60 2>/dev/null)" ]; then rm -rf "$lock"; fi
         sleep 1
     done
+    printf '%s\n' "$$" >"$lock/pid"
     if [ ! -x "$wine" ] || [ "$(cat "$rt_dir/.twofly-runtime" 2>/dev/null)" != "$rt_name $rt_tag $rt_sha" ]; then
         local need_kb free_kb
         need_kb=$(( rt_size / 1024 * 10 + 400000 ))  # unpacked about 8x the archive, plus the prefix
         free_kb="$(df -Pk "$rt_root" 2>/dev/null | awk 'NR == 2 { print $4 }')"
         if [ -n "$free_kb" ] && [ "$free_kb" -lt "$need_kb" ]; then
-            rmdir "$lock"
+            rm -rf "$lock"
             fail "Not enough free disk space for the Apple Silicon runtime (about $(( need_kb / 1024 / 1024 + 1 )) GB needed)." "free ${free_kb} KB, need ${need_kb} KB"
             return 1
         fi
@@ -236,7 +276,7 @@ handle() {
         got="$(stat -f %z "$tmp" 2>/dev/null || echo 0)"
         if [ "$curl_code" != 0 ] || [ "$got" != "$rt_size" ]; then
             rm -f "$tmp"
-            rmdir "$lock"
+            rm -rf "$lock"
             fail "The Apple Silicon runtime could not be downloaded. Check the internet connection and press PLAY again." \
                 "download: curl exit $curl_code, $got of $rt_size bytes"
             return 1
@@ -245,7 +285,7 @@ handle() {
         sha="$(shasum -a 256 "$tmp" | cut -d' ' -f1)"
         if [ "$sha" != "$rt_sha" ]; then
             rm -f "$tmp"
-            rmdir "$lock"
+            rm -rf "$lock"
             fail "The downloaded runtime did not match its checksum. Press PLAY again to download it again." "SHA-256 $sha, expected $rt_sha"
             return 1
         fi
@@ -253,7 +293,7 @@ handle() {
         mkdir -p "$part"
         if ! beat unpacking "Unpacking the Apple Silicon runtime (once)" /usr/bin/tar -xf "$tmp" -C "$part" || [ ! -x "$part/$rt_wine" ]; then
             rm -rf "$part" "$tmp"
-            rmdir "$lock"
+            rm -rf "$lock"
             fail "The Apple Silicon runtime could not be unpacked (see ~/Library/Logs/TwoFly/gamesmac.log)." "unpack failed or no $rt_wine"
             return 1
         fi
@@ -263,7 +303,7 @@ handle() {
         mv "$part" "$rt_dir"
         say "run $id: runtime $rt_name $rt_tag ready in $rt_dir"
     fi
-    rmdir "$lock" 2>/dev/null
+    rm -rf "$lock"
 
     # --- Its own prefix, once ----------------------------------------------------------------------------------------
     local pfx="$support/prefix-$rt_name"
@@ -292,6 +332,7 @@ handle() {
     if [ -L "$pfx/drive_c/TwoFly/Games" ] || [ ! -e "$pfx/drive_c/TwoFly/Games" ]; then
         ln -sfn "$games" "$pfx/drive_c/TwoFly/Games"
     fi
+    key_into_prefix
 
     # --- The game ----------------------------------------------------------------------------------------------------
     local game_log="$logs/gamesmac-$package.log"

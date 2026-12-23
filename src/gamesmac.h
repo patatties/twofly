@@ -1,6 +1,7 @@
 #pragma once
-// GamesMac (macOS only): Mac packages in the GamesMac folder next to Games (OneDrive\games\GamesMac\<name>\twofly.json,
-// "type": "mac"). A package holds no game files: it says on which Wine runtime one of the Windows games in Games runs on
+// GamesMac (macOS only): Mac packages in the GamesMac folder next to Games: a Mac app (OneDrive\games\GamesMac\<name>.app,
+// its manifest in Contents\Resources\twofly.json, e.g. Call of Duty 2.app of cod2-online) or a package folder
+// (GamesMac\<name>\twofly.json); "type": "mac". A package holds no game files: it says on which Wine runtime one of the Windows games in Games runs on
 // a Mac (name, tag, URL, SHA-256, size, minimum macOS: CoD2 Online on Mach9, arm64 Wine + FEX + mtld3d, no Rosetta),
 // the relative path of that game's exe, its environment, dvar settings and extra arguments, and where newer versions of
 // the package come from (a release asset with checksums.txt).

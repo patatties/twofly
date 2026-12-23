@@ -257,6 +257,20 @@ if [ -d "$gamesmac_dir" ]; then
         ln -sfn "$gamesmac_dir" "$dest/GamesMac"
     fi
     say "GamesMac: $gamesmac_dir"
+    # A Mac app in GamesMac (cod2-online's Call of Duty 2.app) that came as cloud placeholders, or out of a zip that kept
+    # no Unix modes, does not open on a double-click: read its few small files once (OneDrive downloads them) and make
+    # its launcher executable again. In the background: TwoFly does not wait for it.
+    for gm_app in "$gamesmac_dir"/*.app; do
+        [ -d "$gm_app/Contents/MacOS" ] || continue
+        (
+            find "$gm_app" -type f -size -4096k -print0 2>/dev/null | xargs -0 cat >/dev/null 2>&1
+            for gm_exe in "$gm_app"/Contents/MacOS/*; do
+                if [ -f "$gm_exe" ] && [ ! -x "$gm_exe" ] && chmod a+x "$gm_exe" 2>/dev/null; then
+                    say "GamesMac: the launcher of $(basename "$gm_app") is executable again"
+                fi
+            done
+        ) &
+    done
 elif [ -L "$dest/GamesMac" ]; then
     rm -f "$dest/GamesMac"
 fi

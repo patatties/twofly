@@ -4009,7 +4009,8 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 std::wstring id = Env(L"TWOFLY_TEST_UPDATEGAME");
                 if (!id.empty()) UpdateGame(FindInstalled(util::N(id)));
                 // TWOFLY_TEST_PLAY=<part of a path>;... presses PLAY on those cards, one second apart (dummy programs
-                // only; TWOFLY_TEST_ANSWER=yes says yes to a second game, TWOFLY_TEST_NOJOB=1 starts without a job).
+                // only; TWOFLY_TEST_ANSWER=yes says yes to a second game, TWOFLY_TEST_NOJOB=1 starts without a job);
+                // host:<part> and join:<part>@<address> press HOST (LAN) and JOIN (by address) instead.
                 if (Env(L"TWOFLY_TESTMODE") == L"1" && !Env(L"TWOFLY_TEST_PLAY").empty()) SetTimer(h, kTimerTestPlay, 1000, nullptr);
                 // TWOFLY_TEST_MOD=install:<game id> or remove:<game id> presses that button.
                 auto mod = Split(util::N(Env(L"TWOFLY_TEST_MOD")), ':');
@@ -4251,10 +4252,28 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 static size_t next = 0;
                 auto parts = Split(util::N(Env(L"TWOFLY_TEST_PLAY")), ';');
                 if (next >= parts.size()) return KillTimer(h, kTimerTestPlay), 0;
-                const std::wstring part = W(parts[next++]);
+                // <part> presses PLAY; host:<part> presses HOST with LAN test values; join:<part>@<address> joins that
+                // address (the HOST and JOIN buttons' own code paths, without their forms)
+                std::wstring part = W(parts[next++]), what = L"play", address;
+                if (part.rfind(L"host:", 0) == 0) what = L"host", part = part.substr(5);
+                else if (part.rfind(L"join:", 0) == 0) {
+                    what = L"join", part = part.substr(5);
+                    const size_t at = part.find(L'@');
+                    if (at != std::wstring::npos) address = part.substr(at + 1), part = part.substr(0, at);
+                }
                 for (size_t i = 0; i < g_games.size(); ++i)
                     if (StrStrIW(g_games[i].exe.c_str(), part.c_str())) {
-                        DoAction(Hit{{}, g_games[i].profile ? kPlay : kSettingsGame, (int)i}, false);
+                        if (what == L"host" && g_games[i].profile) {
+                            std::wstring args;
+                            games::Env env;
+                            games::HostCommand(g_games[i], {{"net", L"lan"}, {"who", L"all"}, {"name", L"TwoFly test"},
+                                                            {"map", L"mp_toujane"}, {"type", L"dm"}, {"max", L"8"}}, &args, &env);
+                            StartGame((int)i, args, env, "Hosting");
+                        } else if (what == L"join" && g_games[i].profile) {
+                            JoinAddress(g_games[i].profile->id, util::N(address), "", false);
+                        } else {
+                            DoAction(Hit{{}, g_games[i].profile ? kPlay : kSettingsGame, (int)i}, false);
+                        }
                         break;
                     }
             }
