@@ -508,6 +508,10 @@ EOF
     gmtwofly() { cat "$gm/data/logs/"*.log 2>/dev/null; }
 
     check "GamesMac helper is in the bundle" test -x "$app/Contents/Resources/mac/gamesmac.sh"
+    # The helper's front watcher (brings the game's window to the front; not run in test mode): its JXA compiles here
+    awk '/^front_watch\(\) \{/{f=1} f && /<<.EOF.$/{g=1; next} g && /^EOF$/{exit} g{print}' \
+        "$app/Contents/Resources/mac/gamesmac.sh" >"$gm/front.js"
+    check "GamesMac: the front watcher's JXA compiles (osacompile)" eval '[ -s "$gm/front.js" ] && osacompile -l JavaScript -o "$gm/front.scpt" "$gm/front.js"'
     # 1 A Mac that is too old for the package: the card keeps the Windows route, nothing is asked of the helper
     gm_manifest 99.0
     gm_run gamesmac-old 12
