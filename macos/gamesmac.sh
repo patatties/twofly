@@ -32,6 +32,47 @@ mkdir -p "$logs" "$bridge/requests" "$bridge/runs" "$bridge/owners" 2>/dev/null
 if [ -f "$log" ] && [ "$(stat -f %z "$log" 2>/dev/null || echo 0)" -gt 2097152 ]; then mv -f "$log" "$log.old"; fi
 say() { printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >>"$log"; }
 
+# front_watch <runtime dir>: for 60 s, every normal window of a process that runs from that runtime (the game, and first a
+# launcher dialog of it, two processes) gets macOS asked to activate its process, at most 10 times and only until it was
+# active once. Since macOS 14 an app that is not active may not take the front by itself, so the game could open behind
+# TwoFly. The same step as Call of Duty 2.app's launcher (cod2-online, measured on macOS 27 with Mach9: active 0.2 s after
+# its window shows); here the game's processes are found by their program's place, not by the window owner's name.
+front_watch() {
+    /usr/bin/osascript -l JavaScript - "$1" >>"$log" 2>&1 <<'EOF'
+ObjC.import('Cocoa');
+ObjC.import('CoreGraphics');
+function run(argv) {
+    var root = argv[0].replace(/\/+$/, '') + '/', until = Date.now() + 60000, asked = {}, seen = 0;
+    $.NSApplication.sharedApplication.setActivationPolicy(1);  // an accessory, as the app's start window: no Dock icon
+    while (Date.now() < until) {
+        var list = ObjC.castRefToObject($.CGWindowListCopyWindowInfo(1 | 16, 0));
+        for (var i = 0; i < list.count; i++) {
+            var w = list.objectAtIndex(i);
+            var layer = w.objectForKey('kCGWindowLayer'), pidn = w.objectForKey('kCGWindowOwnerPID');
+            if (!pidn || pidn.isNil() || (layer && !layer.isNil() && layer.intValue !== 0)) continue;
+            var pid = pidn.intValue;
+            if (asked[pid] === 'done') continue;
+            var a = $.NSRunningApplication.runningApplicationWithProcessIdentifier(pid);
+            if (!a || a.isNil()) continue;
+            var exe = a.executableURL.isNil() ? '' : a.executableURL.path.js;
+            if (exe.indexOf(root) !== 0) continue;
+            var n = asked[pid] || 0;
+            if (n === 0) { seen++; console.log('gamesmac: front: game window of process ' + pid + ' (' + exe.substring(root.length) + ')'); }
+            if (a.active || n >= 10) {
+                console.log('gamesmac: front: process ' + pid + (a.active ? ' is active' : ' did not become active') + ' after ' + n + ' requests');
+                asked[pid] = 'done';
+                continue;
+            }
+            a.activateWithOptions(1);
+            asked[pid] = n + 1;
+        }
+        $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(0.25));
+    }
+    return 'gamesmac: front: watched 60 s, ' + seen + ' game process(es) with a window';
+}
+EOF
+}
+
 # Runtimes TwoFly knows and where they may come from (as gamesmac.cpp): a new runtime needs a new TwoFly, a new tag of
 # a known one only a new package.
 runtime_source() {  # <name> -> URL prefix; "" = unknown
@@ -353,6 +394,9 @@ handle() {
         exec env -i "${base[@]}" ${envs[@]+"${envs[@]}"} "$wine" "$win_exe" ${args[@]+"${args[@]}"}
     ) >>"$game_log" 2>&1 &
     gpid=$!
+    # The game is another process than TwoFly, and since macOS 14 an app that is not active may not take the front: its
+    # window could open behind TwoFly. Ask macOS to activate it (not in test mode: off screen, no focus taken).
+    [ "${TWOFLY_TESTMODE:-}" = 1 ] || front_watch "$rt_dir" &
     if [ -n "$hint" ]; then
         local i
         for i in 1 2 3 4; do
