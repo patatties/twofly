@@ -428,17 +428,21 @@ if [ "${TWOFLY_SMOKE_PREREQS:-}" = 1 ]; then
     cp "$sup2/prereqs.state" "$ev/prereqs-older-install.state" 2>/dev/null
 fi
 
-# --- GamesMac: a package next to Games starts its game on its own runtime, through the helper ----------------------
-# Only with an exe built from these sources. The runtime is the "test" one (a file:/// archive, accepted in test mode
-# only) with a fake wine that records how it was started; the game is Wine's notepad named CoD2Online.exe, so the card
-# is CoD2's. TWOFLY_TEST_PLAY presses PLAY; TwoFly's own screenshots (TWOFLY_GAMESMAC_SHOTS) show each step.
+# --- GamesMac: a Mac app next to Games starts its game on its own runtime, through the helper ----------------------
+# Only with an exe built from these sources. The package is laid out as cod2-online's Call of Duty 2.app (the manifest in
+# Contents/Resources, a launcher that came without its exec bit). The runtime is the "test" one (a file:/// archive,
+# accepted in test mode only) with a fake wine that records how it was started; the game is Wine's notepad named
+# CoD2Online.exe, so the card is CoD2's. TWOFLY_TEST_PLAY presses PLAY; TwoFly's screenshots show each step.
 if [ "${TWOFLY_SMOKE_PREREQS:-}" = 1 ]; then
     note ""
     note "--- GamesMac ---"
     gm="$t/gamesmac"
     gmgame="$gm/games/Games/CoD2 Online"
-    gmpkg="$gm/games/GamesMac/CoD2 Online"
-    mkdir -p "$gmgame" "$gmpkg" "$gm/rt/fake/bin" "$gm/profile/CoD2-Online" "$gm/data"
+    gmapp="$gm/games/GamesMac/Call of Duty 2.app"
+    gmpkg="$gmapp/Contents/Resources"
+    mkdir -p "$gmgame" "$gmpkg" "$gmapp/Contents/MacOS" "$gm/games/GamesMac/Empty" "$gm/rt/fake/bin" "$gm/profile/CoD2-Online" "$gm/data"
+    printf '#!/bin/bash\nexit 0\n' >"$gmapp/Contents/MacOS/Call of Duty 2"
+    chmod 644 "$gmapp/Contents/MacOS/Call of Duty 2"
     cp "$app/Contents/Resources/wine/lib/wine/i386-windows/notepad.exe" "$gmgame/CoD2Online.exe"
     printf 'fake game data' >"$gmgame/CoD2Online.bin"
     printf '0.2.28' >"$gm/profile/CoD2-Online/mod-version.txt"
@@ -511,6 +515,7 @@ EOF
     check "the log says why" eval 'gmtwofly | grep -q "keeps the Windows route: macOS .* is older than 99.0"'
     check "launcher: GamesMac next to the games folder, as C:\\TwoFly\\GamesMac" eval 'grep -q "GamesMac: $gm/games/GamesMac" "$ev/logs/launcher.log" && [ -L "$t/support/prefix/drive_c/TwoFly/GamesMac" ]'
     check "launcher: the helper started" grep -q 'gamesmac: helper for ' "$ev/logs/launcher.log"
+    check "launcher: the Mac app's launcher is executable again (it came without its exec bit)" eval '[ -x "$gmapp/Contents/MacOS/Call of Duty 2" ] && grep -q "the launcher of Call of Duty 2.app is executable again" "$ev/logs/launcher.log"'
 
     # 2 PLAY on a Mac that fits: the runtime once (SHA-256 checked), its own prefix, the game with the package's settings
     gm_manifest 11.0
