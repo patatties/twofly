@@ -401,9 +401,24 @@ handle() {
     # Wine's server saves its whole registry 30 s after its start and answers nobody while it does: one frame of 35 to 75 ms
     # in the middle of a game (MacBook Air M4). In a read-only prefix folder it cannot make the new file, so it saves when it
     # ends, and before that the folder is writable again. The same as in Call of Duty 2.app of cod2-online.
+    # The folder is never left read-only: the hold gives it back by itself when the game ends (also when this helper was
+    # killed meanwhile), a stop of this helper (TERM, INT, HUP) gives it back at once, and after a crash of the Mac or a
+    # power cut the next start gives it back before Wine starts (above).
     local hold
-    ( sleep 12; kill -0 "$gpid" 2>/dev/null && chmod u-w "$pfx" ) &
+    (
+        trap 'chmod u+w "$pfx"; exit 0' TERM INT HUP
+        sleep 12 &
+        wait $!
+        kill -0 "$gpid" 2>/dev/null || exit 0
+        chmod u-w "$pfx"
+        while kill -0 "$gpid" 2>/dev/null; do
+            sleep 2 &
+            wait $!
+        done
+        chmod u+w "$pfx"
+    ) &
     hold=$!
+    trap 'kill "$hold" 2>/dev/null; wait "$hold" 2>/dev/null; chmod u+w "$pfx" 2>/dev/null; exit 143' TERM INT HUP
     if [ -n "$hint" ]; then
         local i
         for i in 1 2 3 4; do
