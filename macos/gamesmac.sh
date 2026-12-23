@@ -43,6 +43,7 @@ ObjC.import('Cocoa');
 ObjC.import('CoreGraphics');
 function run(argv) {
     var root = argv[0].replace(/\/+$/, '') + '/', until = Date.now() + 60000, asked = {}, seen = 0;
+    $.NSApplication.sharedApplication.setActivationPolicy(1);  // an accessory, as the app's start window: no Dock icon
     while (Date.now() < until) {
         var list = ObjC.castRefToObject($.CGWindowListCopyWindowInfo(1 | 16, 0));
         for (var i = 0; i < list.count; i++) {
@@ -65,7 +66,7 @@ function run(argv) {
             a.activateWithOptions(1);
             asked[pid] = n + 1;
         }
-        delay(0.25);
+        $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(0.25));
     }
     return 'gamesmac: front: watched 60 s, ' + seen + ' game process(es) with a window';
 }
