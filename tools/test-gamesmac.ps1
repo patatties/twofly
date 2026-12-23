@@ -301,6 +301,17 @@ while ((Get-Date) -lt $end) {
     Check ($log -match 'Playing: Call of Duty 2 Online #\d+ through GamesMac \(mach9 v0\.8\.1, package 1\.0\.0, run [0-9-]+\)') 'log: PLAY went through GamesMac'
     Check ($log -match 'gamesmac: Call of Duty 2 Online #\d+ \(run [0-9-]+\): running' -and $log -match 'exited, exit code 0') 'log: running, then exited with code 0'
 
+    # HOST and JOIN on the Mac route: the same requests through the bridge (test hooks host:/join: press the buttons' code)
+    Ui 'ok' 'host' 14 @{ TWOFLY_TEST_PLAY = 'host:CoD2Online' }
+    $seen = @(Get-ChildItem "$bridge\seen-*.req" -ErrorAction SilentlyContinue)
+    $req = if ($seen.Count) { Get-Content $seen[0].FullName } else { @() }
+    Check ($seen.Count -eq 1 -and $req -contains 'what=Hosting' -and $req -contains 'arg=+map' -and $req -contains 'arg=mp_toujane' -and $req -contains 'env=TWOFLY_MAC=1') "HOST through the bridge: $((($req | Where-Object { $_ -like 'what=*' -or $_ -like 'arg=*' }) -join ' '))"
+    Ui 'ok' 'join' 14 @{ TWOFLY_TEST_PLAY = 'join:CoD2Online@192.168.1.20:28960' }
+    $seen = @(Get-ChildItem "$bridge\seen-*.req" -ErrorAction SilentlyContinue)
+    $req = if ($seen.Count) { Get-Content $seen[0].FullName } else { @() }
+    Check ($seen.Count -eq 1 -and $req -contains 'what=Joining' -and ($req -join ' ') -match 'arg=\+connect arg=192\.168\.1\.20:28960|arg=\+connect 192\.168\.1\.20:28960') "JOIN through the bridge: $((($req | Where-Object { $_ -like 'what=*' -or $_ -like 'arg=*' }) -join ' '))"
+    Check (-not (Test-Path "$gameDir\stub-args.txt")) 'HOST and JOIN started nothing on this side'
+
     Ui 'fail' 'fail' 12 @{ TWOFLY_TEST_PLAY = 'CoD2Online' }
     $log = Get-Content "$data\logs\*.log" -Raw
     Check ($log -match 'failed: The Apple Silicon runtime could not be downloaded') 'a failed download is logged with its message'
