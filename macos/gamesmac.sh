@@ -354,6 +354,7 @@ handle() {
     local base=(HOME="$HOME" USER="${USER:-$(id -un)}" LOGNAME="${LOGNAME:-$(id -un)}" PATH=/usr/bin:/bin:/usr/sbin:/sbin
                 TMPDIR="${TMPDIR:-/tmp/}" LANG="${LANG:-en_US.UTF-8}" WINEPREFIX="$pfx" WINEDEBUG=fixme-all)
     [ -n "${__CF_USER_TEXT_ENCODING:-}" ] && base+=(__CF_USER_TEXT_ENCODING="$__CF_USER_TEXT_ENCODING")
+    [ -d "$pfx" ] && chmod u+w "$pfx"  # still read-only when the start before this one was killed in a game (see hold)
     if [ ! -f "$pfx/.twofly-ready" ]; then
         say "run $id: creating the prefix $pfx"
         local t0
@@ -397,6 +398,12 @@ handle() {
     # The game is another process than TwoFly, and since macOS 14 an app that is not active may not take the front: its
     # window could open behind TwoFly. Ask macOS to activate it (not in test mode: off screen, no focus taken).
     [ "${TWOFLY_TESTMODE:-}" = 1 ] || front_watch "$rt_dir" &
+    # Wine's server saves its whole registry 30 s after its start and answers nobody while it does: one frame of 35 to 75 ms
+    # in the middle of a game (MacBook Air M4). In a read-only prefix folder it cannot make the new file, so it saves when it
+    # ends, and before that the folder is writable again. The same as in Call of Duty 2.app of cod2-online.
+    local hold
+    ( sleep 12; kill -0 "$gpid" 2>/dev/null && chmod u-w "$pfx" ) &
+    hold=$!
     if [ -n "$hint" ]; then
         local i
         for i in 1 2 3 4; do
@@ -412,6 +419,9 @@ handle() {
     done
     wait "$gpid"
     local code=$?
+    kill "$hold" 2>/dev/null
+    wait "$hold" 2>/dev/null
+    chmod u+w "$pfx"
     local secs=$(( $(date +%s) - t_start ))
     say "run $id: $win_exe ended with $code after $secs s; waiting for the rest of its Wine session"
     # A stub may have handed over to the real game: the session ends with the last Windows program in this prefix.
