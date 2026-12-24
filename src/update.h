@@ -33,6 +33,11 @@ void CleanupOld();
 Result Run(const std::string& currentVersion, const std::function<bool()>& mayRestart, std::string* message,
            bool userClick = false);
 
+// Someone who hands out TwoFly.exe can put a note in his copy: 512 bytes after the exe itself, "\nTWOFLY-NOTE-1\n", then
+// the text, the rest zeros. A download link in it (download.h) saves his friends the pasting. The released exe has no
+// note. An update keeps it, and it does not count when the exe is compared with a release. "" = no note.
+std::string ExeNote();
+
 // Only fetches the manifest: newest version (and the feedback webhook) for the SETTINGS tab.
 bool Check(std::string* latest);
 std::string LatestVersion();  // "" until a manifest was read

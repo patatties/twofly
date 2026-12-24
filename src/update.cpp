@@ -176,11 +176,28 @@ bool ParseManifest(const std::string& text, Manifest* m) {
     return !m->version.empty();
 }
 
+// See ExeNote in update.h.
+constexpr size_t kNote = 512;
+constexpr char kNoteMark[] = "\nTWOFLY-NOTE-1\n";
+
+bool HasNote(const std::string& exe) {
+    return exe.size() > kNote && !exe.compare(exe.size() - kNote, sizeof kNoteMark - 1, kNoteMark);
+}
+
+// The file without its note.
+std::string ReadBare(const std::wstring& path) {
+    std::string body = util::ReadFile(path);
+    if (HasNote(body)) body.resize(body.size() - kNote);
+    return body;
+}
+
 bool HasHash(const std::wstring& path, unsigned long long size, const std::string& sha) {
     WIN32_FILE_ATTRIBUTE_DATA fa;
     if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fa)) return false;
-    if ((((unsigned long long)fa.nFileSizeHigh << 32) | fa.nFileSizeLow) != size) return false;
-    return Sha256Hex(util::ReadFile(path)) == sha;
+    const unsigned long long have = ((unsigned long long)fa.nFileSizeHigh << 32) | fa.nFileSizeLow;
+    if (have != size && have != size + kNote) return false;
+    const std::string body = have == size ? util::ReadFile(path) : ReadBare(path);
+    return body.size() == size && Sha256Hex(body) == sha;
 }
 
 // Every released TwoFly.exe (GitHub asset digests). A OneDrive conflict copy is only recycled when it is exactly one
@@ -267,11 +284,11 @@ void CleanupConflictCopies(const std::string& current) {
         unsigned long long size = ((unsigned long long)fd.nFileSizeHigh << 32) | fd.nFileSizeLow;
         const Known* match = nullptr;
         bool sizeFits = false;
-        for (const auto& k : known) sizeFits |= k.size == size;
+        for (const auto& k : known) sizeFits |= k.size == size || k.size + kNote == size;
         if (sizeFits) {
-            std::string sha = Sha256Hex(util::ReadFile(path));
+            const std::string bare = ReadBare(path), sha = Sha256Hex(bare);
             for (const auto& k : known)
-                if (k.size == size && k.sha == sha) match = &k;
+                if (k.size == bare.size() && k.sha == sha) match = &k;
         }
         if (!match) {
             util::Log("update: " + label + " left alone (not a released TwoFly.exe up to v" + current + ")");
@@ -309,6 +326,23 @@ void Remember(const Manifest& m) {
 std::string LatestVersion() {
     std::lock_guard<std::mutex> l(g_lock);
     return g_latest;
+}
+
+std::string ExeNote() {
+    static const std::string note = [] {
+        std::string tail(kNote + 1, '\0');
+        DWORD got = 0;
+        LARGE_INTEGER at;
+        at.QuadPart = -(LONGLONG)tail.size();
+        HANDLE f = CreateFileW(util::ExePath().c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                               OPEN_EXISTING, 0, nullptr);
+        if (f == INVALID_HANDLE_VALUE) return std::string();
+        const bool ok = SetFilePointerEx(f, at, nullptr, FILE_END) && ReadFile(f, &tail[0], (DWORD)tail.size(), &got, nullptr) &&
+                        got == tail.size() && HasNote(tail);
+        CloseHandle(f);
+        return ok ? std::string(tail.c_str() + 1 + sizeof kNoteMark - 1) : std::string();  // up to the first zero
+    }();
+    return note;
 }
 
 std::string FeedbackUrl() {
@@ -481,6 +515,9 @@ Result Run(const std::string& current, const std::function<bool()>& mayRestart, 
             util::Log("update: the sync has nothing pending for this file: writing v" + m.launcherVersion);
         }
     }
+
+    const std::string mine = util::ReadFile(exe);  // a note goes along to the new version
+    if (HasNote(mine)) body += mine.substr(mine.size() - kNote);
 
     std::wstring fresh = exe + L".new", old = exe + L".old";
     if (!util::WriteFile(fresh, body)) {

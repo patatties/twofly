@@ -8,7 +8,8 @@
 // The link is https://<host>/#<code>. GET /list.json gives the list, GET /c/<sha256> one chunk of a file; both with
 // "Authorization: Bearer <code>". A wrong code is a 404. There are no ranges: a chunk (32 MB) is what is fetched again.
 //
-// - The link is kept in My Games\TwoFly\twofly.ini only. It is never logged (util::Hide), never sent to another host
+// - The link is kept in My Games\TwoFly\twofly.ini only, or in a copy of TwoFly.exe that someone made for his friends
+//   (update::ExeNote). It is never logged (util::Hide), never sent to another host
 //   (redirects are not followed) and never part of the feedback.
 // - Every chunk is written to "<file>.twofly.tmp" next to where the file goes, and counts only when its SHA-256 is right.
 //   Which chunks count is kept in My Games\TwoFly\downloads\<id>-<key>.job, so a stop or a crash loses at most what was

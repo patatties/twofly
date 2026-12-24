@@ -122,11 +122,11 @@ details p { padding: 8px 0 4px 21px }
 <div class="wrap">
 
 <section>
-  <h2 style="text-align:center"><span lang="nl">Je hebt twee dingen nodig</span><span lang="en">You need two things</span></h2>
+  <h2 style="text-align:center"><span class="w"><span lang="nl">Je hebt maar één ding nodig</span><span lang="en">You need only one thing</span></span><span class="m"><span lang="nl">Je hebt twee dingen nodig</span><span lang="en">You need two things</span></span></h2>
   <div class="need">
     <div><span class="ico"></span><b><span class="w">TwoFly.exe</span><span class="m">TwoFly.dmg</span></b><span lang="nl">Het programma</span><span lang="en">The program</span></div>
-    <div class="plus">+</div>
-    <div><svg aria-hidden="true"><use href="#link"/></svg><b><span lang="nl">Jouw link</span><span lang="en">Your link</span></b><span lang="nl">Heb je er geen? Vraag degene van wie je TwoFly kreeg.</span><span lang="en">Don't have one? Ask the person who gave you TwoFly.</span></div>
+    <div class="plus m">+</div>
+    <div class="m"><svg aria-hidden="true"><use href="#link"/></svg><b><span lang="nl">Jouw link</span><span lang="en">Your link</span></b><span lang="nl">Heb je er geen? Vraag degene van wie je TwoFly kreeg.</span><span lang="en">Don't have one? Ask the person who gave you TwoFly.</span></div>
   </div>
 </section>
 
@@ -159,7 +159,7 @@ details p { padding: 8px 0 4px 21px }
   <div class="window"><div class="splash"><span class="logo"></span><div class="lines"></div><div class="lines" style="width:58%"></div><div class="lines" style="width:40%"></div><span class="accept">I accept</span></div></div>
 </section>
 
-<section class="step">
+<section class="step m">
   <div>
     <h2><span class="n"><span lang="nl">Stap 3</span><span lang="en">Step 3</span></span><span lang="nl">Plak je link</span><span lang="en">Paste your link</span></h2>
     <p><span lang="nl">Klik op <b>ADD DOWNLOAD LINK</b>. Plak je link in het vakje en klik op <b>Add</b>.</span><span lang="en">Click <b>ADD DOWNLOAD LINK</b>. Paste your link in the box and click <b>Add</b>.</span></p>
@@ -196,11 +196,12 @@ details p { padding: 8px 0 4px 21px }
 
 <section>
   <h2><span lang="nl">Lukt het niet?</span><span lang="en">Not working?</span></h2>
-  <details><summary><span lang="nl">Mijn link werkt niet</span><span lang="en">My link does not work</span></summary><p><span lang="nl">Kopieer de hele link, van begin tot eind. Werkt hij nog niet, vraag dan om een nieuwe. Je vervangt hem bij SETTINGS.</span><span lang="en">Copy the whole link, from start to end. Still not working? Ask for a new one. You replace it in SETTINGS.</span></p></details>
+  <details class="w"><summary><span lang="nl">Ik zie geen DOWNLOAD</span><span lang="en">I do not see DOWNLOAD</span></summary><p><span lang="nl">Kijk of je internet werkt. Had je al een oudere TwoFly? Haal hem dan opnieuw van OneDrive.</span><span lang="en">Check your internet. Did you already have an older TwoFly? Then get it from OneDrive again.</span></p></details>
+  <details class="m"><summary><span lang="nl">Mijn link werkt niet</span><span lang="en">My link does not work</span></summary><p><span lang="nl">Kopieer de hele link, van begin tot eind. Werkt hij nog niet, vraag dan om een nieuwe. Je vervangt hem bij SETTINGS.</span><span lang="en">Copy the whole link, from start to end. Still not working? Ask for a new one. You replace it in SETTINGS.</span></p></details>
   <details><summary><span lang="nl">Het downloaden stopt</span><span lang="en">The download stops</span></summary><p><span lang="nl">Laat TwoFly open staan. Is je internet terug, dan gaat hij vanzelf verder.</span><span lang="en">Leave TwoFly open. When your internet is back, it goes on by itself.</span></p></details>
   <details><summary><span lang="nl">Er is te weinig ruimte</span><span lang="en">There is not enough space</span></summary><p><span lang="nl">Maak ruimte vrij op je computer en klik op TRY AGAIN.</span><span lang="en">Free up space on your computer and click TRY AGAIN.</span></p></details>
   <details><summary><span lang="nl">Waar staan mijn spellen?</span><span lang="en">Where are my games?</span></summary><p><span lang="nl"><span class="w">In C:\Users\jouw naam\TwoFly.</span><span class="m">In je thuismap, in Games en dan TwoFly.</span> Wil je een spel weg? Gooi daar de map van dat spel weg.</span><span lang="en"><span class="w">In C:\Users\your name\TwoFly.</span><span class="m">In your home folder, in Games and then TwoFly.</span> Want to remove a game? Delete its folder there.</span></p></details>
-  <details><summary><span lang="nl">Ik heb al een map Games</span><span lang="en">I already have a Games folder</span></summary><p><span lang="nl">Prima. Zet TwoFly ernaast, dan ziet hij je spellen. Je link plak je dan rechtsonder, bij Add a private download link.</span><span lang="en">Fine. Put TwoFly next to it and it finds your games. Your link then goes in the bottom right corner, at Add a private download link.</span></p></details>
+  <details><summary><span lang="nl">Ik heb al een map Games</span><span lang="en">I already have a Games folder</span></summary><p><span lang="nl">Prima. Zet TwoFly ernaast, dan ziet hij je spellen.<span class="m"> Je link plak je dan rechtsonder, bij Add a private download link.</span></span><span lang="en">Fine. Put TwoFly next to it and it finds your games.<span class="m"> Your link then goes in the bottom right corner, at Add a private download link.</span></span></p></details>
   <details><summary><span lang="nl">We vinden elkaar niet</span><span lang="en">We cannot find each other</span></summary><p><span lang="nl">Ga allemaal op hetzelfde wifi. Vraagt je computer of het spel het netwerk mag gebruiken? Zeg ja.</span><span lang="en">All use the same Wi-Fi. Does your computer ask if the game may use the network? Say yes.</span></p></details>
   <details class="m"><summary><span lang="nl">Mijn Mac vraagt om Rosetta</span><span lang="en">My Mac asks for Rosetta</span></summary><p><span lang="nl">Klik op Install. Dat hoeft maar één keer.</span><span lang="en">Click Install. You only do this once.</span></p></details>
 </section>

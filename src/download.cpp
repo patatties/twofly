@@ -17,6 +17,7 @@
 
 #include "json.h"
 #include "net.h"
+#include "update.h"
 #include "util.h"
 
 namespace download {
@@ -55,9 +56,14 @@ void HideLink(const Link& link) {
     util::Hide(link.base.substr(link.base.find("//") + 2));
 }
 
+// The player removed the link that came with his copy of TwoFly (update::ExeNote).
+constexpr char kNoLink[] = "none";
+
+// The link that the player pasted, else the one that came with his copy of TwoFly.
 Link SavedLink() {
     Link link;
-    ParseLink(util::N(util::IniGet(L"twofly.ini", L"downloads", L"link")), &link);
+    const std::string own = util::N(util::IniGet(L"twofly.ini", L"downloads", L"link"));
+    if (!ParseLink(own, &link) && own != kNoLink) ParseLink(update::ExeNote(), &link);
     return link;
 }
 
@@ -1185,7 +1191,9 @@ void RemoveLink() {
         for (const auto& j : e.jobs)
             if (j->stage != kPlaced && !j->cancelled) j->cancelled = true, j->stop = true, dropped.push_back(j);
     }
-    util::IniDeleteKey(L"twofly.ini", L"downloads", L"link");
+    Link given;
+    if (ParseLink(update::ExeNote(), &given)) util::IniSet(L"twofly.ini", L"downloads", L"link", util::W(kNoLink));
+    else util::IniDeleteKey(L"twofly.ini", L"downloads", L"link");
     for (const auto& j : dropped) Save(*j);
     Log("the link was removed");
     e.wake.notify_all();
