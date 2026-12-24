@@ -1,11 +1,11 @@
 #!/bin/bash
-# Smoke test of TwoFly.dmg on a Mac (GitHub runner or your own), in the background test mode of TwoFly:
+# Smoke test of TwoFly.app.zip on a Mac (GitHub runner or your own), in the background test mode of TwoFly:
 # no focus, no update, no game started, a throwaway data folder, games folder and Wine prefix.
-#   macos/smoke-test.sh <TwoFly.dmg> <evidence dir>
+#   macos/smoke-test.sh <TwoFly.app.zip, with its .sha256 next to it> <evidence dir>
 # Evidence: screenshots (TwoFly's own BMP of its window, as PNG too), the logs, smoke-test.txt with every check.
 set -uo pipefail
 
-dmg="$(cd "$(dirname "${1:?TwoFly.dmg}")" && pwd)/$(basename "$1")"
+zip="$(cd "$(dirname "${1:?TwoFly.app.zip}")" && pwd)/$(basename "$1")"
 ev="${2:?evidence dir}"
 mkdir -p "$ev"
 ev="$(cd "$ev" && pwd)"
@@ -23,49 +23,55 @@ limit() { local s="$1"; shift; perl -e 'alarm shift @ARGV; exec @ARGV or die "ex
 
 note "TwoFly macOS smoke test, $(date -u '+%Y-%m-%d %H:%M:%S UTC')"
 note "host: macOS $(sw_vers -productVersion) ($(sw_vers -buildVersion)), $(uname -m), $(sysctl -n machdep.cpu.brand_string 2>/dev/null)"
-note "dmg: $dmg ($(du -h "$dmg" | cut -f1)), sha256 $(shasum -a 256 "$dmg" | cut -d' ' -f1)"
+note "zip: $zip ($(stat -f %z "$zip") bytes), sha256 $(shasum -a 256 "$zip" | cut -d' ' -f1)"
 
-# --- The dmg and the bundle ---------------------------------------------------------------------------------------
-mnt="$t/mnt"
-mkdir -p "$mnt"
-check "hdiutil verify" hdiutil verify "$dmg"
-if ! hdiutil attach -nobrowse -readonly -noautoopen -mountpoint "$mnt" "$dmg" >>"$ev/commands.log" 2>&1; then
-    fail "hdiutil attach"; cat "$report"; exit 1
+# --- The zip, as a player gets it ---------------------------------------------------------------------------------
+# Safari marks a download with com.apple.quarantine and unpacks it with Archive Utility, which passes the mark on. The
+# player moves the app to Applications and allows it once (README, Install); here the mark is taken off instead.
+player="$t/Downloads"
+mkdir -p "$player" "$t/Applications"
+cp "$zip" "$player/TwoFly.app.zip"
+check "TwoFly.app.zip.sha256 belongs to it" eval '( cd "$(dirname "$zip")" && shasum -a 256 -c TwoFly.app.zip.sha256 )'
+check "one item in the zip: TwoFly.app" eval '[ "$(unzip -Z1 "$zip" | cut -d/ -f1 | sort -u)" = TwoFly.app ]'
+xattr -w com.apple.quarantine "0081;$(printf '%x' "$(date +%s)");Safari;" "$player/TwoFly.app.zip"
+how="Archive Utility"
+limit 240 open -W -a "Archive Utility" "$player/TwoFly.app.zip" >>"$ev/commands.log" 2>&1
+for _ in $(seq 1 20); do [ -d "$player/TwoFly.app" ] && break; sleep 1; done
+if [ ! -d "$player/TwoFly.app" ]; then
+    pkill -x "Archive Utility"
+    how="ditto -x -k (Archive Utility did not do it here)"
+    ditto -x -k "$player/TwoFly.app.zip" "$player" >>"$ev/commands.log" 2>&1
 fi
-pass "hdiutil attach"
-ls -la "$mnt" | tee -a "$report"
-check "dmg has TwoFly.app" test -d "$mnt/TwoFly.app"
-check "dmg has an Applications link" test -L "$mnt/Applications"
-check "dmg has README.md" test -f "$mnt/README.md"
-app_on_dmg="$mnt/TwoFly.app"
-check "Info.plist is valid (plutil -lint)" plutil -lint "$app_on_dmg/Contents/Info.plist"
+note "INFO  unpacked with $how; quarantine on the app: $(xattr -p com.apple.quarantine "$player/TwoFly.app" 2>/dev/null || echo none)"
+app="$t/Applications/TwoFly.app"
+if ! mv "$player/TwoFly.app" "$app"; then fail "unpacking gives TwoFly.app"; cat "$report"; exit 1; fi
+links="$(unzip -Z "$zip" | grep -c '^l')"
+check "the $links symlinks in the zip are symlinks in the app" eval '[ "$links" -gt 0 ] && [ "$(find "$app" -type l | wc -l | tr -d " ")" = "$links" ]'
+check "Wine is executable" test -x "$app/Contents/Resources/wine/bin/wine" -a -x "$app/Contents/Resources/wine/bin/wineserver"
+check "Info.plist is valid (plutil -lint)" plutil -lint "$app/Contents/Info.plist"
 for key in CFBundleIdentifier CFBundleShortVersionString CFBundleExecutable LSMinimumSystemVersion NSHighResolutionCapable; do
-    note "      $key = $(/usr/libexec/PlistBuddy -c "Print $key" "$app_on_dmg/Contents/Info.plist" 2>&1)"
+    note "      $key = $(/usr/libexec/PlistBuddy -c "Print $key" "$app/Contents/Info.plist" 2>&1)"
 done
-check "bundle id is nl.patatties.twofly" test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app_on_dmg/Contents/Info.plist")" = nl.patatties.twofly
-check "codesign --verify --deep --strict on the dmg" codesign --verify --deep --strict --verbose=2 "$app_on_dmg"
-codesign -dv "$app_on_dmg" 2>&1 | tee -a "$report" >/dev/null
-check "launcher is executable" test -x "$app_on_dmg/Contents/MacOS/TwoFly"
-check "icon TwoFly.icns" test -s "$app_on_dmg/Contents/Resources/TwoFly.icns"
-check "NOTICE and Wine licenses" test -s "$app_on_dmg/Contents/Resources/NOTICE" -a -s "$app_on_dmg/Contents/Resources/wine-licenses/COPYING.LIB"
-check "TwoFly.exe matches its sha256" test "$(shasum -a 256 "$app_on_dmg/Contents/Resources/TwoFly.exe" | cut -d' ' -f1)" = "$(cat "$app_on_dmg/Contents/Resources/TwoFly.exe.sha256")"
+check "bundle id is nl.patatties.twofly" test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Contents/Info.plist")" = nl.patatties.twofly
+check "codesign --verify --deep --strict after unpacking" codesign --verify --deep --strict --verbose=2 "$app"
+codesign -dv "$app" 2>&1 | tee -a "$report" >/dev/null
+check "launcher is executable" test -x "$app/Contents/MacOS/TwoFly"
+check "icon TwoFly.icns" test -s "$app/Contents/Resources/TwoFly.icns"
+check "NOTICE and Wine licenses" test -s "$app/Contents/Resources/NOTICE" -a -s "$app/Contents/Resources/wine-licenses/COPYING.LIB"
+check "TwoFly.exe matches its sha256" test "$(shasum -a 256 "$app/Contents/Resources/TwoFly.exe" | cut -d' ' -f1)" = "$(cat "$app/Contents/Resources/TwoFly.exe.sha256")"
 # Wine's wow64cpu.dll is replaced by build-wow64cpu.sh: CrossOver's Rosetta 2 workaround for the 32<->64-bit
 # transitions (WineHQ bugs 60034/60281/60494; 32-bit programs crashed at random under Rosetta 2).
 check "wow64cpu.dll is the patched build (Rosetta 2 workaround)" eval '
-    ( cd "$app_on_dmg/Contents/Resources" && shasum -a 256 -c wow64cpu.sha256 &&
+    ( cd "$app/Contents/Resources" && shasum -a 256 -c wow64cpu.sha256 &&
       grep -aq "rosetta 2 workaround" wine/lib/wine/x86_64-windows/wow64cpu.dll )'
-check "wow64cpu patch source is in the app (LGPL)" test -s "$app_on_dmg/Contents/Resources/wine-licenses/wow64cpu-rosetta2.patch"
-note "      $(file "$app_on_dmg/Contents/Resources/TwoFly.exe")"
-note "      $(file "$app_on_dmg/Contents/Resources/wine/bin/wine")"
-note "      $(head -n 1 "$app_on_dmg/Contents/Resources/wine-version.txt")"
-spctl --assess --type execute -vv "$app_on_dmg" >>"$report" 2>&1 \
+check "wow64cpu patch source is in the app (LGPL)" test -s "$app/Contents/Resources/wine-licenses/wow64cpu-rosetta2.patch"
+note "      $(file "$app/Contents/Resources/TwoFly.exe")"
+note "      $(file "$app/Contents/Resources/wine/bin/wine")"
+note "      $(head -n 1 "$app/Contents/Resources/wine-version.txt")"
+spctl --assess --type execute -vv "$app" >>"$report" 2>&1 \
     && note "INFO  spctl accepts the app" \
     || note "INFO  spctl rejects the app (expected: ad-hoc signed, no Developer ID; see README, Gatekeeper)"
-app="$t/Applications/TwoFly.app"
-mkdir -p "$t/Applications"
-ditto "$app_on_dmg" "$app"
-check "hdiutil detach" hdiutil detach "$mnt"
-check "codesign --verify after copying out of the dmg" codesign --verify --deep --strict "$app"
+xattr -dr com.apple.quarantine "$app"
 
 # --- The launcher gives CoD2 Online its Mac settings --------------------------------------------------------------
 # TWOFLY_COD2_SETTINGS (dvar=value pairs) is exported by the launcher, so TwoFly.exe, CoD2Online.exe and the game inherit
@@ -98,6 +104,14 @@ HOME="$t/cod2-settings/home" TWOFLY_MAC_SUPPORT="$t/cod2-settings/support" TWOFL
     TWOFLY_TESTMODE=1 limit 60 "$cod2app/Contents/MacOS/TwoFly" >>"$ev/commands.log" 2>&1
 check "no Games folder anywhere: TwoFly.exe starts, its games folder is ~/Games/TwoFly" eval '[ -f "$t/cod2-settings/wine-env.txt" ] &&
     [ "$(readlink "$t/cod2-settings/support/prefix/drive_c/TwoFly/Games")" = "$t/cod2-settings/home/Games/TwoFly" ]'
+# A player from before, with Games next to the TwoFly.dmg he opened: that stays his games folder.
+mkdir -p "$t/cod2-settings/before/Games"
+ln -sfn "$t/cod2-settings/before/Games" "$t/cod2-settings/support/prefix/drive_c/TwoFly/Games"
+HOME="$t/cod2-settings/home" TWOFLY_MAC_SUPPORT="$t/cod2-settings/support" TWOFLY_MAC_LOGS="$t/cod2-settings/logs" \
+    TWOFLY_TESTMODE=1 limit 60 "$cod2app/Contents/MacOS/TwoFly" >>"$ev/commands.log" 2>&1
+check "the games folder of an earlier start is kept" test \
+    "$(readlink "$t/cod2-settings/support/prefix/drive_c/TwoFly/Games")" = "$t/cod2-settings/before/Games"
+rm -rf "$t/cod2-settings/before"
 
 # --- Rosetta 2 ----------------------------------------------------------------------------------------------------
 if arch -x86_64 /usr/bin/true 2>/dev/null; then
@@ -389,7 +403,7 @@ if [ "${TWOFLY_SMOKE_PREREQS:-}" = 1 ]; then
     check "undo steam: state steam.installed_by_us=no" test "$(st_get "$sup" steam.installed_by_us)" = no
     check "undo steam: MAC tab offers INSTALL again" dump_has twofly-mac-undo '^item|steam|Steam for Windows|missing|Not installed|INSTALL|'
 
-    # 6 an install from an older dmg: a prefix with Steam, no prereqs.state -> Steam is theirs, never undone
+    # 6 an install from an older TwoFly: a prefix with Steam, no prereqs.state -> Steam is theirs, never undone
     sup2="$t/support-old"
     mkdir -p "$sup2"
     ditto "$sup/prefix" "$sup2/prefix"
@@ -712,6 +726,40 @@ out="$(WINEPREFIX="$t/support/prefix" WINEDEBUG=-all limit 120 "$wine" cmd /c ec
 if [ "$out" = twofly-smoke-ok ]; then pass "wine cmd /c echo"; else fail "wine cmd /c echo gave '$out'"; fi
 note "      $(WINEPREFIX="$t/support/prefix" limit 60 "$wine" --version 2>&1)"
 WINEPREFIX="$t/support/prefix" "$app/Contents/Resources/wine/bin/wineserver" -k >/dev/null 2>&1
+
+# --- Opened straight from Downloads (app translocation) -----------------------------------------------------------
+# macOS then runs the app from a random read-only place, another one at every start. Here: a read-only copy with such a
+# path that moves between two starts, in a home of its own, without test folders and without a Games folder anywhere.
+note ""
+note "--- an app with a read-only path that changes ---"
+ro="$t/translocated"
+rosup="$ro/home/Library/Application Support/TwoFly"
+rologs="$ro/home/Library/Logs/TwoFly"
+mkdir -p "$ro/home" "$ro/data" "$ro/AppTranslocation/first/d"
+cp -Rcp "$app" "$ro/AppTranslocation/first/d/"
+chmod -R a-w "$ro/AppTranslocation/first/d"
+for place in first second; do
+    [ "$place" = second ] && mv "$ro/AppTranslocation/first" "$ro/AppTranslocation/second"
+    (
+        unset TWOFLY_MAC_SUPPORT TWOFLY_MAC_GAMES TWOFLY_MAC_LOGS
+        export HOME="$ro/home" TWOFLY_TEST_DATA="$ro/data" TWOFLY_TAB=games
+        export TWOFLY_SCREENSHOT="$ev/twofly-readonly-$place.bmp" TWOFLY_SCREENSHOT_SECONDS=8
+        limit 600 "$ro/AppTranslocation/$place/d/TwoFly.app/Contents/MacOS/TwoFly"
+    ) >>"$ev/commands.log" 2>&1
+    code=$?
+    check "$place place: TwoFly opens and closes normally" eval '[ "$code" = 0 ] && bmp_check "$ev/twofly-readonly-$place.bmp"'
+    check "$place place: Wine runs from there" grep -q "wine: $ro/AppTranslocation/$place/d/TwoFly.app/" "$rologs/launcher.log"
+    check "$place place: the games folder is ~/Games/TwoFly" test "$(readlink "$rosup/prefix/drive_c/TwoFly/Games")" = "$ro/home/Games/TwoFly"
+done
+check "the GamesMac helper runs from TwoFly's own folder, no file of TwoFly has a path in the app" eval \
+    '[ -s "$rosup/gamesmac/gamesmac.sh" ] && grep -q "helper started" "$rologs/gamesmac.log" &&
+    ! grep -rq AppTranslocation "$rosup/prereqs.state" "$rosup/prereqs" "$rosup/gamesmac" "$rosup/bundled-exe.sha256"'
+note "INFO  Wine's registry names the place that is gone $(cat "$rosup/prefix/"*.reg | grep -c 'AppTranslocation.*first') time(s), the one of now $(cat "$rosup/prefix/"*.reg | grep -c 'AppTranslocation.*second') time(s)"
+WINEPREFIX="$rosup/prefix" limit 15 "$app/Contents/Resources/wine/bin/wineserver" -k >/dev/null 2>&1
+mkdir -p "$ev/readonly-logs"
+cp "$rologs"/*.log "$ev/readonly-logs/" 2>/dev/null
+chmod -R u+w "$ro/AppTranslocation"
+check "after all starts the app is as it was unpacked (codesign --verify --deep --strict)" codesign --verify --deep --strict "$app"
 
 # --- Logs ---------------------------------------------------------------------------------------------------------
 mkdir -p "$ev/twofly-data"

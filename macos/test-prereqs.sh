@@ -166,7 +166,7 @@ hq status
 ok "steam missing again, INSTALL offered" eq "$(sv steam.status)/$(sv steam.can_install)" missing/yes
 
 # 5 Steam already in the prefix before TwoFly's state: never claimed, never undone
-fresh "Steam already there (prefix from an older dmg, no state file)"
+fresh "Steam already there (prefix from an older TwoFly, no state file)"
 touch "$C/rosetta-installed"; make_prefix; put_steam
 ok "init (legacy prefix)" hq init
 ok "steam.existed_before=yes" eq "$(g steam.existed_before)" yes
@@ -322,7 +322,7 @@ ok "install dxvk from the tab" hq install dxvk
 ok "on again, not declined any more" eval 'dxvk_files && [ "$(g dxvk.installed_by_us)/$(g dxvk.declined)" = yes/no ]'
 ok "no temporary files left" eval '! ls "$P"/drive_c/windows/*/*.twofly >/dev/null 2>&1'
 
-# 12 a new TwoFly.dmg, a changed file, an interrupted copy
+# 12 a new TwoFly.app, a changed file, an interrupted copy
 note ""; note "--- still case $case_no: other files in a new TwoFly.app"
 make_dxvk two
 ok "a new TwoFly.app replaces TwoFly's own older files" eval 'hq ensure-dxvk && dxvk_files && [ "$(g dxvk.version)" = "DXVK two" ]'

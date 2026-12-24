@@ -41,7 +41,7 @@ reqdir="$dir/requests"
 log="$logs/launcher.log"
 wine_dir="${TWOFLY_MAC_WINE:-$here/../wine}"
 items="rosetta,prefix,dxvk,steam,bundled"
-# What build-dmg.sh put in the app: x32/d3d9.dll, x64/d3d9.dll, MoltenVK with its ICD file, d3d9test.exe, SHA256SUMS.
+# What build-app.sh put in the app: x32/d3d9.dll, x64/d3d9.dll, MoltenVK with its ICD file, d3d9test.exe, SHA256SUMS.
 dxvk_dir="$here/../dxvk"
 
 # Test switches, only with TWOFLY_PREREQ_TEST=1 (see macos/README.md).
@@ -137,12 +137,12 @@ yn() { if "$@"; then printf yes; else printf no; fi; }
 
 # --- init: before TwoFly changes anything -------------------------------------------------------------------------
 # Records per item whether it is already here. Idempotent: what is recorded stays. Without a state file but with a
-# prefix (an older TwoFly.dmg), everything that is there counts as already here: TwoFly never claims it.
+# prefix (an older TwoFly), everything that is there counts as already here: TwoFly never claims it.
 cmd_init() {
     local rec=() legacy=0
     if [ -z "$(state_get init_done)" ] && [ -d "$prefix" ]; then
         legacy=1
-        say "init: no $state yet, but a prefix from an older TwoFly.dmg: what is there counts as already here"
+        say "init: no $state yet, but a prefix from an older TwoFly: what is there counts as already here"
     fi
     if [ -z "$(state_get rosetta.existed_before)" ]; then
         rec+=(rosetta.existed_before "$(yn rosetta_present)" rosetta.installed_by_us no)
@@ -466,10 +466,10 @@ install_dxvk() {
     fi
     if ! prefix_ready; then result "TwoFly's Windows environment is not set up yet; start TwoFly again."; return 2; fi
     if dxvk_foreign; then result "Another d3d9.dll is in the Windows environment, not from TwoFly; TwoFly leaves it alone."; return 2; fi
-    if ! dxvk_payload; then result "This copy of TwoFly.app has no DXVK in it. Download TwoFly.dmg again."; return 1; fi
+    if ! dxvk_payload; then result "This copy of TwoFly.app has no DXVK in it. Download TwoFly.app.zip again."; return 1; fi
     if ! ( cd "$dxvk_dir" && shasum -a 256 -c SHA256SUMS ) >>"$log" 2>&1; then
         state_set dxvk.last_error "TwoFly.app is damaged"
-        result "The DXVK files in TwoFly.app are damaged. Download TwoFly.dmg again."
+        result "The DXVK files in TwoFly.app are damaged. Download TwoFly.app.zip again."
         return 3
     fi
     version="$(head -n 1 "$dxvk_dir/version.txt" 2>/dev/null)"
@@ -518,7 +518,7 @@ undo_dxvk() {
 }
 
 # At every start, before TwoFly.exe: DXVK is on unless the player undid it, it failed on this Mac with these same
-# files, or there is another d3d9.dll. A new TwoFly.dmg with other files replaces TwoFly's own older ones.
+# files, or there is another d3d9.dll. A new TwoFly.app with other files replaces TwoFly's own older ones.
 cmd_ensure_dxvk() {
     local checking
     dxvk_payload && prefix_ready || return 0

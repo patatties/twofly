@@ -4,14 +4,14 @@
 # sometimes keeps running the 64-bit code of a 32->64-bit far jump in 32-bit mode; the program then crashes at random
 # in wow64cpu!syscall_32to64 (WineHQ bugs 60034/60281/60494). The patch (CodeWeavers' CrossOver 26.3 "CW HACK 20760")
 # uses lcall/lretq for those transitions when the CPU brand string is VirtualApple (Rosetta 2); otherwise this is the
-# stock Wine 11.23 DLL. build-dmg.sh puts it in TwoFly.app in place of Wine's own wow64cpu.dll.
+# stock Wine 11.23 DLL. build-app.sh puts it in TwoFly.app in place of Wine's own wow64cpu.dll.
 #   macos/build-wow64cpu.sh [out dir]
 # Writes <out dir>/wow64cpu.dll and <out dir>/wow64cpu.dll.sha256. Needs curl, tar (xz), patch, python3.
 # WOW64CPU_CACHE=<dir> keeps the Wine source and llvm-mingw downloads between runs.
 # LLVM_MINGW_DIR=<dir> uses an unpacked llvm-mingw instead of downloading it.
 set -euo pipefail
 
-# Must match WINE_VERSION in build-dmg.sh: the DLL is loaded by that Wine's ntdll.
+# Must match WINE_VERSION in build-app.sh: the DLL is loaded by that Wine's ntdll.
 WINE_VERSION="11.23"
 WINE_SRC_URL="https://dl.winehq.org/wine/source/11.x/wine-11.23.tar.xz"
 WINE_SRC_SHA256="b3eeee8837383b3eefb65e5b95851a2568d1dc54702cb100207dd0082b1a227f"

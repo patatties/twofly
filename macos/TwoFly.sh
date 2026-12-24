@@ -35,7 +35,7 @@ support="${TWOFLY_MAC_SUPPORT:-$HOME/Library/Application Support/TwoFly}"
 logs="${TWOFLY_MAC_LOGS:-$HOME/Library/Logs/TwoFly}"
 export TWOFLY_MAC_LOGS="$logs"                # debug logs sent from TwoFly.exe include launcher.log
 bundle="$(cd "$contents/.." && pwd)"          # .../TwoFly.app
-app_dir="$(dirname "$bundle")"                # the folder TwoFly.app (or the mounted TwoFly.dmg) is in
+app_dir="$(dirname "$bundle")"                # the folder TwoFly.app is in
 quiet=0
 [ "${TWOFLY_TESTMODE:-}" = 1 ] && quiet=1
 
@@ -79,7 +79,7 @@ prereq() {
 say "start: TwoFly.app $(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$contents/Info.plist" 2>/dev/null), macOS $(sw_vers -productVersion 2>/dev/null), $(uname -m)"
 
 # Before anything changes: remember what is already on this Mac (Rosetta 2, the prefix, Steam in it). Once only; an
-# install from an older TwoFly.dmg (a prefix, no state yet) counts as already here, so UNDO never claims it.
+# install from an older TwoFly (a prefix, no state yet) counts as already here, so UNDO never claims it.
 prereq init || say "prereqs: init failed"
 
 # --- Wine and Rosetta 2 -------------------------------------------------------------------------------------------
@@ -103,7 +103,7 @@ fi
 wine="$wine_dir/bin/wine"
 wineserver="$wine_dir/bin/wineserver"
 if [ ! -x "$wine" ]; then
-    alert "This copy of TwoFly.app is incomplete (no Wine inside). Download TwoFly.dmg again."
+    alert "This copy of TwoFly.app is incomplete (no Wine inside). Download TwoFly.app.zip again."
     exit 2
 fi
 say "wine: $wine"
@@ -166,7 +166,7 @@ elif [ -f "$res/dxvk/MoltenVK_icd.json" ] && [ "$(prereq get dxvk.existed_before
 fi
 
 # --- TwoFly.exe in a writable folder ------------------------------------------------------------------------------
-# Copied from the app only when the app brings a different exe than last time (a new TwoFly.dmg). In between,
+# Copied from the app only when the app brings a different exe than last time (a new TwoFly.app). In between,
 # TwoFly updates its own exe in C:\TwoFly like on Windows, so it is never put back to an older one.
 dest="$WINEPREFIX/drive_c/TwoFly"
 mkdir -p "$dest"
@@ -182,30 +182,19 @@ if [ ! -f "$dest/TwoFly.exe" ] || [ "$(cat "$support/bundled-exe.sha256" 2>/dev/
 fi
 
 # --- The games folder ---------------------------------------------------------------------------------------------
-# Like TwoFly.exe on Windows: look for Games next to what you run. Next to TwoFly.app (in the folder where the app is
-# or, when started from the mounted image, in the folder of the TwoFly.dmg itself); if there is none, the shared
+# Like TwoFly.exe on Windows: look for Games next to what you run, so next to TwoFly.app; if there is none, the shared
 # Windows OneDrive games folder; only then ~/Games/TwoFly. TWOFLY_MAC_GAMES sets the folder directly.
+# An app that is opened straight from Downloads runs from a random read-only place (app translocation), another one at
+# every start: nothing is next to it there, and no path in it is kept.
 games_shared=""
 games_where=""
 if [ -n "${TWOFLY_MAC_GAMES:-}" ]; then
     games="$TWOFLY_MAC_GAMES"
 else
-    if [ -d "$app_dir/Games" ]; then
+    if [ -d "$app_dir/Games" ] && [[ "$app_dir" != */AppTranslocation/* ]]; then
         games="$app_dir/Games"
         games_shared="$app_dir"
         games_where="next to TwoFly.app in $app_dir"
-    fi
-    # Started from the mounted TwoFly.dmg: the dmg's own folder is where Games sits next to it, like next to the exe.
-    if [ -z "$games_shared" ] && command -v hdiutil >/dev/null 2>&1; then
-        dmg="$(hdiutil info 2>/dev/null | awk -v mp="$app_dir" '
-            /^image-path[ \t]*:/ { line=$0; sub(/^image-path[ \t]*:[ \t]*/, "", line); img=line }
-            /^mount-point[ \t]*:/ { line=$0; sub(/^mount-point[ \t]*:[ \t]*/, "", line); if (line == mp && img != "") { print img; exit } }
-        ')"
-        if [ -n "$dmg" ] && [ -d "$(dirname "$dmg")/Games" ]; then
-            games="$(dirname "$dmg")/Games"
-            games_shared="$(dirname "$dmg")"
-            games_where="next to $(basename "$dmg") in $(dirname "$dmg")"
-        fi
     fi
     if [ -z "$games_shared" ]; then
         for base in "$HOME"/OneDrive* "$HOME"/Library/CloudStorage/OneDrive* /Volumes/*; do
@@ -239,6 +228,13 @@ else
     fi
     if [ -z "$games_shared" ]; then
         games="$HOME/Games/TwoFly"
+        # The folder of the start before stays while it is there: a player who had Games next to the old TwoFly.dmg.
+        before="$(readlink "$dest/Games" 2>/dev/null)"
+        if [ -n "$before" ] && [ "$before" != "$games" ] && [ -d "$before" ]; then
+            games="$before"
+            games_shared="$(dirname "$before")"
+            games_where="as at the start before"
+        fi
     fi
 fi
 if [ -n "$games_shared" ]; then
@@ -303,9 +299,11 @@ export TWOFLY_GAMESMAC_DIR="$support/gamesmac"
 export TWOFLY_MAC_ARCH="$mac_arch"
 TWOFLY_MAC_OS="$(sw_vers -productVersion 2>/dev/null)"
 export TWOFLY_MAC_OS
-gamesmac="$res/mac/gamesmac.sh"
-if [ -f "$gamesmac" ]; then
-    mkdir -p "$TWOFLY_GAMESMAC_DIR/owners"
+# A copy of it runs, not the one in the app: the helper stays as long as a game runs, and the app may have another path at
+# the next start (see the games folder above). mv: a helper that still runs keeps its own file.
+gamesmac="$TWOFLY_GAMESMAC_DIR/gamesmac.sh"
+if [ -f "$res/mac/gamesmac.sh" ] && mkdir -p "$TWOFLY_GAMESMAC_DIR/owners" &&
+    cp "$res/mac/gamesmac.sh" "$gamesmac.new" && mv -f "$gamesmac.new" "$gamesmac"; then
     helper_env=(HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin TMPDIR="${TMPDIR:-/tmp/}" LANG="${LANG:-en_US.UTF-8}"
                 USER="${USER:-$(id -un)}" LOGNAME="${LOGNAME:-$(id -un)}" TWOFLY_MAC_SUPPORT="$support" TWOFLY_MAC_LOGS="$logs"
                 TWOFLY_GAMESMAC_GAMES="$games" TWOFLY_TESTMODE="${TWOFLY_TESTMODE:-}"

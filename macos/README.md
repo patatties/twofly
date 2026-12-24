@@ -1,8 +1,8 @@
 # TwoFly for macOS
 
 TwoFly is a Windows program. On a Mac it runs with [Wine](https://www.winehq.org), and so do the Windows games it
-starts. `TwoFly.dmg` has everything in one app: the released `TwoFly.exe` and a Wine to run it. Nothing else to
-install.
+starts. `TwoFly.app.zip` has everything in one app, `TwoFly.app`: the released `TwoFly.exe` and a Wine to run it. Nothing
+else to install.
 
 **TwoFly needs a Mac with Apple Silicon (M1 or newer).** Intel Macs are not supported: TwoFly says so and closes, without
 installing or making anything.
@@ -11,18 +11,14 @@ TwoFly does not contain, ship or download any games: you bring your own Windows 
 
 ## Install
 
-1. Open `TwoFly.dmg` and drag **TwoFly** onto **Applications**.
+1. Download `TwoFly.app.zip`. Safari unpacks it by itself into **TwoFly** (else double-click the zip). Drag TwoFly to
+   **Applications**. (It also runs straight from Downloads.)
 2. The first time, macOS blocks the app, because it is not signed with an Apple Developer ID:
    - **Right-click** (or Control-click) TwoFly in Applications, choose **Open**, then **Open** again.
      On macOS 15 and newer: try to open it once, then go to **System Settings > Privacy & Security** and click
      **Open Anyway** next to "TwoFly was blocked".
    - Or in Terminal: `xattr -dr com.apple.quarantine /Applications/TwoFly.app`
 3. Wine needs **Rosetta 2**. If it is missing TwoFly offers to install it (macOS asks for your password).
-
-**Prefer the `.app` directly?** The CI artifact `TwoFly-dmg` carries **`TwoFly.app`** as a folder next to
-`TwoFly.dmg` — no separate zip is made: unpack the artifact (GitHub always packs artifacts as a zip for download),
-drag `TwoFly.app` onto Applications, done. It is the exact same app as in the dmg. The same first-time Gatekeeper
-step below applies.
 
 ## First start
 
@@ -48,7 +44,7 @@ LAN and offline play work without Steam.
 **What was here before.** At its first start (before it changes anything) TwoFly writes down what is already on this
 Mac in `~/Library/Application Support/TwoFly/prereqs.state`, and later what it installed itself. UNDO only removes
 what TwoFly installed: a Rosetta 2 or a Steam that was already there stays, and so does a Steam you installed in the
-prefix yourself. An install from an older TwoFly.dmg (a prefix but no `prereqs.state`) counts everything in it as
+prefix yourself. An install from an older TwoFly (a prefix but no `prereqs.state`) counts everything in it as
 already there. The buttons never touch `~/Documents/My Games/TwoFly` or `~/Games/TwoFly`.
 
 `prereqs.state` (key=value): `init_done`, `rosetta.existed_before`, `rosetta.installed_by_us`,
@@ -83,12 +79,12 @@ and 4, and FlatOut 2) through [DXVK](https://github.com/doitsujin/dxvk) (Direct3
 [MoltenVK](https://github.com/KhronosGroup/MoltenVK) (Vulkan on Metal). Both are in TwoFly.app. Games using DirectDraw,
 Direct3D 8, 10, 11 or OpenGL are not affected.
 
-- At the first start (and once in a prefix from an older TwoFly.dmg) the launcher first **checks it on this Mac**:
+- At the first start (and once in a prefix from an older TwoFly) the launcher first **checks it on this Mac**:
   `d3d9test.exe` (`macos/tools/d3d9test.cpp`) draws without a visible window and compares pixels, for 45 seconds at most and
   in a throwaway copy of the prefix (`dxvk-check`), so a hanging graphics driver cannot take TwoFly's own Wine with it. Only
   then the 32-bit `d3d9.dll` goes to `C:\windows\syswow64` and the 64-bit one to `C:\windows\system32` of TwoFly's prefix.
   When the check fails, that prefix keeps Wine's own files, the MAC tab says so, and it is tried again only by INSTALL or
-  with a newer TwoFly.dmg.
+  with a newer TwoFly.app.
 - A `d3d9.dll` in the prefix that is neither Wine's nor TwoFly's is never touched.
 - The launcher sets `WINEDLLOVERRIDES` (`d3d9=n,b`: DXVK when it is there, else Wine's own), `VK_ICD_FILENAMES` and
   `VK_DRIVER_FILES` (the MoltenVK in `Resources/dxvk`), `DXVK_STATE_CACHE_PATH=C:\TwoFly\dxvk-cache` (so nothing is written
@@ -151,7 +147,7 @@ prefix and the CD key copy below, so it does not matter which one starts the gam
   the app names; a package that is already there is never replaced (it updates itself). Without internet, or
   when a check fails, nothing is placed, the game keeps the usual route, and TwoFly tries again at its next start.
 - A newer package comes with the game's own releases (an asset `twofly-mac.json`, listed with its SHA-256 in
-  `checksums.txt`), so a new runtime or other settings need neither a new TwoFly.dmg nor a change in the shared folder.
+  `checksums.txt`), so a new runtime or other settings need neither a new TwoFly.app nor a change in the shared folder.
 
 How it works: `TwoFly.exe` runs in the bundled (Rosetta) Wine and cannot start a native Wine itself. The launcher
 links `C:\TwoFly\GamesMac` to the `GamesMac` folder (also when that is not there yet) and runs `Resources/mac/gamesmac.sh` next to `TwoFly.exe`, a helper
@@ -182,13 +178,17 @@ whether `GamesMac` changed and then reads it again. What happened is in `gamesma
 ## Where your games go
 
 **The `Games` folder next to what you run — just like next to `TwoFly.exe` on Windows.** Put it next to
-`TwoFly.app` (for example in the folder where the app is installed) or next to `TwoFly.dmg` if you run the app
-straight from the disk image; the launcher log says what it chose:
+`TwoFly.app` (for example in the folder where the app is installed); the launcher log says what it chose:
 
     games folder: .../Games (next to TwoFly.app in ...)
 
 If there is no `Games` folder there, TwoFly looks for the shared Windows OneDrive games folder (the `games/Games`
-folder that holds the Windows `TwoFly.exe`), and only if that does not exist either it makes `~/Games/TwoFly`.
+folder that holds the Windows `TwoFly.exe`), and only if that does not exist either it uses the folder of the start before,
+or makes `~/Games/TwoFly`.
+
+macOS runs an app that you open straight from Downloads from a temporary, read-only copy with another path every time
+(app translocation). TwoFly works there too, but cannot see a `Games` folder next to it: it then uses `~/Games/TwoFly`. Once you
+have moved TwoFly.app with Finder, for example to Applications, macOS runs it from its own place.
 
 Put your Windows game folders in that `Games` folder, one folder per game, for example:
 
@@ -223,10 +223,9 @@ TwoFly and delete that folder). Your games and your settings in Documents stay.
 1. checks that this is an Apple Silicon Mac (`sysctl hw.optional.arm64`, which is right under Rosetta 2 too); if not, it
    shows a message and closes with exit code 7. The bundled x86_64 Wine runs through Rosetta 2;
 2. creates the Wine prefix on the first start (`wineboot --init`);
-3. copies `TwoFly.exe` from the app into `C:\TwoFly` when the app brings a different exe than last time (a new dmg).
+3. copies `TwoFly.exe` from the app into `C:\TwoFly` when the app brings a different exe than last time (a new TwoFly.app).
    In between TwoFly updates its own exe there at every start, exactly like on Windows;
-4. links `C:\TwoFly\Games` to the `Games` folder next to `TwoFly.app` (or next to the `TwoFly.dmg` when started from
-   the mounted image); without one, the shared Windows OneDrive games folder, otherwise `~/Games/TwoFly`;
+4. links `C:\TwoFly\Games` to the `Games` folder next to `TwoFly.app`; without one, the shared Windows OneDrive games folder, otherwise `~/Games/TwoFly`;
 5. sets up DXVK for Direct3D 9 games, unless it was undone (see [DXVK](#dxvk));
 6. runs `C:\TwoFly\TwoFly.exe` with `WINEDEBUG=-all` and passes on any arguments given to the app, for example
    `open -a TwoFly --args <arguments>`.
@@ -260,14 +259,14 @@ the pinned Wine 11.23 source (the patch is also in `wine-licenses/` and the file
   [Wine AppDB](https://appdb.winehq.org) is a good place to look. Games using DirectX 10/11/12 or anti-cheat are the
   most likely to have trouble.
 - **Apple Silicon** runs Wine through Rosetta 2. Apple has announced that Rosetta 2 stays fully available up to
-  macOS 27 and is limited after that; a later TwoFly.dmg may then need a native arm64 Wine. Games with a GamesMac
+  macOS 27 and is limited after that; a later TwoFly.app may then need a native arm64 Wine. Games with a GamesMac
   package (see above) already run without Rosetta on macOS 27 and newer.
 - **DXVK** is checked automatically on GitHub's virtual Apple Silicon Mac with a small Direct3D 9 program, not with real
   games. How much faster a game gets differs per game and Mac: that virtual Mac has no OpenGL to compare with.
 - The star of favorites on JOIN shows as an empty box: Wine's own fonts have no star.
 - **Not notarized**: there is no Apple Developer ID, so the first start needs the Gatekeeper step above, and again
-  after installing a new TwoFly.dmg.
-- Tested automatically on GitHub's macOS runners (Apple Silicon with Rosetta 2): the dmg, the app bundle, the first and
+  after installing a new TwoFly.app.
+- Tested automatically on GitHub's macOS runners (Apple Silicon with Rosetta 2): the zip, the app bundle, the first and
   a second start, Direct3D 9 through DXVK, and TwoFly's own screenshot of its window. Not tested on a real Mac with real games.
 
 ## Build
@@ -277,5 +276,5 @@ On a Mac (or GitHub Actions, `.github/workflows/macos-dmg.yml`):
     macos/fetch-twofly.sh latest build/exe      # the released TwoFly.exe, checked against twofly-manifest.txt
     macos/build-exe.sh build/exe                # or: TwoFly.exe from these sources (llvm-mingw, version X.Y.Z-dev)
     macos/build-dxvk.sh build/dxvk              # the patched DXVK (also runs on Linux; needs meson, ninja, glslang, mingw-w64)
-    DXVK_DIR=build/dxvk macos/build-dmg.sh build/exe build     # -> build/TwoFly.dmg
-    macos/smoke-test.sh build/TwoFly.dmg build/evidence
+    DXVK_DIR=build/dxvk macos/build-app.sh build/exe build     # -> build/TwoFly.app.zip
+    macos/smoke-test.sh build/TwoFly.app.zip build/evidence
