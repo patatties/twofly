@@ -7,7 +7,7 @@
 <!--
   The players' guide next to TwoFly.exe in OneDrive/games. Edit this file directly.
   - High level: no game names, sizes or versions, so it does not go out of date.
-  - Use the names people see on their screen (TwoFly.exe, Games, I accept, PLAY), never numbers or codes for them.
+  - Use the names people see on their screen (TwoFly.exe, I accept, ADD DOWNLOAD LINK, PLAY), never numbers or codes for them.
   - One action per step, with a picture of the screen it is about. Green = this is what you need or click.
   - Windows and Mac are never mixed: class "w" is Windows only, "m" is Mac only.
   - Dutch first; every text has an English twin (lang="nl" / lang="en"). Works without JavaScript.
@@ -73,6 +73,11 @@ p + p { margin-top: 12px }
 .cards u { display: block; width: 72%; height: 8px; border-radius: 4px; background: #7FA5A0; margin-bottom: 26px }
 .cards b { display: block; background: #1FC15C; color: #06210F; border-radius: 4px; text-align: center; font-size: 15px; padding: 5px 0 }
 
+.cards .dl { background: none; border: 1px solid var(--teal); color: #E8FFFC; font-size: 12px; padding: 6px 0 }
+.cards em { display: block; height: 6px; margin: 11px 0 12px; border-radius: 3px; background: #0D1F1E; overflow: hidden } .cards s { display: block; height: 100%; background: var(--teal) }
+.add { display: inline-block; background: #1FC15C; color: #06210F; font-weight: 700; font-size: 15px; border-radius: 6px; padding: 10px 18px }
+.paste { background: #F0F0F0; border-radius: 6px; margin: 16px 0 4px; padding: 14px 16px 16px; font-size: 15px; color: #222 }
+.paste div { background: #fff; border: 1px solid #777; padding: 5px 9px; margin: 7px 0 13px; color: #888 } .paste b { background: var(--green); color: #fff; border-radius: 4px; padding: 5px 24px }
 .two { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin: 22px 0 }
 .two div { border: 2px solid var(--line); border-radius: 12px; padding: 20px 22px }
 .two b { display: inline-block; margin-top: 10px; background: #0D1F1E; color: var(--teal); border-radius: 6px; padding: 5px 18px; font-size: 22px }
@@ -95,6 +100,7 @@ details p { padding: 8px 0 4px 21px }
 <body>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
 <symbol id="folder" viewBox="0 0 64 64"><path d="M5 15a4 4 0 0 1 4-4h15l6 7h25a4 4 0 0 1 4 4v28a4 4 0 0 1-4 4H9a4 4 0 0 1-4-4z" fill="#D99A1C"/><path d="M5 26a3 3 0 0 1 3-3h48a3 3 0 0 1 3 3v24a4 4 0 0 1-4 4H9a4 4 0 0 1-4-4z" fill="#FFCB4D"/></symbol>
+<symbol id="link" viewBox="0 0 64 64"><g fill="none" stroke="#0B7A3B" stroke-width="7" stroke-linecap="round"><path d="M27 37a11 11 0 0 0 16 0l10-10a11.300 11.300 0 0 0-16-16l-5 5"/><path d="M37 27a11 11 0 0 0-16 0L11 37a11.300 11.300 0 0 0 16 16l5-5"/></g></symbol>
 <symbol id="page" viewBox="0 0 64 64"><path d="M15 6h24l12 12v38a3 3 0 0 1-3 3H15a3 3 0 0 1-3-3V9a3 3 0 0 1 3-3z" fill="#fff" stroke="#7C918D" stroke-width="3"/><path d="M21 28h21M21 37h21M21 46h14" stroke="#7C918D" stroke-width="3"/></symbol>
 </defs></svg>
 <input class="pick" type="radio" name="os" id="win" checked aria-label="Windows">
@@ -120,22 +126,20 @@ details p { padding: 8px 0 4px 21px }
   <div class="need">
     <div><span class="ico"></span><b><span class="w">TwoFly.exe</span><span class="m">TwoFly.dmg</span></b><span lang="nl">Het programma</span><span lang="en">The program</span></div>
     <div class="plus">+</div>
-    <div><svg aria-hidden="true"><use href="#folder"/></svg><b>Games</b><span lang="nl">De map met spellen</span><span lang="en">The folder with games</span></div>
+    <div><svg aria-hidden="true"><use href="#link"/></svg><b><span lang="nl">Jouw link</span><span lang="en">Your link</span></b><span lang="nl">Heb je er geen? Vraag degene van wie je TwoFly kreeg.</span><span lang="en">Don't have one? Ask the person who gave you TwoFly.</span></div>
   </div>
 </section>
 
 <section class="step">
   <div>
-    <h2><span class="n"><span lang="nl">Stap 1</span><span lang="en">Step 1</span></span><span lang="nl">Download wat groen is</span><span lang="en">Download what is green</span></h2>
-    <p><span lang="nl">Vink ze aan in OneDrive en klik op Downloaden.</span><span lang="en">Tick them in OneDrive and click Download.</span></p>
-    <p class="m small"><span lang="nl">GamesMac is een kleine extra voor de Mac. Neem hem gewoon mee.</span><span lang="en">GamesMac is a small extra for the Mac. Just take it along.</span></p>
-    <p class="tip"><span lang="nl"><b>Games is groot.</b> Wil je niet alles? Maak zelf een map die Games heet en zet daar alleen de spellen in die je wilt.</span><span lang="en"><b>Games is big.</b> Don't want everything? Make a folder named Games yourself and put only the games you want in it.</span></p>
+    <h2><span class="n"><span lang="nl">Stap 1</span><span lang="en">Step 1</span></span><span lang="nl">Download TwoFly</span><span lang="en">Download TwoFly</span></h2>
+    <p><span lang="nl">Vink in OneDrive alleen dit ene bestand aan en klik op Downloaden.</span><span lang="en">In OneDrive, tick only this one file and click Download.</span></p>
+    <p class="tip"><span lang="nl"><b>Sla de map Games over.</b> Je spellen haal je straks in TwoFly zelf. Dat gaat sneller en gaat niet stuk.</span><span lang="en"><b>Skip the Games folder.</b> You get your games in TwoFly itself. That is faster and does not break.</span></p>
   </div>
   <div class="window">
     <div class="bar"><span>OneDrive</span><span class="go"><span lang="nl">Downloaden</span><span lang="en">Download</span></span></div>
-    <div class="row on"><i></i><svg aria-hidden="true"><use href="#folder"/></svg>Games</div>
-    <div class="row w"><i></i><svg aria-hidden="true"><use href="#folder"/></svg>GamesMac</div>
-    <div class="row on m"><i></i><svg aria-hidden="true"><use href="#folder"/></svg>GamesMac</div>
+    <div class="row"><i></i><svg aria-hidden="true"><use href="#folder"/></svg>Games</div>
+    <div class="row"><i></i><svg aria-hidden="true"><use href="#folder"/></svg>GamesMac</div>
     <div class="row"><i></i><svg aria-hidden="true"><use href="#page"/></svg>README.html</div>
     <div class="row w"><i></i><span class="ico"></span>TwoFly.dmg</div>
     <div class="row on m"><i></i><span class="ico"></span>TwoFly.dmg</div>
@@ -146,24 +150,8 @@ details p { padding: 8px 0 4px 21px }
 
 <section class="step">
   <div>
-    <h2><span class="n"><span lang="nl">Stap 2</span><span lang="en">Step 2</span></span><span lang="nl">Zet ze samen in één map</span><span lang="en">Put them together in one folder</span></h2>
-    <p class="w"><span lang="nl">Zo moet het eruitzien: TwoFly.exe en Games naast elkaar.</span><span lang="en">It should look like this: TwoFly.exe and Games side by side.</span></p>
-    <p class="m"><span lang="nl">Open TwoFly.dmg en sleep TwoFly naar de map waar Games staat. Dus niet naar Programma's.</span><span lang="en">Open TwoFly.dmg and drag TwoFly to the folder that holds Games. So not to Applications.</span></p>
-    <p class="tip"><span lang="nl"><b>Kreeg je een zip?</b> Pak die eerst uit.</span><span lang="en"><b>Did you get a zip?</b> Unpack it first.</span></p>
-  </div>
-  <div class="window">
-    <div class="bar"><span lang="nl">Jouw map</span><span lang="en">Your folder</span></div>
-    <div class="files">
-      <div><span class="ico"></span><span class="w">TwoFly.exe</span><span class="m">TwoFly</span></div>
-      <div><svg aria-hidden="true"><use href="#folder"/></svg>Games</div>
-      <div class="m"><svg aria-hidden="true"><use href="#folder"/></svg>GamesMac</div>
-    </div>
-  </div>
-</section>
-
-<section class="step">
-  <div>
-    <h2><span class="n"><span lang="nl">Stap 3</span><span lang="en">Step 3</span></span><span lang="nl">Open TwoFly</span><span lang="en">Open TwoFly</span></h2>
+    <h2><span class="n"><span lang="nl">Stap 2</span><span lang="en">Step 2</span></span><span lang="nl">Open TwoFly</span><span lang="en">Open TwoFly</span></h2>
+    <p class="m"><span lang="nl">Open TwoFly.dmg en sleep TwoFly naar Programma's.</span><span lang="en">Open TwoFly.dmg and drag TwoFly to Applications.</span></p>
     <p><span lang="nl">Dubbelklik op TwoFly. Je ziet dit scherm. Klik op <b>I accept</b>.</span><span lang="en">Double-click TwoFly. You see this screen. Click <b>I accept</b>.</span></p>
     <p class="tip w"><span lang="nl"><b>Eerst een waarschuwing van Windows?</b> Dat is normaal. Klik op Meer informatie en dan op Toch uitvoeren.</span><span lang="en"><b>A warning from Windows first?</b> That is normal. Click More info, then Run anyway.</span></p>
     <p class="tip m"><span lang="nl"><b>Houdt je Mac hem tegen?</b> Dat is normaal. Open Systeeminstellingen, dan Privacy en beveiliging, en klik op Toch openen.</span><span lang="en"><b>Does your Mac stop it?</b> That is normal. Open System Settings, then Privacy &amp; Security, and click Open Anyway.</span></p>
@@ -173,13 +161,26 @@ details p { padding: 8px 0 4px 21px }
 
 <section class="step">
   <div>
-    <h2><span class="n"><span lang="nl">Klaar</span><span lang="en">Done</span></span><span lang="nl">Klik op PLAY</span><span lang="en">Click PLAY</span></h2>
-    <p><span lang="nl">Al je spellen staan er. Klik op PLAY bij het spel dat je wilt spelen.</span><span lang="en">All your games are there. Click PLAY on the one you want to play.</span></p>
-    <p class="small"><span lang="nl">Updates gaan vanzelf.</span><span lang="en">Updates happen by themselves.</span></p>
+    <h2><span class="n"><span lang="nl">Stap 3</span><span lang="en">Step 3</span></span><span lang="nl">Plak je link</span><span lang="en">Paste your link</span></h2>
+    <p><span lang="nl">Klik op <b>ADD DOWNLOAD LINK</b>. Plak je link in het vakje en klik op <b>Add</b>.</span><span lang="en">Click <b>ADD DOWNLOAD LINK</b>. Paste your link in the box and click <b>Add</b>.</span></p>
+    <p class="small"><span lang="nl">Dit doe je maar één keer. Hou de link voor jezelf.</span><span lang="en">You only do this once. Keep the link to yourself.</span></p>
   </div>
   <div class="window"><div class="app">
     <div class="tabs"><span class="sel">GAMES</span><span>JOIN</span><span>HOST</span></div>
-    <div class="cards"><div><u></u><b>PLAY</b></div><div><u style="width:56%"></u><b>PLAY</b></div><div><u style="width:80%"></u><b>PLAY</b></div><div><u style="width:62%"></u><b>PLAY</b></div><div><u style="width:84%"></u><b>PLAY</b></div><div><u style="width:50%"></u><b>PLAY</b></div></div>
+    <span class="add">ADD DOWNLOAD LINK</span>
+    <div class="paste"><p>Paste the link you were given:</p><div>https://...</div><b>Add</b></div>
+  </div></div>
+</section>
+
+<section class="step">
+  <div>
+    <h2><span class="n"><span lang="nl">Klaar</span><span lang="en">Done</span></span><span lang="nl">Klik op DOWNLOAD, dan op PLAY</span><span lang="en">Click DOWNLOAD, then PLAY</span></h2>
+    <p><span lang="nl">Klik op DOWNLOAD bij een spel dat je wilt. Is het klaar, dan staat er PLAY.</span><span lang="en">Click DOWNLOAD on a game you want. When it is ready, the button says PLAY.</span></p>
+    <p class="small"><span lang="nl">Je mag TwoFly tussendoor sluiten. De volgende keer gaat hij verder. Updates gaan vanzelf.</span><span lang="en">You can close TwoFly in between. It goes on the next time. Updates happen by themselves.</span></p>
+  </div>
+  <div class="window"><div class="app">
+    <div class="tabs"><span class="sel">GAMES</span><span>JOIN</span><span>HOST</span></div>
+    <div class="cards"><div><u></u><b>PLAY</b></div><div><u style="width:56%"></u><b>PLAY</b></div><div><u style="width:80%"></u><em><s style="width:45%"></s></em></div><div><u style="width:62%"></u><b class="dl">DOWNLOAD</b></div><div><u style="width:84%"></u><b class="dl">DOWNLOAD</b></div><div><u style="width:50%"></u><b class="dl">DOWNLOAD</b></div></div>
   </div></div>
 </section>
 
@@ -195,9 +196,12 @@ details p { padding: 8px 0 4px 21px }
 
 <section>
   <h2><span lang="nl">Lukt het niet?</span><span lang="en">Not working?</span></h2>
-  <details><summary><span lang="nl">Ik zie geen spellen</span><span lang="en">I see no games</span></summary><p><span lang="nl">Kijk of de map Games naast TwoFly staat, en of hij precies zo heet.</span><span lang="en">Check that the Games folder is next to TwoFly and has exactly that name.</span></p></details>
+  <details><summary><span lang="nl">Mijn link werkt niet</span><span lang="en">My link does not work</span></summary><p><span lang="nl">Kopieer de hele link, van begin tot eind. Werkt hij nog niet, vraag dan om een nieuwe. Je vervangt hem bij SETTINGS.</span><span lang="en">Copy the whole link, from start to end. Still not working? Ask for a new one. You replace it in SETTINGS.</span></p></details>
+  <details><summary><span lang="nl">Het downloaden stopt</span><span lang="en">The download stops</span></summary><p><span lang="nl">Laat TwoFly open staan. Is je internet terug, dan gaat hij vanzelf verder.</span><span lang="en">Leave TwoFly open. When your internet is back, it goes on by itself.</span></p></details>
+  <details><summary><span lang="nl">Er is te weinig ruimte</span><span lang="en">There is not enough space</span></summary><p><span lang="nl">Maak ruimte vrij op je computer en klik op TRY AGAIN.</span><span lang="en">Free up space on your computer and click TRY AGAIN.</span></p></details>
+  <details><summary><span lang="nl">Waar staan mijn spellen?</span><span lang="en">Where are my games?</span></summary><p><span lang="nl"><span class="w">In C:\Users\jouw naam\TwoFly.</span><span class="m">In je thuismap, in Games en dan TwoFly.</span> Wil je een spel weg? Gooi daar de map van dat spel weg.</span><span lang="en"><span class="w">In C:\Users\your name\TwoFly.</span><span class="m">In your home folder, in Games and then TwoFly.</span> Want to remove a game? Delete its folder there.</span></p></details>
+  <details><summary><span lang="nl">Ik heb al een map Games</span><span lang="en">I already have a Games folder</span></summary><p><span lang="nl">Prima. Zet TwoFly ernaast, dan ziet hij je spellen. Je link plak je dan rechtsonder, bij Add a private download link.</span><span lang="en">Fine. Put TwoFly next to it and it finds your games. Your link then goes in the bottom right corner, at Add a private download link.</span></p></details>
   <details><summary><span lang="nl">We vinden elkaar niet</span><span lang="en">We cannot find each other</span></summary><p><span lang="nl">Ga allemaal op hetzelfde wifi. Vraagt je computer of het spel het netwerk mag gebruiken? Zeg ja.</span><span lang="en">All use the same Wi-Fi. Does your computer ask if the game may use the network? Say yes.</span></p></details>
-  <details><summary><span lang="nl">Het downloaden stopt steeds</span><span lang="en">The download keeps stopping</span></summary><p><span lang="nl">Download de spellen dan een voor een.</span><span lang="en">Download the games one at a time.</span></p></details>
   <details class="m"><summary><span lang="nl">Mijn Mac vraagt om Rosetta</span><span lang="en">My Mac asks for Rosetta</span></summary><p><span lang="nl">Klik op Install. Dat hoeft maar één keer.</span><span lang="en">Click Install. You only do this once.</span></p></details>
 </section>
 <div class="end"></div>

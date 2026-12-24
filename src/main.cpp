@@ -1976,12 +1976,12 @@ void PaintGames(HDC dc, const RECT& cr) {
             if (st == download::ListState::Refused || st == download::ListState::Bad) PaintLinkEntry(dc, pad, top + S(36));
             return;
         }
-        Text(dc, L"No games yet: put your own games in a Games folder next to TwoFly.",
-             Rc(pad, top, cr.right - pad, top + S(30)), g_fCard, kText);
-        Button(dc, Rc(pad, top + S(42), pad + S(260), top + S(82)), L"OPEN GAMES FOLDER", true, kOpenGames);
-        Text(dc, g_folder + L"\\Games", Rc(pad, top + S(92), cr.right - pad, top + S(114)), g_fSmall, kMuted,
-             DT_LEFT | DT_SINGLELINE | DT_PATH_ELLIPSIS);
-        PaintLinkEntry(dc, pad, top + S(124));
+        // The first start of someone who was given a link: that button comes first.
+        Text(dc, L"No games yet.", Rc(pad, top, cr.right - pad, top + S(30)), g_fCard, kText);
+        Button(dc, Rc(pad, top + S(42), pad + S(260), top + S(82)), L"ADD DOWNLOAD LINK", true, kLinkEdit);
+        Button(dc, Rc(pad + S(272), top + S(42), pad + S(532), top + S(82)), L"OPEN GAMES FOLDER", false, kOpenGames);
+        Text(dc, L"Were you given a private link? Add it here. Your own games go in the Games folder next to TwoFly.",
+             Rc(pad, top + S(94), cr.right - pad, top + S(116)), g_fSmall, kMuted, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
         return;
     }
     auto cell = [&](int i) {
