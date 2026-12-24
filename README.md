@@ -280,9 +280,9 @@ which waits, maps exit 0 to updated/up to date and 2 to updates switched off, an
 Half-Life is the non-Steam line: it starts without the Steam client and plays on LAN
 only, from the game's own server browser. HOST for Half-Life passes the chosen map, server name, max players and optional
 password straight to the game (`-- +hostname ... +maxplayers N +sv_password ... +map <map>`), so a LAN server starts
-right away instead of the main menu. MW2, Left 4 Dead 2 and R6 Vegas 2 need the Steam client running: PLAY says so
-first instead of starting. A mod launcher (and R6 Vegas 2) also needs the Steam game installed, as far as Steam's registry
-says. `TWOFLY_TEST_STEAM=on|off` fakes the running Steam client in tests.
+right away instead of the main menu. MW2 needs the Steam client running: PLAY says so first instead of starting. Left 4
+Dead 2 (0.2.0+) and R6 Vegas 2 start Steam themselves. A mod launcher (and R6 Vegas 2) also needs the Steam game
+installed, as far as Steam's registry says. `TWOFLY_TEST_STEAM=on|off` fakes the running Steam client in tests.
 
 Test switches: `TWOFLY_GAMES_DIR=<folder>`, `TWOFLY_TAB=games|join|host|settings`,
 `TWOFLY_SOURCE=all|steam|lan|internet|favorites`, `TWOFLY_HOSTGAME=<game id>`, `TWOFLY_TESTMODE=1` (no focus),

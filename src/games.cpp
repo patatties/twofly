@@ -82,11 +82,12 @@ const std::vector<Profile>& Profiles() {
          nullptr, nullptr, nullptr, true, nullptr, 10190, false, L"--test --dry-run --no-input-capture"},
         // Left 4 Dead 2 (#48): launcher\left-4-dead-2.exe (mod) or the repack; Steam's own game (app 550), always
         // -insecure. Its updater keeps mod_version= in cache\updater.state and has a production --update-only
-        // switch: UPDATE runs the exe hidden with it (updateArgs), so the game is never started.
+        // switch: UPDATE runs the exe hidden with it (updateArgs), so the game is never started. From 0.2.0 it starts
+        // Steam itself; an older one updates itself first.
         {"l4d2", L"Left 4 Dead 2 Online", L"Left 4 Dead 2*.exe;left-4-dead-2*.exe", "left-4-dead-2-online", nullptr,
          nullptr, L"", L"", L"", L"Starts Left 4 Dead 2: create a lobby with Server Type Local Server.",
          L"Left 4 Dead 2\\logs", L"Left 4 Dead 2\\cache\\updater.state", nullptr, nullptr, nullptr, nullptr, true,
-         L"Lobbies: in the game, through Steam", 550, false, L"--update-only"},
+         L"Lobbies: in the game, through Steam", 550, true, L"--update-only"},
         // Rainbow Six Vegas 2 (#49): R6V2Launcher.exe (mod) or the repack, which keeps its launcher in cache\mod.
         // The game starts through Steam (app 15120); the launcher starts Steam itself. Steam lobbies on Spacewar
         // (game=rainbow-six-vegas-2) from its helper; "+connect_lobby <id>" joins one.

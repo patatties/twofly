@@ -64,8 +64,8 @@
   repack-exe en een eventuele launcher uit de mod-zip, nooit de exe van het originele spel. Versie: de hoogste van de
   bestandseigenschappen, Half-Life's repack-trailer (`HalfLifeRepackVersion`, HLCPEXE/HLRPK) en `versionFile` (een exe,
   `key=...version` of alleen de versie). `steamApp`: alleen MW2, Left 4 Dead 2 en R6 Vegas 2 hebben een Steam-app;
-  PLAY/HOST/JOIN doen eerst `SteamProblem` (Steam-client draait, en bij een mod-launcher of R6 Vegas 2 is het spel volgens
-  het register geinstalleerd). Half-Life is de non-Steam lijn: geen Steam-controle bij PLAY, alleen LAN, en de versie komt
+  PLAY/HOST/JOIN doen eerst `SteamProblem` (Steam-client draait, behalve bij `steamStarts`: Left 4 Dead 2 en R6 Vegas 2 starten
+  Steam zelf; en bij een mod-launcher of R6 Vegas 2 is het spel volgens het register geinstalleerd). Half-Life is de non-Steam lijn: geen Steam-controle bij PLAY, alleen LAN, en de versie komt
   uit de HLCPEXE/HLRPK-trailer. `lobbyKey` null = TwoFly ziet hun lobby's niet (geen Spacewar): geen chip op JOIN,
   `cardNote` op de kaart. Een
   nieuwe schakelaar van een van deze games pas inbouwen als hij in hun release staat.
