@@ -15,6 +15,11 @@ bool IsWine();
 // %OneDriveConsumer% or %OneDriveCommercial%.
 bool Synced(const std::wstring& path);
 
+// A file that is written here is uploaded: the folder (or the nearest one above it that is there) is below the root of a
+// sync client. Synced() only looks at the entry itself: a new folder is not a placeholder yet, and one that was moved out of
+// OneDrive still is.
+bool InSyncedFolder(const std::wstring& folder);
+
 // The cloud files placeholder state of the directory entry (CF_PLACEHOLDER_STATE_*, bit 0x8 = IN_SYNC), or -1 when it
 // cannot be read (no cldapi, no such file). 0 = not a placeholder.
 long PlaceholderState(const std::wstring& path);

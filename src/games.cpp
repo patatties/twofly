@@ -14,7 +14,7 @@
 
 #include "cloud.h"
 #include "gameupdate.h"
-#include "mac.h"
+#include "location.h"
 #include "modfolder.h"
 #include "util.h"
 
@@ -394,6 +394,21 @@ void Parts(const std::wstring& exe, unsigned long long* bytes, int* online, bool
     FindClose(h);
 }
 
+std::vector<std::wstring> PartFiles(const std::wstring& exe) {
+    std::vector<std::wstring> names;
+    const size_t slash = exe.find_last_of(L'\\'), dot = exe.find_last_of(L'.');
+    if (slash == std::wstring::npos || dot == std::wstring::npos || dot < slash) return names;
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW((exe.substr(0, dot) + L".*").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return names;
+    do {
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && IsPart(fd.cFileName, exe.substr(slash + 1, dot - slash - 1)))
+            names.push_back(fd.cFileName);
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    return names;
+}
+
 std::vector<Game> Scan(const std::wstring& folder, std::vector<std::wstring>* busy, bool* ok) {
     std::vector<Game> out;
     std::vector<std::wstring> copying;
@@ -403,11 +418,12 @@ std::vector<Game> Scan(const std::wstring& folder, std::vector<std::wstring>* bu
     bool games = ScanDir(out, folder + L"\\Games", 2, false, busy);
     bool top = ScanDir(out, folder, 1, true, busy);
     std::vector<std::wstring> tops = {folder, folder + L"\\Games"};
-    const std::wstring downloads = DownloadFolder();
-    if (!downloads.empty()) {
-        games = ScanDir(out, downloads, 2, false, busy) && games;
-        tops.push_back(downloads);
-        // TwoFly.exe may be in that folder, or next to it: one card per exe.
+    const auto places = location::Folders();
+    for (const auto& p : places) {
+        games = ScanDir(out, p, 2, false, busy) && games;
+        tops.push_back(p);
+    }
+    if (!places.empty()) {  // TwoFly.exe may be in that folder, or next to it: one card per exe
         std::set<std::wstring> seen;
         out.erase(std::remove_if(out.begin(), out.end(), [&seen](const Game& g) {
             std::wstring key = g.exe;
@@ -419,22 +435,6 @@ std::vector<Game> Scan(const std::wstring& folder, std::vector<std::wstring>* bu
     modfolder::Recognize(&out, *busy, tops);
     std::stable_sort(out.begin(), out.end(), CardOrder);
     return out;
-}
-
-std::wstring DownloadFolder() {
-    if (cloud::IsWine() || mac::Enabled()) return {};
-    wchar_t test[MAX_PATH];
-    DWORD n = GetEnvironmentVariableW(L"TWOFLY_TEST_USERPROFILE", test, MAX_PATH);
-    if (n && n < MAX_PATH) return std::wstring(test, n) + L"\\TwoFly";
-    if (GetEnvironmentVariableW(L"TWOFLY_TEST_DATA", nullptr, 0)) return util::DataDir() + L"\\profile\\TwoFly";
-    static const std::wstring dir = [] {
-        PWSTR profile = nullptr;
-        std::wstring d;
-        if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Profile, 0, nullptr, &profile)) && profile) d = profile;
-        if (profile) CoTaskMemFree(profile);
-        return d.empty() ? d : d + L"\\TwoFly";
-    }();
-    return dir;
 }
 
 std::wstring MyGames() {

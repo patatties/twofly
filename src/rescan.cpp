@@ -1,6 +1,7 @@
 #include "rescan.h"
 
 #include <algorithm>
+#include <mutex>
 #include <thread>
 
 #include "util.h"
@@ -135,7 +136,20 @@ Result Merge(const std::vector<games::Game>& old, const std::vector<games::Game>
 }
 
 void Watch(const std::wstring& folder, HWND wnd, UINT msg) {
+    static std::mutex lock;
+    static std::set<std::wstring> watched;
+    {
+        std::lock_guard<std::mutex> hold(lock);
+        if (!watched.insert(Key(folder)).second) return;
+    }
     std::thread([folder, wnd, msg] {
+        struct Over {  // the folder went away, or cannot be watched: it may be asked again
+            const std::wstring& folder;
+            ~Over() {
+                std::lock_guard<std::mutex> hold(lock);
+                watched.erase(Key(folder));
+            }
+        } over{folder};
         HANDLE h = FindFirstChangeNotificationW(folder.c_str(), TRUE,
                                                 FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME |
                                                     FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_ATTRIBUTES);

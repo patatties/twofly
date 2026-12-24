@@ -35,7 +35,8 @@ Result Merge(const std::vector<games::Game>& old, const std::vector<games::Game>
              const std::vector<std::wstring>& busy, const std::set<int>& pinned, Memory* memory, ULONGLONG now);
 
 // Posts msg to wnd when a file or folder in this folder (or below) is added, removed, renamed or changes size.
-// Runs on its own thread until the process ends; does nothing when the folder cannot be watched.
+// Runs on its own thread until the process ends or the folder goes; does nothing when the folder cannot be watched, or is
+// already.
 void Watch(const std::wstring& folder, HWND wnd, UINT msg);
 
 }  // namespace rescan

@@ -65,7 +65,8 @@ The opening screen is a tribute to the TwoFly CD-ROM from the nineties. After "I
   takes from the command line (name, map, game type, max players, password); HOST starts the game straight into
   hosting. The last choices are kept per game in `host.ini` (not the password). The switches below need the
   game version named; with an older exe TwoFly uses the old command line and says which version is needed.
-- **SETTINGS**: TwoFly's own update (check and install, and What's new in TwoFly), the log folder, an **In-game FPS**
+- **SETTINGS**: TwoFly's own update (check and install, and What's new in TwoFly), the **Games location** (where your
+  games are; CHANGE... moves them, see "Games location"), the log folder, an **In-game FPS**
   switch (on by default: a small "60 FPS" counter at the top centre of the screen while a game started by TwoFly is in
   the foreground; counted from Windows' per-process present statistics, nothing is injected into the game), and
   "send debug logs" to the makers' Discord channel (a dialog shows exactly what leaves the computer first).
@@ -126,7 +127,7 @@ Dege's, and the games are Remedy's and Rockstar's; none of them has anything to 
 A private link is something between you and the person who gave it to you; TwoFly comes without one and works the same
 without it. With a link:
 
-- A download goes to `C:\Users\<you>\TwoFly\<game>`. TwoFly treats that folder as a second `Games` folder, so you need no
+- A download goes to your games location, `C:\Users\<you>\TwoFly\<game>` unless you change it in SETTINGS. You need no
   `Games` folder for it. Saved games and settings stay where each game keeps them. (On a Mac: the `Games` folder.)
 - PAUSE, RESUME and CANCEL are on the card. One download at a time, the others wait. A lost connection, closing TwoFly or
   a crash costs little: it goes on by itself, also at the next start.
@@ -136,6 +137,46 @@ without it. With a link:
   update does not work, PLAY is there anyway, with UPDATE next to it.
 - The link is kept in `twofly.ini` on your PC only, or in the TwoFly.exe that someone made for you: then there is nothing to
   paste, and it stays after an update. It is never in a log or in "send debug logs". Replace or remove it in SETTINGS.
+
+## Games location
+
+One folder where downloads go and that TwoFly always looks in: `C:\Users\<you>\TwoFly`, or another one that you pick with
+**CHANGE...** on SETTINGS. TwoFly then moves your games there. The `Games` folder next to TwoFly.exe keeps working as well.
+
+- One question first: how many games, how big, from where to where. If there are games in the `Games` folder next to
+  TwoFly.exe you can let them come along. Is that folder in OneDrive, then the question says that they disappear from
+  OneDrive, also for everyone you share it with, and the box is not ticked by itself.
+- Only games move: the folder of a game as a whole, or a loose exe with its `.bin` and `.dat` parts. Other files stay, and
+  the old folder only goes when it is empty. Saved games and settings are not touched.
+- A folder with other things in it gets a folder `TwoFly` for the games. TwoFly refuses a folder in OneDrive (everything would
+  be uploaded), on the network, of Windows itself, or one that cannot be written to, and says so when there is too little space.
+- On the same disk it takes a moment. To another disk (and out of OneDrive) every file is copied, read back and compared
+  (SHA-256), and only then the old one is deleted, so a game is always complete in at least one place. Files that are only
+  online in OneDrive are downloaded first, which takes longer. Nothing in the new place is ever overwritten.
+- The other games can be played meanwhile. CANCEL puts back the game under way; what has moved stays moved, and TwoFly
+  looks in both places. Closing TwoFly, or a crash, costs little: the next start goes on.
+- A game that is open or being updated does not move. An unfinished download waits, goes along and goes on in the new place.
+
+### Games location on a Mac
+
+There only the Mac side knows the real folder. TwoFly.exe shows the section when the Mac launcher sets
+`TWOFLY_MAC_LOCATION=1`, and then only shows, asks and sends requests; picking the folder and moving is done on the Mac side.
+The files are in `%TWOFLY_MAC_DIR%\location`: UTF-8, one `key=value` per line, written to a temporary name and renamed.
+
+- `status.txt`, from the Mac side, rewritten at least every 5 seconds (older than 15 seconds counts as no answer):
+  `version=1`, `updated=<unix time>`, `path=<the location now, as the player knows it>` and `state=`
+  - `ready`; with `error=<text>` or `note=<text>` for the line next to the button (what went wrong, or "3 games moved.")
+  - `picking`: the folder window of macOS is open
+  - `picked`: `id=<id of the pick request>`, `to=<final path>`, `from=<path>`, `games=<n>`, `bytes=<n>`, `synced=yes|no` (the games
+    are in a synced folder now). TwoFly asks its question once per id
+  - `moving`: `to=`, `percent=<0-100>`, `game=<name>`, `folder=<what moves now, relative to Games>`, `number=<n>`, `count=<n>`. The
+    card of a game in `folder` says "Moving..." and cannot be played, and no download is written
+- `requests\<id>.req`, from TwoFly (the Mac side deletes it): `version=1`, `id=<id>`, `action=pick`, `move` (with `to=<the path of
+  picked>`: the player said yes), `cancel` (said no, or CANCEL during the move) or `open` (show the folder in Finder)
+
+The rules above are for the Mac side too: checked copies, nothing overwritten, refuse with one short `error`, and going on
+after a restart. TwoFly checks that no game is open before it sends `pick`. The way TwoFly.exe sees the games (`C:\TwoFly\Games`)
+must stay the same path after a move.
 
 ## Use
 
@@ -149,13 +190,13 @@ Games\CoD6 MW2 Online\Call of Duty Modern Warfare 2.exe and its .bin, .bin.001, 
 Games\Death Rally\dr.exe and the other files of your own copy
 ```
 
-TwoFly looks in `Games\` (two folder levels deep), in `%USERPROFILE%\TwoFly` (private downloads, the same) and, for the old
-layout, next to itself (one level deep).
+TwoFly looks in `Games\` (two folder levels deep), in the games location (`%USERPROFILE%\TwoFly` or the one on SETTINGS, the
+same) and, for the old layout, next to itself (one level deep).
 A game that is an exe with data parts next to it (`<name>.bin`, `<name>.bin.001` and on, `<name>.dat`) is one card,
 and its size counts all parts. While a part is still being copied the card waits; a part that is only online in
 OneDrive shows "Game data not downloaded from OneDrive yet".
 Everything TwoFly writes goes to `Documents\My Games\TwoFly`: logs (folder can be moved in SETTINGS,
-`twofly.ini`), cache, the extracted `steam_api.dll`, `favorites.txt`, `host.ini`, `mods` (backups and records of INSTALL MOD), `downloads` (how far an unfinished private download is). The settings files hold language-neutral ids; those of the Dutch versions (up to 0.2.3) are
+`twofly.ini`), cache, the extracted `steam_api.dll`, `favorites.txt`, `host.ini`, `mods` (backups and records of INSTALL MOD), `downloads` (how far an unfinished private download is), `move-<PC>.job` (how far a move of the games is). The settings files hold language-neutral ids; those of the Dutch versions (up to 0.2.3) are
 read and renamed at start.
 
 TwoFly updates itself at start from the latest GitHub release of this repo (see `src/update.h`). Off with
@@ -183,6 +224,7 @@ is exactly a released TwoFly.exe that is not newer than the one running. Anythin
 | Game updates | `src/gameupdate.cpp` | UPDATE per game, the same downloads, checks and result as its own updater: GTA2 / Death Rally (release zip, mod DLLs kept in `My Games\<game>\update\<v>`, archive in the exe rewritten), Generals (`zh-online-<v>.pak` kept in `update\`, exe pak rewritten), CoD4 (`mod-manifest.txt`: launcher, mod files appended to the `.dat`, CoD4x in My Games), CoD2 (`CoD2Online.exe --update-only --no-ui` hidden: the launcher updates itself, the mod package and the prelauncher in place without touching the `.bin` parts; the version comes from `My Games\CoD2-Online\mod-version.txt`, not from the exe's file properties, which hold the launcher version), FIFA 98 (`FIFA98.exe --update-only` hidden: patch build from 0.3.0, full build from 0.4.0; older patch builds get the exe from the release; an older full build must be replaced once by hand, the release exe is only the patch build and never overwrites it), SWAT 4 (`mod-manifest.txt`: launcher with the game's icon into the first 4 MB of the exe, mod files appended to the archive behind it, or both next to each other as exe and `.bin`), FlatOut 2 (`FlatOut2Online-update.txt` and `.bin`: the new online part into a free slot and the new starter over the first 2 MB, all inside the first 4 MB of the exe, which 0.1.0 and 0.1.1 have too although they cannot update themselves; the game files behind it are not copied or touched, and a copy of the old bytes in `cache\flatout2-*.undo` puts them back when it fails or the PC stops halfway), Velvet Table (`checksums.txt` and `VelvetTable-<v>-windows-x64.zip` from release `v<v>`: SHA-256 checked against `checksums.txt`, `Velvet Table.exe` taken out of the zip by name, written in `My Games\TwoFly\cache`, then swapped in via `.old` with rollback), and the other self-updaters through their own headless switches (`updateArgs` in `src/games.cpp`, run hidden by `UpdateOnly`): Left 4 Dead 2 `--update-only`, UT2004 / R6 Vegas 2 / Half-Life `--test --extract-only`, MW2 `--test --dry-run --no-input-capture`; exit 0 is updated or up to date, exit 2 means updates are off, anything else failed. All or nothing; a running game is never touched |
 | Own game folders | `src/modfolder.cpp` | Table of the original games (exe, size, SHA-256, files that must be there, helper programs that get no card), and INSTALL MOD, UPDATE and REMOVE MOD on a plain Death Rally or GTA2 folder: staging folder, SHA-256 and file name checks, backups and `manifest.txt` with the old and new hash per file in `My Games\TwoFly\mods\<game>-<id>`, `.twofly-new`/`.twofly-old` swap with a journal for roll back |
 | Private downloads | `src/download.cpp` | Only with a private link: reads its list (strict checks on names, sizes and hashes), fetches 32 MB pieces over four https connections straight into `<file>.twofly.tmp` next to the final place, keeps in `My Games\TwoFly\downloads` which pieces are checked, reads everything back at the end and renames. `src/net.cpp` (HTTP and SHA-256) is shared with the game updates |
+| Games location | `src/location.cpp` | Where the games are (`twofly.ini` `[location]`, one per PC, only when changed), the checks before a move, and the move: rename on the same disk, else copy to `<file>.twofly-move.tmp`, compare SHA-256, rename, delete the old files, exe last; `move-<PC>.job` keeps how far it is. What TwoFly keeps by path (records of INSTALL MOD, unfinished downloads, a cut-off FlatOut 2 update) goes along |
 | Feedback | `src/feedback.cpp` | Message plus all logs (last 1 MB per file) in one `logs.zip` written by TwoFly itself (no tar.exe, so it also works under Wine); on a Mac the launcher log is in the same zip |
 
 JOIN columns and filters per game (`src/join.cpp`, only what the game really sends):
@@ -294,6 +336,14 @@ cards (`get:<id>`, `pause:<id>@<percent>`, `resume:<id>`, `cancel:<id>@<percent>
 `TWOFLY_TEST_DATA` it is a folder in there), and `TWOFLY_TEST_FREE=<bytes>` and `TWOFLY_TEST_FAT32=1` replace what the
 disk says. With a link, a screenshot of GAMES also writes the cards as text (`<file.bmp>.txt`). `tools\cod2-test-stub.c` stands
 in for a game that updates itself (`TWOFLY_TEST_STUBSLEEP=<ms>`, `TWOFLY_TEST_STUBEXIT=<code>`).
+
+Tests of the Games location: `tools\test-location.ps1 [-Case <part of a name>] [-Shots <folder>] [-Big <exe>]` (made-up games in
+`%TEMP%`; `-Big` also moves a copy of that exe, with times). Switches, only with `TWOFLY_TESTMODE=1`:
+`TWOFLY_TEST_MOVE=<step>;...` presses the buttons (`change:<folder>`, `cancel@<percent>`, `rest`, `wait@<seconds>`, on a Mac `pick`),
+`TWOFLY_TEST_ANSWER=yes|yes+|yes-|no` answers the question (`+` ticks the box, `-` clears it), `TWOFLY_TEST_MOVECOPY=1` takes the
+route of another disk, `TWOFLY_TEST_MOVERATE=<KB/s>` makes it slow, `TWOFLY_TEST_MOVEFULL=<bytes>` fills the disk after that much,
+and `TWOFLY_TEST_FAILAT=[!]<step>` fails or ends TwoFly at a step (`Step` in `src/location.cpp`). A screenshot of SETTINGS also
+writes `location|<path>|<moving and percent>|<message>|<link>` as text.
 
 Tests of UPDATE for FlatOut 2 (on an exe with made-up game files, packed as `spike\pack.ps1` of that repo does it):
 `--mod-test update` with `TWOFLY_TEST_MODSOURCE=<folder>` that holds `flatout-2-online-releases.json` and the two files of the

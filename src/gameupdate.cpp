@@ -2496,6 +2496,10 @@ std::string Cod2Blocker(const games::Game& g) {
 
 // ---------------------------------------------------------------- public
 
+void Moved(const std::wstring& from, const std::wstring& to) {  // FlatOut 2: an update that was cut off
+    if (Exists(Fo2Undo::Path(from))) MoveFileExW(Fo2Undo::Path(from).c_str(), Fo2Undo::Path(to).c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+}
+
 bool RunningFrom(const std::wstring& exe) {
     wchar_t want[MAX_PATH * 2];
     if (!GetLongPathNameW(exe.c_str(), want, MAX_PATH * 2)) wcsncpy(want, exe.c_str(), MAX_PATH * 2 - 1), want[MAX_PATH * 2 - 1] = 0;

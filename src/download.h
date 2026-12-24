@@ -2,8 +2,9 @@
 // Private downloads: with a link that someone gave the player, GAMES also shows what that link offers and is not on this
 // PC yet, and DOWNLOAD fetches it. Without a link nothing here does anything.
 //
-// A game goes to %USERPROFILE%\TwoFly\<its folder> (games::DownloadFolder; on a Mac to the Games folder). <its folder> is the
-// one that its paths on the list begin with, else its title.
+// A game goes to <games location>\<its folder> (location.h; on a Mac to the Games folder). <its folder> is the one that its
+// paths on the list begin with, else its title. A download that is not finished stays where it began, unless the games move:
+// then it waits (Hold), goes along (Moved) and goes on in the new place.
 //
 // The link is https://<host>/#<code>. GET /list.json gives the list, GET /c/<sha256> one chunk of a file; both with
 // "Authorization: Bearer <code>". A wrong code is a 404. There are no ranges: a chunk (32 MB) is what is fetched again.
@@ -23,6 +24,7 @@
 
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "games.h"
@@ -55,7 +57,7 @@ Answer FetchList(const Link& link, std::vector<Spec>* out);
 
 enum class State {
     Available,  // on the list, not asked for
-    Waiting,    // another game is being downloaded
+    Waiting,    // another game is being downloaded, or the games are moving
     Loading,
     Offline,    // no connection (or the server is busy): goes on by itself
     Paused,
@@ -72,7 +74,7 @@ struct Item {
     State state = State::Available;
     int percent = 0;       // of the download, or of the check (Checking)
     int secondsLeft = -1;  // -1 = not known yet
-    std::string text;      // Failed: why. Waiting: the name of the game before it
+    std::string text;      // Failed: why. Waiting: for what (the game before it)
 };
 
 // Before anything is logged: what is saved must not appear in the log.
@@ -97,6 +99,14 @@ bool Get(const std::string& id);  // DOWNLOAD, RESUME and TRY AGAIN. False: anot
 void Pause(const std::string& id);
 void Cancel(const std::string& id);  // deletes what was downloaded
 void Forget(const std::string& id);  // a Placed game is on GAMES and its update has been tried
+
+// For location.cpp, while the games move. Hold(true) waits until nothing is written any more; what is asked for waits.
+void Hold(bool on);
+bool Mine();  // this TwoFly does the downloads (not another window)
+// The downloads that are not finished in this games location: the folder below it, and the name.
+std::vector<std::pair<std::wstring, std::wstring>> Unfinished(const std::wstring& base);
+// This folder is below another games location now: a download in it goes on there. Also before Start.
+void Moved(const std::wstring& from, const std::wstring& to, const std::wstring& folder);
 
 void Stop();  // TwoFly closes: at most 1.5 seconds for what is under way. The next start goes on
 

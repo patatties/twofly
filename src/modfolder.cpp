@@ -1291,6 +1291,41 @@ bool Update(const Game& g, const Progress& progress, std::string* msg) {
     return true;
 }
 
+void Moved(const std::wstring& from, const std::wstring& to) {
+    const std::wstring mods = util::DataDir() + L"\\mods\\";
+    std::vector<std::wstring> records;
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW((mods + L"*-*").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do records.push_back(fd.cFileName);
+    while (FindNextFileW(h, &fd));
+    FindClose(h);
+    for (const auto& r : records) {
+        const std::string id = util::N(r.substr(0, r.find_last_of(L'-')));
+        std::wstring root;
+        for (const wchar_t* name : {L"\\manifest.txt", L"\\manifest.next", L"\\journal.txt", L"\\journal.done"}) {
+            const std::wstring file = mods + r + name;
+            std::string text = util::ReadFile(file);
+            size_t p = text.compare(0, 7, "folder\t") == 0 ? 0 : text.find("\nfolder\t");
+            if (p == std::string::npos) continue;
+            p = text.find('\t', p) + 1;
+            const size_t e = text.find('\n', p);
+            if (e == std::string::npos) continue;
+            root = util::W(text.substr(p, e - p));
+            if (!Same(root, from) && !Under(root, from)) continue;
+            root = to + root.substr(from.size());
+            text.replace(p, e - p, util::N(root));
+            if (!WriteAll(file + L".tmp", text) || !MoveFileExW((file + L".tmp").c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+                Log("the record of " + util::N(root) + " cannot be written");
+        }
+        const std::wstring want = RecordDir(id, root);
+        if (!root.empty() && (Same(root, to) || Under(root, to)) && !Same(mods + r, want) && !Exists(want)) {
+            MoveFileExW((mods + r).c_str(), want.c_str(), MOVEFILE_WRITE_THROUGH);
+            Log("the record of the mod goes along to " + util::N(root));
+        }
+    }
+}
+
 bool Remove(const Game& g, bool changedToo, const Progress& progress, std::string* msg) {
     const Signature& s = *Sig(g);
     const std::wstring dir = RecordDir(s.id, g.root);

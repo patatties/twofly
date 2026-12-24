@@ -11,6 +11,9 @@ std::string N(const std::wstring& s);
 // 1234567 -> "1,234,567".
 std::string Thousands(unsigned long long v);
 
+// "3.1 GB", "46 MB": rounded up, so that "needed" is never less than it is.
+std::string Gb(unsigned long long bytes);
+
 // Documents\My Games\TwoFly (created if missing). All state of TwoFly lives here.
 std::wstring DataDir();
 std::wstring ExePath();

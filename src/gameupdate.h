@@ -52,6 +52,9 @@ std::string Swat4Launcher(const games::Game& g);
 // Blocking (worker thread). progress: 0..100. true: the game is up to date now. msg: short line.
 bool Run(const games::Game& g, const std::function<void(int)>& progress, std::string* msg);
 
+// The games location changed (location.h): what is kept about this exe by its path goes along.
+void Moved(const std::wstring& from, const std::wstring& to);
+
 // A process whose image is this exe (started outside TwoFly too).
 bool RunningFrom(const std::wstring& exe);
 

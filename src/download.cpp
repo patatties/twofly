@@ -16,6 +16,7 @@
 #include <thread>
 
 #include "json.h"
+#include "location.h"
 #include "net.h"
 #include "update.h"
 #include "util.h"
@@ -279,12 +280,7 @@ bool WriteAt(HANDLE h, uint64_t at, const void* buf, DWORD n) {
     return ::WriteFile(h, buf, n, &put, &ov) && put == n;
 }
 
-std::string Gb(uint64_t bytes) {  // rounded up, so that "needed" is never less than it is
-    char buf[32];
-    if (bytes >= (1ull << 30)) std::snprintf(buf, sizeof buf, "%.1f GB", std::ceil(bytes / 107374182.4) / 10);
-    else std::snprintf(buf, sizeof buf, "%u MB", (unsigned)((bytes + (1u << 20) - 1) >> 20));
-    return buf;
-}
+using util::Gb;
 
 std::string WriteError(DWORD e) {
     if (e == ERROR_DISK_FULL || e == ERROR_HANDLE_DISK_FULL) return "The disk is full.";
@@ -307,6 +303,7 @@ struct Job {
     bool paused = false, cancelled = false;
     int stage = kFetching;
     // not saved:
+    std::wstring base;                    // the games location that it goes to; its job file is named after that
     bool failed = false, checking = false;
     std::string text;
     uint64_t done = 0;                    // bytes of the checked chunks
@@ -339,8 +336,8 @@ struct Engine {
     std::condition_variable wake;
     HWND wnd = nullptr;
     UINT msg = 0;
-    std::wstring base, key;  // where the games go; the key of this PC and that folder in the names of the job files
-    bool ownFolders = true;  // OwnFolder is used (not on a Mac, where base is the Games folder)
+    std::wstring games;      // the Games folder: where the games go on a Mac
+    bool ownFolders = true;  // OwnFolder is used (not on a Mac)
     Link link;
     unsigned linkNo = 0;     // another link: an answer for the old one does not count
     bool keepLink = true;    // false: a link of a test, never saved
@@ -350,6 +347,7 @@ struct Engine {
     std::vector<JobPtr> jobs;
     JobPtr current;
     bool mine = false;       // this TwoFly does the downloads (not another window)
+    bool held = false;       // the games are moving: nothing is written
     bool closing = false;
     std::mutex saving;       // one job file at a time; taken before lock
 };
@@ -363,18 +361,31 @@ void Notify() {
     if (E().wnd) PostMessageW(E().wnd, E().msg, 0, 0);
 }
 
-std::wstring FinalPath(const Spec& s, int file) {
+std::wstring Base() {  // where a new download goes
+    const std::wstring here = location::Folder();
+    return here.empty() ? E().games : here;
+}
+// My Games may be synced between PCs: a job belongs to one PC and one folder.
+std::wstring KeyOf(const std::wstring& base) {
+    wchar_t pc[MAX_COMPUTERNAME_LENGTH + 1] = L"";
+    DWORD n = MAX_COMPUTERNAME_LENGTH + 1;
+    GetComputerNameW(pc, &n);
+    return util::W(net::ShaHex(util::N(Lower(std::wstring(pc) + L"|" + base))).substr(0, 8));
+}
+
+std::wstring FinalPath(const Spec& s, int file, const std::wstring& base) {
     std::wstring p = util::W((E().ownFolders ? OwnFolder(s) : "") + s.files[file].path);
     std::replace(p.begin(), p.end(), L'/', L'\\');
-    return E().base + L"\\" + p;
+    return base + L"\\" + p;
 }
-std::wstring FinalPath(const Job& j, int file) { return FinalPath(j.spec, file); }
+std::wstring FinalPath(const Job& j, int file) { return FinalPath(j.spec, file, j.base); }
 std::wstring TempPath(const Job& j, int file) { return FinalPath(j, file) + kTemp; }
 
 // ---------------------------------------------------------------- job files
 
 std::wstring JobDir() { return util::DataDir() + L"\\downloads"; }
-std::wstring JobPath(const Job& j) { return JobDir() + L"\\" + util::W(j.spec.id) + L"-" + E().key + L".job"; }
+std::wstring JobPath(const std::string& id, const std::wstring& base) { return JobDir() + L"\\" + util::W(id) + L"-" + KeyOf(base) + L".job"; }
+std::wstring JobPath(const Job& j) { return JobPath(j.spec.id, j.base); }
 
 std::string Serialize(const Job& j) {
     std::string s = std::string(kHeader) + "\nid " + j.spec.id + "\ntitle " + j.spec.title + "\nversion " + j.spec.version +
@@ -465,14 +476,16 @@ void DeleteJobFile(const Job& j) {
     DeleteFileW((JobPath(j) + L".new").c_str());
 }
 
-void LoadJobs() {
+// The jobs that go to this folder.
+std::vector<JobPtr> JobsOf(const std::wstring& base) {
     WIN32_FIND_DATAW fd;
-    HANDLE h = FindFirstFileW((JobDir() + L"\\*-" + E().key + L".job").c_str(), &fd);
+    HANDLE h = FindFirstFileW((JobDir() + L"\\*-" + KeyOf(base) + L".job").c_str(), &fd);
     std::vector<JobPtr> found;
     if (h != INVALID_HANDLE_VALUE) {
         do {
             const std::wstring path = JobDir() + L"\\" + fd.cFileName;
             JobPtr j = Parse(util::ReadFile(path));
+            if (j) j->base = base;
             if (j && _wcsicmp(JobPath(*j).c_str(), path.c_str()) == 0) {
                 found.push_back(j);
                 Log("unfinished: " + j->spec.id + " " + j->spec.version + ", " + Gb(j->done) + " of " + Gb(j->spec.size) +
@@ -484,8 +497,18 @@ void LoadJobs() {
         } while (FindNextFileW(h, &fd));
         FindClose(h);
     }
+    return found;
+}
+
+void LoadJobs() {
+    std::vector<JobPtr> all;
+    auto places = location::Folders();
+    if (places.empty()) places.push_back(E().games);
+    for (const auto& p : places)
+        for (const auto& j : JobsOf(p))  // one game once: the newest place first
+            if (std::none_of(all.begin(), all.end(), [&](const JobPtr& a) { return a->spec.id == j->spec.id; })) all.push_back(j);
     Guard hold(E().lock);
-    E().jobs = found;
+    E().jobs = all;
 }
 
 // ---------------------------------------------------------------- one download (on the engine's thread)
@@ -562,7 +585,7 @@ void Checking(Job& j, bool on, uint64_t total = 0) {
 
 // Folder, disk and the temporary files at their full size. files: one handle per file (none for one that is in place).
 End Prepare(Job& j, std::vector<Handle>* files, std::string* why) {
-    const std::wstring& base = E().base;
+    const std::wstring& base = j.base;
     const int e = SHCreateDirectoryExW(nullptr, base.c_str(), nullptr);
     if (e != ERROR_SUCCESS && e != ERROR_ALREADY_EXISTS && e != ERROR_FILE_EXISTS)
         return *why = "Windows does not let TwoFly make the folder " + util::N(base) + " (error " + std::to_string(e) + ").", End::Failed;
@@ -978,7 +1001,7 @@ void Clean(Job& j) {
     for (int f = 0; f < (int)j.spec.files.size(); ++f) {
         DeleteFileW(TempPath(j, f).c_str());
         if (j.placed[f] == 2 && j.stage != kPlaced) DeleteFileW(FinalPath(j, f).c_str());
-        for (std::wstring dir = FinalPath(j, f); (dir = dir.substr(0, dir.find_last_of(L'\\'))).size() > E().base.size();)
+        for (std::wstring dir = FinalPath(j, f); (dir = dir.substr(0, dir.find_last_of(L'\\'))).size() > j.base.size();)
             RemoveDirectoryW(dir.c_str());  // only when it is empty
     }
     DeleteJobFile(j);
@@ -991,9 +1014,9 @@ JobPtr Find(const std::string& id) {  // under the lock
     return nullptr;
 }
 
-// Another TwoFly window that downloads into this folder has the same name. Kept until this TwoFly ends.
+// Another TwoFly window that downloads has the same name, wherever the games go. Kept until this TwoFly ends.
 bool Own() {
-    HANDLE h = CreateMutexW(nullptr, FALSE, (L"Local\\TwoFly-download-" + E().key).c_str());
+    HANDLE h = CreateMutexW(nullptr, FALSE, (L"Local\\TwoFly-download-" + KeyOf(JobDir())).c_str());
     if (h && GetLastError() == ERROR_ALREADY_EXISTS) return CloseHandle(h), false;
     return true;
 }
@@ -1017,7 +1040,7 @@ void Manage() {
             std::unique_lock<std::mutex> hold(e.lock);
             e.wake.wait(hold, [&] {
                 job.reset();
-                if (e.closing) return false;
+                if (e.closing || e.held) return false;
                 for (const auto& j : e.jobs) {
                     if (j->cancelled) return job = j, clean = true;
                     if (!j->paused && !j->failed && j->stage != kPlaced && e.link.ok() && (!job || j->order < job->order)) job = j;
@@ -1123,14 +1146,8 @@ void Start(HWND wnd, UINT msg, const std::wstring& folder) {
     Engine& e = E();
     e.wnd = wnd;
     e.msg = msg;
-    e.base = games::DownloadFolder();
-    e.ownFolders = !e.base.empty();
-    if (!e.ownFolders) e.base = folder + L"\\Games";
-    wchar_t pc[MAX_COMPUTERNAME_LENGTH + 1] = L"";
-    DWORD n = MAX_COMPUTERNAME_LENGTH + 1;
-    GetComputerNameW(pc, &n);
-    // My Games may be synced between PCs: a job belongs to one PC and one folder.
-    e.key = util::W(net::ShaHex(util::N(Lower(std::wstring(pc) + L"|" + e.base))).substr(0, 8));
+    e.games = folder + L"\\Games";
+    e.ownFolders = !location::Folder().empty();
     e.link = SavedLink();
     if (Testing()) {
         Link test;
@@ -1235,13 +1252,14 @@ std::vector<Item> Items() {
     Engine& e = E();
     Guard hold(e.lock);
     const ULONGLONG now = GetTickCount64();
+    const std::wstring base = Base();
     auto add = [&](const Spec& s, const Job* j) {
         Item it;
         it.id = s.id;
         it.version = s.version;
         it.name = NameOf(s);
         it.profile = ProfileOf(s);
-        it.exe = FinalPath(s, MainExe(s));
+        it.exe = FinalPath(s, MainExe(s), j ? j->base : base);
         it.size = s.size;
         if (!j) return out.push_back(it);
         it.done = std::min<uint64_t>(j->done + j->flight, s.size);
@@ -1252,7 +1270,8 @@ std::vector<Item> Items() {
         else if (j->failed) it.state = State::Failed, it.text = j->text;
         else if (!running) {
             it.state = State::Waiting;
-            if (e.current) it.text = util::N(NameOf(e.current->spec));
+            if (e.held) it.text = "the move of your games";
+            else if (e.current) it.text = util::N(NameOf(e.current->spec));
         } else if (j->checking) {
             it.state = State::Checking;
             it.percent = j->checkTotal ? (int)(j->checkDone * 100 / j->checkTotal) : 0;
@@ -1302,6 +1321,7 @@ bool Get(const std::string& id) {
                 if (s.id == id) {
                     job = std::make_shared<Job>();
                     job->spec = s;
+                    job->base = Base();
                     job->Fresh();
                     for (const auto& j : e.jobs) job->order = std::max(job->order, j->order + 1);
                 }
@@ -1349,6 +1369,52 @@ void Forget(const std::string& id) {
         E().jobs.erase(std::remove(E().jobs.begin(), E().jobs.end(), job), E().jobs.end());
     }
     DeleteJobFile(*job);
+}
+
+void Hold(bool on) {
+    Engine& e = E();
+    {
+        std::unique_lock<std::mutex> hold(e.lock);
+        e.held = on;
+        if (on && e.current) {
+            e.current->stop = true;
+            e.wake.notify_all();
+            e.wake.wait_for(hold, std::chrono::seconds(60), [&] { return !e.current; });
+        }
+    }
+    e.wake.notify_all();
+    Notify();
+}
+
+bool Mine() {
+    Guard hold(E().lock);
+    return E().mine;
+}
+
+std::wstring TopFolder(const Spec& s) {
+    const std::string p = OwnFolder(s) + s.files[0].path;
+    return util::W(p.substr(0, p.find('/')));
+}
+
+std::vector<std::pair<std::wstring, std::wstring>> Unfinished(const std::wstring& base) {
+    std::vector<std::pair<std::wstring, std::wstring>> out;
+    Guard hold(E().lock);
+    for (const auto& j : E().jobs)
+        if (_wcsicmp(j->base.c_str(), base.c_str()) == 0) out.push_back({TopFolder(j->spec), NameOf(j->spec)});
+    return out;
+}
+
+void Moved(const std::wstring& from, const std::wstring& to, const std::wstring& folder) {
+    Engine& e = E();
+    Guard one(e.saving);
+    for (const auto& j : JobsOf(from)) {
+        if (_wcsicmp(TopFolder(j->spec).c_str(), folder.c_str()) != 0) continue;
+        MoveFileExW(JobPath(*j).c_str(), JobPath(j->spec.id, to).c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+        Log(j->spec.id + ": goes on in " + util::N(to));
+        Guard hold(e.lock);
+        for (const auto& x : e.jobs)
+            if (x->spec.id == j->spec.id && _wcsicmp(x->base.c_str(), from.c_str()) == 0) x->base = to;
+    }
 }
 
 void Stop() {

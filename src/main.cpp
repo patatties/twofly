@@ -34,6 +34,7 @@
 #include "games.h"
 #include "gamesmac.h"
 #include "join.h"
+#include "location.h"
 #include "mac.h"
 #include "modfolder.h"
 #include "rescan.h"
@@ -75,7 +76,8 @@ enum Action {
     kLogOpen, kSend, kSortCol, kFilterMenu, kToggle, kClearFilters, kModInstall, kModRemove, kHideRun, kOpenGames,
     kCheckGames, kNotes, kOwnNotes, kCheckOne, kFpsToggle, kGamesView,
     kTabMac, kMacInstall, kMacUndo, kMacRefresh,
-    kDlGet, kDlPause, kDlCancel, kLinkEdit, kLinkRemove
+    kDlGet, kDlPause, kDlCancel, kLinkEdit, kLinkRemove,
+    kLocPick, kLocOpen, kLocRest, kLocCancel
 };
 
 constexpr UINT WM_STEAMLINE = WM_APP + 1;    // LPARAM std::string*
@@ -96,11 +98,12 @@ constexpr UINT WM_MACRUN = WM_APP + 15;      // LPARAM gamesmac::Update* (a game
 
 constexpr UINT WM_DOWNLOAD = WM_APP + 16;    // a private download or its list changed (download.h)
 constexpr UINT WM_LINKTRIED = WM_APP + 17;   // to the link dialog: WPARAM download::Answer
+constexpr UINT WM_GAMESMOVE = WM_APP + 18;   // LPARAM location::Event* (the games move to another location)
 
 // Timers: 1 screenshot, 2 the running time, 3 repaint after a burst of rows, and for the games folder:
 constexpr UINT_PTR kTimerHourly = 4, kTimerFolder = 5, kTimerApply = 6, kTimerPlan = 7, kTimerTestPlay = 8,
     kTimerCheck = 9, kTimerTestNotes = 10, kTimerFps = 11, kTimerMac = 12, kTimerMacTest = 13,
-    kTimerDownload = 14, kTimerList = 15, kTimerTestDownload = 16;
+    kTimerDownload = 14, kTimerList = 15, kTimerTestDownload = 16, kTimerMove = 17, kTimerTestMove = 18;
 
 enum ControlId {
     IDC_H_NAME = 200, IDC_H_MAP, IDC_H_TYPE, IDC_H_MAX, IDC_H_PASS, IDC_H_WHO, IDC_H_NET,
@@ -169,6 +172,7 @@ struct Scanned {
     std::vector<std::wstring> busy;
     std::vector<gamesmac::Package> macs;  // GamesMac, on a Mac
     bool ok = true, full = false, check = false;
+    unsigned moves = 0;                   // g_moves when it began
 };
 rescan::Memory g_scanMemory;
 std::unique_ptr<Scanned> g_scanned;  // a result that waits for an open dialog or menu
@@ -190,6 +194,15 @@ std::wstring Key(std::wstring exe) {
     return exe;
 }
 bool IsSettling(const games::Game& g) { return !g_settling.empty() && g_settling.count(Key(g.exe)) > 0; }
+
+// The games are moving to another location (location.h).
+std::vector<std::wstring> g_moving;  // the exes of the game that is on its way now
+unsigned g_moves = 0;                // counts the games that have moved: a scan from before that is old
+std::string g_locMsg;                // below the location on SETTINGS
+bool g_locBad = false, g_locGone = false;
+location::Mac g_macLoc;              // on a Mac: what the Mac side says about it
+bool IsMoving(const games::Game& g);
+bool Locked(const games::Game& g) { return IsSettling(g) || IsMoving(g); }  // no PLAY, and nothing may change its files
 
 // CHECK FOR UPDATES on GAMES, and the same line for the checks that TwoFly does by itself.
 struct Check {
@@ -436,8 +449,10 @@ void MacFinished(MacResult* raw) {
 }
 
 // Every 2 s: the helper's files, and the last line of the log of the running request.
+void MacLocation();
 void MacTick() {
     MacReload();
+    MacLocation();
     if (g_macBusy && !g_macWorkId.empty()) {
         const std::string tail = mac::LogTail(g_macWorkId);
         if (tail != g_macProgress) g_macProgress = tail, InvalidateRect(g_wnd, nullptr, FALSE);
@@ -784,7 +799,12 @@ void LoadGames() {
 // Looks at the games folder again, on a worker thread (WM_SCANNED). full: the hourly one, which also reads every
 // version and the newest releases again (GitHub's answers are kept 15 minutes). check: CHECK FOR UPDATES, the same but
 // always asks GitHub.
+void CheckDone();
 void Rescan(bool full, bool check = false) {
+    if (location::Active()) {  // the games are in two places: the list follows them by itself, and a scan comes at the end
+        if (check && !ReadVersionsAsync(AllGames(), true, true)) CheckDone();
+        return;
+    }
     g_rescanFull |= full;
     g_rescanCheck |= check;
     if (g_rescanning) {
@@ -799,8 +819,10 @@ void Rescan(bool full, bool check = false) {
     if (full) download::Refresh();
     std::wstring folder = g_folder;
     HWND wnd = g_wnd;
-    std::thread([folder, wnd, full, check] {
+    const unsigned moves = g_moves;
+    std::thread([folder, wnd, full, check, moves] {
         auto* s = new Scanned;
+        s->moves = moves;
         s->full = full;
         s->check = check;
         s->games = games::Scan(folder, &s->busy, &s->ok);
@@ -868,6 +890,7 @@ std::string NotInstalled(const games::Profile* p) {
 // TwoFly itself stays open and the Steam worker keeps running (see README).
 // exe: another program of the game's folder ("" = the game's own exe).
 void SaveScreenshot(const std::wstring& path, HWND dialog);
+void DoAction(const Hit& h, bool dbl);
 
 // Background tests of GamesMac (TWOFLY_TESTMODE=1, TWOFLY_GAMESMAC_SHOTS=<path prefix>): a screenshot of the window at
 // every step of a run, <prefix>-<step>.bmp (requested, the helper's states, and the end).
@@ -921,6 +944,10 @@ bool StartGame(int index, const std::wstring& args, const games::Env& env, const
     }
     if (IsSettling(g)) {
         g_status = util::N(g.name) + " is still being updated, a moment please";
+        return false;
+    }
+    if (IsMoving(g)) {
+        g_status = util::N(g.name) + " is moving to the new games location, a moment please";
         return false;
     }
     const std::string steam = games::SteamProblem(g);  // MW2, L4D2, R6 Vegas 2: on their own Steam app
@@ -1383,7 +1410,7 @@ void VersionLine(HDC dc, int i, const std::wstring& ver, int x, int y, int right
         Button(dc, Rc(right - w, y - S(2), right, y + S(19)), label, false, kNotes, i, g_fSmall);
         right -= w + S(6);
     }
-    if (IsSettling(g_games[i])) {  // its first update runs: nothing to press yet
+    if (Locked(g_games[i])) {  // its first update runs, or it is moving: nothing to press
     } else if (g_games[i].profile && UpdateReady(g_games[i])) {  // the same update the button at the bottom starts
         const std::wstring label = L"UPDATE";
         const int w = TextWidth(dc, label, g_fSmall) + S(16);
@@ -1413,7 +1440,7 @@ const wchar_t* OpText(int index, bool failed) {
 void PaintPlainCard(HDC dc, int i, int x, int y, int right, int by) {
     using games::Plain;
     const games::Game& g = g_games[i];
-    const bool mod = modfolder::Supported(g.profile->id), working = g_gameUpdating.count(i) > 0;
+    const bool mod = modfolder::Supported(g.profile->id), moving = IsMoving(g), working = g_gameUpdating.count(i) > 0 || moving;
     const bool playing = IsPlaying(i), running = g.running || IsOpen(i);
     const bool free = !working && !running;  // the files may be changed
     auto failed = g_gameUpdErr.find(i);
@@ -1468,7 +1495,11 @@ void PaintPlainCard(HDC dc, int i, int x, int y, int right, int by) {
         default:
             st = L"Looking at your game...";
     }
-    if (working) {
+    if (moving) {
+        st = L"Moving...";
+        sc = kAmber;
+        sf = g_fBody;
+    } else if (working) {
         st = g_gameUpdating[i] < 0 ? std::wstring(L"Nothing changed yet: your choice first")
                                    : OpText(i, false) + std::to_wstring(g_gameUpdating[i]) + L"%";
         sc = kAmber;
@@ -1615,7 +1646,10 @@ std::wstring GameStatus(int i, COLORREF& sc, HFONT& stFont) {
     bool updating = g_gameUpdating.count(i) > 0;
     auto failed = g_gameUpdErr.find(i);
     stFont = g_fBody;
-    if (IsSettling(g) && !updating) {
+    if (IsMoving(g)) {
+        st = L"Moving...";
+        sc = kAmber;
+    } else if (IsSettling(g) && !updating) {
         st = L"Updating...";
         sc = kAmber;
     } else if (g.cloudOnly) {
@@ -1665,7 +1699,7 @@ void PaintGameRow(HDC dc, int i, const RECT& r) {
     const int pad = S(14);
     const int x = r.left + pad, right = r.right - pad;
     const bool updating = g_gameUpdating.count(i) > 0;
-    const bool news = games::Outdated(g) && !updating && !IsSettling(g);
+    const bool news = games::Outdated(g) && !updating && !Locked(g);
     Round(dc, r, news ? kAmber : kPanel, news ? kAmber : kPanel, 10);
     if (news) Round(dc, Rc(r.left + S(2), r.top + S(2), r.right - S(2), r.bottom - S(2)), kPanel, kPanel, 8);
     const int bh = S(34), by = r.top + ((r.bottom - r.top) - bh) / 2;
@@ -1680,7 +1714,7 @@ void PaintGameRow(HDC dc, int i, const RECT& r) {
              Rc(x, r.top + S(34), textRight, r.top + S(52)), g_fSmall, kMuted,
              DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         bool install = false, update = false, remove = false, start = true, free = false;
-        const bool working = updating, playing = IsPlaying(i), running = g.running || IsOpen(i);
+        const bool moving = IsMoving(g), working = updating || moving, playing = IsPlaying(i), running = g.running || IsOpen(i);
         free = !working && !running;
         std::wstring st;
         COLORREF sc = kMuted;
@@ -1708,7 +1742,10 @@ void PaintGameRow(HDC dc, int i, const RECT& r) {
             default: st = L"Looking at your game...";
         }
         auto failed = g_gameUpdErr.find(i);
-        if (working) {
+        if (moving) {
+            st = L"Moving...";
+            sc = kAmber;
+        } else if (working) {
             st = g_gameUpdating[i] < 0 ? std::wstring(L"Nothing changed yet: your choice first") : OpText(i, false) + std::to_wstring(g_gameUpdating[i]) + L"%";
             sc = kAmber;
         } else if (running) {
@@ -1752,7 +1789,7 @@ void PaintGameRow(HDC dc, int i, const RECT& r) {
          DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     auto failed = g_gameUpdErr.find(i);
     if (g.profile) {
-        const bool settling = IsSettling(g);
+        const bool settling = Locked(g);
         bool retry = failed != g_gameUpdErr.end() && !updating && !g.cloudOnly;
         bool upd = ((WantsUpdate(g) && !updating) || retry) && !settling;
         const bool second = g.profile->secondLabel != nullptr;
@@ -1769,7 +1806,7 @@ void PaintGameRow(HDC dc, int i, const RECT& r) {
         }
         if (second) Button(dc, Rc(x2, by, right, by + bh), g.profile->secondLabel, false, kSettingsGame, i, g_fBody, !settling);
     } else {
-        Button(dc, Rc(bx, by, right, by + bh), L"START", true, kSettingsGame, i);
+        Button(dc, Rc(bx, by, right, by + bh), L"START", true, kSettingsGame, i, nullptr, !Locked(g));
     }
 }
 
@@ -1966,6 +2003,11 @@ void PaintGames(HDC dc, const RECT& cr) {
         top = Top();
         g_gamesScrollMax = 0;
         g_scroll = 0;
+        if (g_locGone) {
+            Text(dc, L"Your games folder is not there now. Is its disk connected?", Rc(pad, top, cr.right - pad, top + S(30)), g_fCard, kText);
+            Text(dc, location::Folder(), Rc(pad, top + S(34), cr.right - pad, top + S(56)), g_fBody, kMuted, DT_LEFT | DT_SINGLELINE | DT_PATH_ELLIPSIS);
+            return;
+        }
         if (download::HasLink()) {  // the games come from there: nothing to make or to open
             const download::ListState st = download::List();
             Text(dc, st == download::ListState::Asking    ? L"Looking for your games..."
@@ -2000,7 +2042,7 @@ void PaintGames(HDC dc, const RECT& cr) {
             continue;
         }
         if (r.bottom < S(66) || r.top > cr.bottom) continue;
-        const bool news = games::Outdated(g) && !g_gameUpdating.count((int)i) && !IsSettling(g);  // stands out, but stays where it is
+        const bool news = games::Outdated(g) && !g_gameUpdating.count((int)i) && !Locked(g);  // stands out, but stays where it is
         Round(dc, r, news ? kAmber : kPanel, news ? kAmber : kPanel, 10);
         if (news) Round(dc, Rc(r.left + S(2), r.top + S(2), r.right - S(2), r.bottom - S(2)), kPanel, kPanel, 8);
         int x = r.left + S(14), y = r.top + S(12), right = r.right - S(14);
@@ -2022,7 +2064,7 @@ void PaintGames(HDC dc, const RECT& cr) {
         COLORREF sc = kMuted;
         HFONT stFont = g_fBody;
         const std::wstring st = GameStatus((int)i, sc, stFont);
-        const bool updating = g_gameUpdating.count((int)i) > 0, settling = IsSettling(g);
+        const bool updating = g_gameUpdating.count((int)i) > 0, settling = Locked(g);
         auto failed = g_gameUpdErr.find((int)i);
         Text(dc, st, Rc(x, y, right, y + S(20)), stFont, sc);
         y += S(22);
@@ -2056,7 +2098,7 @@ void PaintGames(HDC dc, const RECT& cr) {
             if (second)
                 Button(dc, Rc(bx, by, right, by + S(36)), g.profile->secondLabel, false, kSettingsGame, (int)i, g_fBody, !settling);
         } else {
-            Button(dc, Rc(x, by, right, by + S(36)), L"START", true, kSettingsGame, (int)i);
+            Button(dc, Rc(x, by, right, by + S(36)), L"START", true, kSettingsGame, (int)i, nullptr, !Locked(g));
         }
     }
     // What has scrolled under the row above or the line below cannot be clicked.
@@ -2202,6 +2244,21 @@ int g_perPage = 10;
 RECT JoinSearchRect(const RECT& cr) {
     int pad = S(20), y = Top() + S(38);
     return Rc(cr.right - pad - S(220), y + S(2), cr.right - pad, y + S(28));
+}
+
+// While the games move: how far it is, on every tab but SETTINGS (which has the whole story).
+std::wstring MoveLine() {
+    if (g_macLoc.state == "moving") return L"Moving your games: " + std::to_wstring(g_macLoc.percent) + L"%  \x00B7  " + W(g_macLoc.game);
+    const location::Progress p = location::Now();
+    if (!p.active) return {};
+    if (p.elsewhere) return L"Another TwoFly window is moving your games";
+    if (p.cancelling) return L"Moving your games: stopping...";
+    if (p.waiting) return L"Moving your games: waiting until " + p.title + L" is closed";
+    return L"Moving your games: " + std::to_wstring(p.percent) + L"%  \x00B7  " + p.title;
+}
+std::wstring WithMove(const std::wstring& status) {
+    const std::wstring move = MoveLine();
+    return move.empty() ? status : status.empty() ? move : move + L"  \x00B7  " + status;
 }
 
 void PaintJoin(HDC dc, const RECT& cr) {
@@ -2366,9 +2423,10 @@ void PaintJoin(HDC dc, const RECT& cr) {
     bx += S(118);
     Button(dc, Rc(bx, by, bx + S(110), by + S(40)), L"Address...", false, kAddrBtn, 0, g_fBody);
     bx += S(124);
+    const std::wstring foot = WithMove(W(g_status));
     Text(dc,
-         g_status.empty() ? L"Green = friends, \x2605 = favorite, pw = password. Click a header to sort."
-                          : W(g_status),
+         foot.empty() ? L"Green = friends, \x2605 = favorite, pw = password. Click a header to sort."
+                      : foot,
          Rc(bx, by, cr.right - pad, by + S(40)), g_fSmall, kMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 }
 
@@ -2558,6 +2616,21 @@ void FillHostForm() {
     }
 }
 
+// The rows of SETTINGS. One place for PaintSettings and LayoutControls: the painted text and the controls stay together. A low
+// window has less space between the rows.
+struct SettingsRows {
+    int first, pitch, send, msgTop, msgBottom;
+};
+SettingsRows SettingsLayout(const RECT& cr) {
+    SettingsRows s;
+    s.first = Top() + S(4);
+    s.msgBottom = cr.bottom - S(76);
+    s.pitch = std::max(S(90), std::min(S(112), (s.msgBottom - S(44) - S(80) - s.first) / 3));
+    s.send = s.first + 3 * s.pitch;
+    s.msgTop = s.send + S(80);
+    return s;
+}
+
 void LayoutControls() {
     RECT cr;
     GetClientRect(g_wnd, &cr);
@@ -2584,12 +2657,11 @@ void LayoutControls() {
         ShowWindow(r.h, show ? SW_SHOWNA : SW_HIDE);
     }
     bool set = g_screen == kSettings;
-    int pad = S(20), top = Top();
-    int y2 = top + S(304);
-    SetWindowPos(g_sGame, nullptr, pad + S(70), y2 + S(26), S(240), S(300), SWP_NOZORDER | SWP_NOACTIVATE);
-    SetWindowPos(g_sLogs, nullptr, pad + S(330), y2 + S(28), S(200), S(24), SWP_NOZORDER | SWP_NOACTIVATE);
-    int msgTop = y2 + S(84), msgBottom = cr.bottom - S(76);
-    SetWindowPos(g_sMsg, nullptr, pad, msgTop, cr.right - 2 * pad, std::max(S(60), msgBottom - msgTop),
+    const int pad = S(20);
+    const SettingsRows sr = SettingsLayout(cr);
+    SetWindowPos(g_sGame, nullptr, pad + S(70), sr.send + S(22), S(240), S(300), SWP_NOZORDER | SWP_NOACTIVATE);
+    SetWindowPos(g_sLogs, nullptr, pad + S(330), sr.send + S(24), S(200), S(24), SWP_NOZORDER | SWP_NOACTIVATE);
+    SetWindowPos(g_sMsg, nullptr, pad, sr.msgTop, cr.right - 2 * pad, std::max(S(40), sr.msgBottom - sr.msgTop),
                  SWP_NOZORDER | SWP_NOACTIVATE);
     for (HWND h : {g_sGame, g_sLogs, g_sMsg}) ShowWindow(h, set ? SW_SHOWNA : SW_HIDE);
     RECT js = JoinSearchRect(cr);
@@ -2836,8 +2908,98 @@ void PaintMac(HDC dc, const RECT& cr) {
          Rc(pad, cr.bottom - S(46), r, cr.bottom - S(26)), g_fSmall, kMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 }
 
+// The Games location: where it is, CHANGE, and what is going on. x..r: the cell.
+struct LocationLook {
+    std::wstring path, message, rest;  // rest: a link for the games that are still somewhere else
+    bool bad = false, moving = false, canCancel = false, canChange = true;
+    int percent = 0;
+};
+LocationLook LocationNow() {
+    LocationLook l;
+    l.message = W(g_locMsg);
+    l.bad = g_locBad;
+    if (location::MacOn()) {
+        const location::Mac& m = g_macLoc;
+        l.path = W(m.path);
+        l.moving = l.canCancel = m.state == "moving";
+        l.percent = m.percent;
+        l.canChange = m.ok && m.alive && (m.state == "ready" || m.state == "picked");
+        if (!m.ok || !m.alive) l.message = L"The Mac side of TwoFly does not answer. Open TwoFly again.", l.bad = true;
+        else if (l.moving) l.path = W(m.to), l.message = W(m.game) + (m.count ? L"  (" + std::to_wstring(m.number) + L" of " + std::to_wstring(m.count) + L")" : L"");
+        else if (m.state == "picking") l.message = L"Pick a folder in the window of macOS.", l.bad = false;
+        else if (!m.error.empty()) l.message = W(m.error), l.bad = true;
+        else if (l.message.empty()) l.message = W(m.note);
+        return l;
+    }
+    const location::Progress p = location::Now();
+    l.path = location::Folder();
+    if (p.active) {
+        l.moving = true;
+        l.canCancel = !p.cancelling && !p.elsewhere;
+        l.percent = p.percent;
+        l.message = p.elsewhere    ? L"Another TwoFly window is moving your games."
+                    : p.cancelling ? L"Stopping..."
+                    : p.waiting    ? L"Waiting until " + p.title + L" is closed."
+                    : p.count      ? p.title + L"  (" + std::to_wstring(p.number) + L" of " + std::to_wstring(p.count) + L")" +
+                                         (p.online ? L", from OneDrive first: this takes longer" : L"")
+                                   : L"Getting ready...";
+        return l;
+    }
+    if (g_locGone) return l.message = L"This folder is not there now. Is its disk connected?", l.bad = true, l;
+    const auto all = location::Folders();
+    int rest = 0;
+    std::wstring where;
+    for (const auto& g : g_games)
+        for (size_t i = 1; i < all.size(); ++i)
+            if (Key(g.exe).compare(0, all[i].size() + 1, Key(all[i]) + L"\\") == 0) ++rest, where = all[i];
+    if (rest) {
+        l.rest = L"Move them here";
+        if (l.message.empty()) l.message = std::to_wstring(rest) + (rest == 1 ? L" game is still in " : L" games are still in ") + where, l.bad = true;
+    }
+    return l;
+}
+
+void TextLink(HDC dc, int x, int y, const std::wstring& t, Action a) {
+    const int w = TextWidth(dc, t, g_fSmallU);
+    Text(dc, t, Rc(x, y, x + w + S(2), y + S(24)), g_fSmallU, kMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    AddHit(Rc(x - S(4), y, x + w + S(4), y + S(24)), a);
+}
+
+void PaintLocation(HDC dc, int x, int y, int r) {
+    const LocationLook l = LocationNow();
+    Text(dc, L"GAMES LOCATION", Rc(x, y, r, y + S(18)), g_fSmall, kAccent);
+    const std::wstring open = L"Open folder";
+    const int links = l.moving ? 0 : S(16) + TextWidth(dc, open, g_fSmallU) + (l.rest.empty() ? 0 : S(16) + TextWidth(dc, l.rest, g_fSmallU));
+    const std::wstring path = (l.moving ? L"Moving to " : L"") + l.path;
+    const int w = std::min(TextWidth(dc, path, g_fBody) + S(2), r - x - links);
+    Text(dc, path, Rc(x, y + S(20), x + w, y + S(44)), g_fBody, kText, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_PATH_ELLIPSIS);
+    if (!l.moving) {
+        TextLink(dc, x + w + S(16), y + S(20), open, kLocOpen);
+        if (!l.rest.empty()) TextLink(dc, x + w + S(32) + TextWidth(dc, open, g_fSmallU), y + S(20), l.rest, kLocRest);
+    }
+    const RECT b = Rc(x, y + S(52), x + S(130), y + S(88));
+    if (l.moving) Button(dc, b, L"CANCEL", false, kLocCancel, 0, g_fButton, l.canCancel);
+    else Button(dc, b, L"CHANGE...", false, kLocPick, 0, g_fButton, l.canChange);
+    const int tx = b.right + S(14);
+    if (l.moving) {
+        const std::wstring pct = std::to_wstring(l.percent) + L"%";
+        const int pw = TextWidth(dc, L"100%", g_fSmall);
+        Text(dc, l.message, Rc(tx, y + S(52), r - pw - S(8), y + S(72)), g_fSmall, kText, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        Text(dc, pct, Rc(r - pw - S(4), y + S(52), r, y + S(72)), g_fSmall, kText, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+        ProgressBar(dc, Rc(tx, y + S(78), r, y + S(82)), l.percent);
+    } else if (!l.message.empty()) {
+        RECT m = Rc(tx, 0, r, 0);  // one line in the middle of the button, or two
+        SelectObject(dc, g_fSmall);
+        DrawTextW(dc, l.message.c_str(), -1, &m, DT_LEFT | DT_WORDBREAK | DT_CALCRECT | DT_NOPREFIX);
+        const int high = std::min((int)(m.bottom - m.top), S(36));
+        const int top = y + S(52) + (S(36) - high) / 2;
+        Text(dc, l.message, Rc(tx, top, r, top + high), g_fSmall, l.bad ? kAmber : kMuted, DT_LEFT | DT_WORDBREAK | DT_EDITCONTROL);
+    }
+}
+
 void PaintSettings(HDC dc, const RECT& cr) {
-    int pad = S(20), y = Top() + S(4), r = cr.right - pad;
+    const SettingsRows rows = SettingsLayout(cr);
+    int pad = S(20), y = rows.first, r = cr.right - pad;
     // TwoFly update
     Text(dc, L"TWOFLY UPDATE", Rc(pad, y, r, y + S(18)), g_fSmall, kAccent);
     std::wstring line = L"This version: v" + W(TWOFLY_VERSION) + L"   ·   Newest release: ";
@@ -2852,13 +3014,11 @@ void PaintSettings(HDC dc, const RECT& cr) {
            !releases::Known(kOwnRepo).list.empty());
     Text(dc, W(g_updateMsg), Rc(pad + S(452), y + S(52), r, y + S(88)), g_fSmall, kMuted,
          DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-    // Logs
-    y += S(112);
-    Text(dc, L"LOGS", Rc(pad, y, r, y + S(18)), g_fSmall, kAccent);
-    const bool link = download::HasLink();
-    const int lx = std::max(pad + S(440), (int)cr.right / 2);  // the private download link, only when there is one
-    Text(dc, L"Log folder: " + util::LogDir(), Rc(pad, y + S(22), link ? lx - S(20) : r, y + S(46)), g_fBody, kText,
-         DT_LEFT | DT_SINGLELINE | DT_PATH_ELLIPSIS);
+    // Two cells per row: the games location, or on a Mac without it the logs; and the private link when there is one
+    y += rows.pitch;
+    const int lx = std::max(pad + S(440), (int)cr.right / 2);
+    const bool link = download::HasLink(), place = !g_macOn || location::MacOn();
+    if (place) PaintLocation(dc, pad, y, link ? lx - S(20) : r);
     if (link) {
         const auto st = download::List();
         const bool broken = st == download::ListState::Refused || st == download::ListState::Bad;
@@ -2868,17 +3028,22 @@ void PaintSettings(HDC dc, const RECT& cr) {
         Button(dc, Rc(lx, y + S(52), lx + S(130), y + S(88)), L"Replace...", false, kLinkEdit, 0, g_fBody);
         Button(dc, Rc(lx + S(138), y + S(52), lx + S(268), y + S(88)), L"Remove", false, kLinkRemove, 0, g_fBody);
     }
+    if (place) y += rows.pitch;
+    // Logs
+    Text(dc, L"LOGS", Rc(pad, y, r, y + S(18)), g_fSmall, kAccent);
+    Text(dc, L"Log folder: " + util::LogDir(), Rc(pad, y + S(22), place || link ? lx - S(20) : r, y + S(46)), g_fBody, kText,
+         DT_LEFT | DT_SINGLELINE | DT_PATH_ELLIPSIS);
     Button(dc, Rc(pad, y + S(52), pad + S(130), y + S(88)), L"Change...", false, kLogPick, 0, g_fBody);
     Button(dc, Rc(pad + S(138), y + S(52), pad + S(268), y + S(88)), L"Default", false, kLogDefault, 0, g_fBody);
     Button(dc, Rc(pad + S(276), y + S(52), pad + S(406), y + S(88)), L"Open logs", false, kLogOpen, 0, g_fBody);
     // In-game FPS counter
-    y += S(114);
-    Text(dc, L"IN-GAME FPS", Rc(pad, y, r, y + S(18)), g_fSmall, kAccent);
-    Button(dc, Rc(pad, y + S(24), pad + S(190), y + S(60)), g_showFps ? L"In-game FPS: ON" : L"In-game FPS: OFF",
-           g_showFps, kFpsToggle, 0, g_fBody);
-    Text(dc, L"Discreet counter at the top of the screen while a game started by TwoFly is running.",
-         Rc(pad + S(202), y + S(24), r, y + S(60)), g_fSmall, kMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-    y += S(78);
+    const int fx = place ? lx : pad;
+    if (!place) y += rows.pitch;
+    Text(dc, L"IN-GAME FPS", Rc(fx, y, r, y + S(18)), g_fSmall, kAccent);
+    Text(dc, L"A small counter at the top of the screen while you play a game that TwoFly started.", Rc(fx, y + S(22), r, y + S(46)),
+         g_fSmall, kMuted, DT_LEFT | DT_SINGLELINE);
+    Button(dc, Rc(fx, y + S(52), fx + S(190), y + S(88)), g_showFps ? L"In-game FPS: ON" : L"In-game FPS: OFF", g_showFps, kFpsToggle, 0, g_fBody);
+    y = rows.send;
     // Send debug logs (controls: game choice, checkbox, message)
     Text(dc, L"SEND DEBUG LOGS", Rc(pad, y, r, y + S(18)), g_fSmall, kAccent);
     Text(dc, L"About", Rc(pad, y + S(26), pad + S(66), y + S(54)), g_fBody, kMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
@@ -2922,7 +3087,7 @@ void StartUpdate(bool userClick) {
     std::thread([wnd, userClick] {
         std::string msg;
         auto mayRestart = [] {
-            if (g_gameRunning) return false;
+            if (g_gameRunning || location::Active()) return false;
             // come back on the same tab
             SetEnvironmentVariableW(L"TWOFLY_TAB", g_screen == kSplash ? nullptr : TabName(g_screen));
             return true;
@@ -3377,7 +3542,7 @@ void UpdateGame(int index) {
     if (index < 0 || index >= (int)g_games.size() || !games::CanPlayOnline(g_games[index])) return;
     if (g_gameUpdating.count(index)) return;
     const auto& g = g_games[index];
-    if (StillOpen(index)) return;
+    if (IsMoving(g) || StillOpen(index)) return;
     g_notUpdated.erase(Key(g.exe));
     g_gameUpdErr.erase(index);
     g_gameOp[index] = kUpdateGame;
@@ -3399,13 +3564,11 @@ void Settled(int index, bool ok, const std::string& how) {
     util::Log("download: " + name + " is ready to play, " + how);
 }
 
-// The folder for downloads is watched like the games folder, from when it is there.
-void WatchDownloads() {
-    static bool watching = false;
-    const std::wstring dir = games::DownloadFolder();
-    if (watching || dir.empty() || Env(L"TWOFLY_NOWATCH") == L"1" || GetFileAttributesW(dir.c_str()) == INVALID_FILE_ATTRIBUTES) return;
-    watching = true;
-    rescan::Watch(dir, g_wnd, WM_FOLDER);
+// The games location is watched like the games folder, from when it is there.
+void WatchPlaces() {
+    if (Env(L"TWOFLY_NOWATCH") == L"1") return;
+    for (const auto& dir : location::Folders())
+        if (GetFileAttributesW(dir.c_str()) != INVALID_FILE_ATTRIBUTES) rescan::Watch(dir, g_wnd, WM_FOLDER);
 }
 
 // Private downloads: a game whose files are in place gets into the list of games, then its versions are read, then its
@@ -3416,7 +3579,7 @@ void AfterDownloads() {
         const std::wstring key = Key(it.exe);
         if (!g_settling.count(key)) {
             g_settling[key].id = it.id;
-            WatchDownloads();
+            WatchPlaces();
             Rescan(false);
         }
         const int i = IndexOfExe(it.exe);
@@ -3577,7 +3740,7 @@ std::vector<std::unique_ptr<ModPlan>> g_modPlans;  // wait until no other dialog
 void ModButton(int index, Action op) {
     if (index < 0 || index >= (int)g_games.size() || g_gameUpdating.count(index)) return;
     const games::Game copy = g_games[index];
-    if (copy.plain == games::Plain::No || StillOpen(index)) return;
+    if (copy.plain == games::Plain::No || IsMoving(copy) || StillOpen(index)) return;
     g_gameUpdErr.erase(index);
     g_gameOp[index] = op;
     g_gameUpdating[index] = -1;  // only looking and asking, but nothing else may touch the folder meanwhile
@@ -3623,6 +3786,315 @@ void AskModPlan() {
     });
 }
 
+// ---------------------------------------------------------------- the Games location (location.h)
+
+struct Question {
+    std::wstring head, path;
+    std::vector<std::wstring> lines;
+    std::wstring check, note;  // a box to tick with the text below it; note without check: a warning
+    bool ticked = false;
+};
+
+// One question before any game moves. No is the default. Tests: TWOFLY_TEST_ANSWER=yes, yes+ (box ticked), yes- (not ticked), no.
+bool AskMove(Question* q) {
+    const bool test = Env(L"TWOFLY_TESTMODE") == L"1";
+    if (test) {
+        std::wstring all = q->head + L" | " + q->path;
+        for (const auto& l : q->lines) all += L" | " + l;
+        util::Log("test: question: " + util::N(all + (q->check.empty() ? L"" : (q->ticked ? L" | [x] " : L" | [ ] ") + q->check) + (q->note.empty() ? L"" : L" | " + q->note)));
+        const std::wstring answer = Env(L"TWOFLY_TEST_ANSWER");
+        if (answer == L"yes+" || answer == L"yes-") q->ticked = answer == L"yes+";
+        if (!answer.empty()) return answer != L"no";
+    }
+    RegisterDlg();
+    DlgState st;
+    g_dlg = &st;
+    const int pad = S(18), inner = S(520), bw = S(110), bh = S(32);
+    HWND d = CreateWindowExW(WS_EX_DLGMODALFRAME, L"TwoFlyDlg", L"Games location", WS_POPUP | WS_CAPTION | WS_SYSMENU, 0, 0, 10, 10, g_wnd,
+                             nullptr, g_inst, nullptr);
+    auto high = [&](const std::wstring& t, HFONT f, int w) {
+        HDC dc = GetDC(d);
+        HGDIOBJ old = SelectObject(dc, f);
+        RECT m = Rc(0, 0, w, 0);
+        DrawTextW(dc, t.c_str(), -1, &m, DT_LEFT | DT_WORDBREAK | DT_CALCRECT | DT_NOPREFIX | DT_EDITCONTROL);
+        SelectObject(dc, old);
+        ReleaseDC(d, dc);
+        return (int)(m.bottom - m.top) + S(2);
+    };
+    auto make = [&](const wchar_t* cls, const std::wstring& t, DWORD style, int x, int y, int w, int h, int id, HFONT f) {
+        HWND c = CreateWindowExW(0, cls, t.c_str(), WS_CHILD | WS_VISIBLE | style, x, y, w, h, d, (HMENU)(INT_PTR)id, g_inst, nullptr);
+        SendMessageW(c, WM_SETFONT, (WPARAM)f, TRUE);
+        return c;
+    };
+    int y = S(16);
+    auto say = [&](const std::wstring& t, HFONT f, int indent, int space) {
+        const int h = high(t, f, inner - indent);
+        make(L"STATIC", t, SS_NOPREFIX | SS_EDITCONTROL, pad + indent, y, inner - indent, h, -1, f);
+        y += h + space;
+    };
+    say(q->head, g_fCard, 0, S(4));
+    say(q->path, g_fBody, 0, S(14));
+    for (const auto& l : q->lines) say(l, g_fBody, 0, S(8));
+    HWND box = nullptr;
+    if (!q->check.empty()) {
+        y += S(4);
+        const int h = std::max(S(20), high(q->check, g_fBody, inner - S(22)));
+        box = make(L"BUTTON", q->check, BS_AUTOCHECKBOX | BS_MULTILINE | BS_TOP | WS_TABSTOP, pad, y, inner, h, 13, g_fBody);
+        SendMessageW(box, BM_SETCHECK, q->ticked ? BST_CHECKED : BST_UNCHECKED, 0);
+        y += h + S(4);
+    }
+    if (!q->note.empty()) say(q->note, g_fBody, box ? S(20) : 0, S(8));
+    y += S(10);
+    make(L"BUTTON", L"Yes", WS_TABSTOP, pad + inner - 2 * bw - S(8), y, bw, bh, IDOK, g_fBody);
+    HWND no = make(L"BUTTON", L"No", BS_DEFPUSHBUTTON | WS_TABSTOP, pad + inner - bw, y, bw, bh, IDCANCEL, g_fBody);
+    RECT want = Rc(0, 0, inner + 2 * pad, y + bh + S(16)), wr;
+    AdjustWindowRectEx(&want, WS_POPUP | WS_CAPTION | WS_SYSMENU, FALSE, WS_EX_DLGMODALFRAME);
+    GetWindowRect(g_wnd, &wr);
+    const int w = want.right - want.left, h = want.bottom - want.top;
+    SetWindowPos(d, test ? HWND_BOTTOM : nullptr, (wr.left + wr.right - w) / 2, (wr.top + wr.bottom - h) / 2, w, h,
+                 SWP_NOACTIVATE | (test ? 0 : SWP_NOZORDER));
+    ShowWindow(d, test ? SW_SHOWNOACTIVATE : SW_SHOW);
+    if (!test) SetFocus(no);
+    EnableWindow(g_wnd, FALSE);
+    g_readDlg = d;
+    MSG msg;
+    bool quit = false;
+    while (!st.done) {
+        if (GetMessageW(&msg, nullptr, 0, 0) <= 0) {  // TwoFly itself closes
+            quit = true;
+            break;
+        }
+        if (IsDialogMessageW(d, &msg)) continue;  // Esc = No
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+    g_readDlg = nullptr;
+    g_dlg = nullptr;
+    if (quit) {
+        PostQuitMessage(0);
+        return false;
+    }
+    if (box) q->ticked = SendMessageW(box, BM_GETCHECK, 0, 0) == BST_CHECKED;
+    EnableWindow(g_wnd, TRUE);
+    DestroyWindow(d);
+    if (!test) SetForegroundWindow(g_wnd);
+    return st.button == IDOK;
+}
+
+bool IsMoving(const games::Game& g) {
+    if (g_macLoc.state == "moving") {  // <games folder>\Games\<what the Mac side moves now>
+        const std::wstring at = Key(g_folder + L"\\Games\\" + W(g_macLoc.folder)), exe = Key(g.exe);
+        return !g_macLoc.folder.empty() && (exe == at || exe.compare(0, at.size() + 1, at + L"\\") == 0);
+    }
+    return std::any_of(g_moving.begin(), g_moving.end(), [&](const std::wstring& m) { return _wcsicmp(m.c_str(), g.exe.c_str()) == 0; });
+}
+
+bool Below(const std::wstring& exe, const std::wstring& at) {  // the exe itself, or in that folder
+    const std::wstring e = Key(exe), a = Key(at);
+    return e == a || e.compare(0, a.size() + 1, a + L"\\") == 0;
+}
+
+// Why the files of this game cannot move now ("" = they can). The same look at what is open as UPDATE has.
+std::string MoveBlock(int i) {
+    const games::Game& g = g_games[i];
+    const std::string name = util::N(g.name);
+    if (g_gameUpdating.count(i) || IsSettling(g)) return name + " is being updated. Wait until that is done.";
+    std::string open = IsOpen(i) || g.running || location::Running(g.plain == games::Plain::No ? g.exe : g.root) || gamesmac::RunningExe(g.exe) ? "x" : "";
+    if (open.empty() && g.plain == games::Plain::No && g.profile)
+        open = running::GameProcess(g.profile->id, g.profile->id == std::string("flatout2") ? games::MyGames() + L"\\FlatOut 2" : L"");
+    return open.empty() ? open : name + " is still open. Close it first.";
+}
+std::string MoveBlock(const std::vector<location::Source>& from) {
+    for (const auto& s : from)
+        for (const auto& u : s.units)
+            for (size_t i = 0; i < g_games.size(); ++i) {
+                if (!Below(g_games[i].exe, u.root + L"\\" + u.name)) continue;
+                const std::string why = MoveBlock((int)i);
+                if (!why.empty()) return why;
+            }
+    return {};
+}
+
+void SayLocation(const std::string& text, bool bad) {
+    g_locMsg = text;
+    g_locBad = bad;
+    if (!text.empty()) util::Log("games location: " + text);
+    InvalidateRect(g_wnd, nullptr, FALSE);
+}
+
+std::wstring GamesText(int n, unsigned long long bytes) { return std::to_wstring(n) + (n == 1 ? L" game (" : L" games (") + W(util::Gb(bytes)) + L")"; }
+
+const wchar_t kGoneFromOneDrive[] =
+    L"That folder is in OneDrive. After the move these games are gone from OneDrive, also for everyone you share the folder with.";
+
+// CHANGE..., with the folder that was picked. The location itself: only what is still somewhere else.
+void ChangeLocation(const std::wstring& picked) {
+    SayLocation("", false);
+    HCURSOR was = SetCursor(LoadCursor(nullptr, IDC_WAIT));
+    const location::Plan p = location::Look(picked, g_games, g_folder);
+    SetCursor(was);
+    std::string why = !p.refuse.empty() ? p.refuse : !download::Mine() ? "Another TwoFly window is open. Close that one first." : MoveBlock(p.from);
+    if (!why.empty()) return SayLocation(why, true);
+    const location::Source& b = p.beside;
+    Question q;
+    q.path = p.to;
+    auto online = [&](const location::Source& s) {
+        return !s.onlineGames ? std::wstring()
+                              : (s.onlineGames == 1 ? L"1 of them is" : std::to_wstring(s.onlineGames) + L" of them are") +
+                                    std::wstring(L" only online: Windows downloads ") + W(util::Gb(s.online)) + L" from OneDrive first, so that takes longer.";
+    };
+    for (const auto& s : p.from) {
+        if (s.games) q.lines.push_back(GamesText(s.games, s.bytes) + (s.games == 1 ? L" moves" : L" move") + L" there from " + s.folder);
+        if (s.downloads) q.lines.push_back(s.downloads == 1 ? L"1 unfinished download goes along." : std::to_wstring(s.downloads) + L" unfinished downloads go along.");
+        if (s.onlineGames) q.lines.push_back(online(s));
+        if (s.synced) q.lines.push_back(kGoneFromOneDrive);
+    }
+    const bool only = p.same && p.from.empty();  // the Games folder next to TwoFly is all there is
+    q.head = only ? L"Move your games here?" : p.same ? L"Move the rest of your games here?" : L"Keep your games here?";
+    if (b.games) {
+        const std::wstring text = GamesText(b.games, b.bytes);
+        if (only) q.lines.push_back(text + (b.games == 1 ? L" moves" : L" move") + L" there from " + b.folder);
+        else q.check = L"Also move the " + text + L" from " + b.folder;
+        q.ticked = !b.synced;
+        q.note = online(b);
+        if (b.synced) q.note = kGoneFromOneDrive + std::wstring(q.note.empty() ? L"" : L" ") + q.note;
+    }
+    if (!p.same && q.lines.empty()) q.lines.push_back(L"New games go there from now on.");
+    if (!AskMove(&q)) return SayLocation("Nothing was changed.", false);
+    const bool beside = b.games && (only || q.ticked);
+    why = beside && !p.besideNo.empty() ? p.besideNo : MoveBlock(p.from);
+    if (why.empty() && beside) why = MoveBlock({b});
+    if (!why.empty()) return SayLocation(why, true);
+    if (p.same && p.from.empty() && !beside) return SayLocation("Nothing was changed.", false);
+    location::Start(p, beside, g_wnd, WM_GAMESMOVE);
+    SetTimer(g_wnd, kTimerMove, 500, nullptr);
+}
+
+void PickLocation() {
+    if (location::MacOn()) {  // the Mac side shows the window of macOS, and says what was picked (MacLocation)
+        for (size_t i = 0; i < g_games.size(); ++i)
+            if (!MoveBlock((int)i).empty()) return SayLocation(MoveBlock((int)i), true);
+        SayLocation("", false);
+        if (location::SendMac("pick").empty()) SayLocation("TwoFly cannot write to its Mac side.", true);
+        return;
+    }
+    IFileOpenDialog* d = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&d)))) return;
+    DWORD opts = 0;
+    d->GetOptions(&opts);
+    d->SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM);
+    d->SetTitle(L"Choose a folder for your games");
+    std::wstring picked;
+    if (SUCCEEDED(d->Show(g_wnd))) {
+        IShellItem* item = nullptr;
+        if (SUCCEEDED(d->GetResult(&item))) {
+            PWSTR path = nullptr;
+            if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path)) && path) picked = path, CoTaskMemFree(path);
+            item->Release();
+        }
+    }
+    d->Release();
+    if (!picked.empty()) ChangeLocation(picked);
+}
+
+// What the thread of location.cpp says (WM_GAMESMOVE).
+void OnMove(location::Event* raw) {
+    std::unique_ptr<location::Event> e(raw);
+    using location::Event;
+    if (e->kind == Event::kAsk) {
+        std::vector<std::wstring> exes;
+        for (size_t i = 0; i < g_games.size(); ++i) {
+            if (!Below(g_games[i].exe, e->from)) continue;
+            if (!MoveBlock((int)i).empty()) return location::Answer(false);
+            exes.push_back(g_games[i].exe);
+        }
+        if (location::Running(e->from)) return location::Answer(false);
+        g_moving = exes;
+        std::thread([exes] {  // waits until nobody reads them any more
+            for (const auto& x : exes) Gate().BeginChange(x);
+            location::Answer(true);
+        }).detach();
+    } else if (e->kind == Event::kMoved || e->kind == Event::kKept) {
+        for (const auto& x : g_moving) Gate().EndChange(x);
+        g_moving.clear();
+        std::vector<int> moved;
+        for (size_t i = 0; i < g_games.size() && e->kind == Event::kMoved; ++i) {
+            games::Game& g = g_games[i];
+            if (!Below(g.exe, e->from)) continue;
+            const std::wstring old = Key(g.exe), now = e->to + g.exe.substr(e->from.size());
+            if (IndexOfExe(now) >= 0) continue;  // twice on GAMES for a moment: the scan at the end takes the old one away
+            if (g_notUpdated.erase(old)) g_notUpdated.insert(Key(now));
+            g.exe = now;
+            if (!g.root.empty()) g.root = e->to + g.root.substr(std::min(g.root.size(), e->from.size()));
+            g.cloudOnly = false;
+            games::Parts(g.exe, &g.parts, &g.partsOnline, nullptr);
+            ++g.epoch;
+            moved.push_back((int)i);
+        }
+        if (e->kind == Event::kMoved) ++g_moves;
+        ReadVersionsAsync(moved);
+    } else {
+        KillTimer(g_wnd, kTimerMove);
+        SayLocation(e->text, !e->ok);
+        ++g_moves;
+        WatchPlaces();
+        RefreshOffers();
+        Rescan(false);
+    }
+    InvalidateRect(g_wnd, nullptr, FALSE);
+}
+
+// On a Mac, every 2 s: what the Mac side says. It has picked a folder: ask, once.
+void MacLocation() {
+    if (!location::MacOn()) return;
+    static std::string asked;
+    const bool was = g_macLoc.state == "moving";
+    g_macLoc = location::ReadMac();
+    const bool moving = g_macLoc.state == "moving";
+    if (was != moving) {
+        download::Hold(moving);
+        if (!moving) SayLocation(g_macLoc.error.empty() ? "" : g_macLoc.error, !g_macLoc.error.empty()), Rescan(false);
+    }
+    if (g_macLoc.state == "picked" && g_macLoc.alive && g_macLoc.id != asked && !ListInUse()) {
+        asked = g_macLoc.id;
+        Question q;
+        q.head = L"Keep your games here?";
+        q.path = W(g_macLoc.to);
+        q.lines.push_back(g_macLoc.games ? GamesText(g_macLoc.games, g_macLoc.bytes) + (g_macLoc.games == 1 ? L" moves" : L" move") + L" there from " + W(g_macLoc.from)
+                                         : L"New games go there from now on.");
+        if (g_macLoc.synced) q.note = kGoneFromOneDrive;
+        const std::string to = g_macLoc.to;
+        const bool yes = AskMove(&q);
+        location::SendMac(yes ? "move" : "cancel", yes ? to : "");
+        if (!yes) SayLocation("Nothing was changed.", false);
+    }
+    InvalidateRect(g_wnd, nullptr, FALSE);
+}
+
+// Background tests (TWOFLY_TESTMODE=1): TWOFLY_TEST_MOVE=<step>;<step>... presses the buttons on SETTINGS, one after the other:
+// change:<folder> (as if that was picked), cancel@<percent>, wait@<seconds>, rest (Move them here), and on a Mac pick.
+void TestMove() {
+    static size_t next = 0;
+    wchar_t buf[2048];
+    const DWORD n = GetEnvironmentVariableW(L"TWOFLY_TEST_MOVE", buf, 2048);
+    const auto steps = Split(util::N(std::wstring(buf, n < 2048 ? n : 0)), ';');
+    if (next >= steps.size() || steps[next].empty()) return (void)KillTimer(g_wnd, kTimerTestMove);
+    const std::string step = steps[next];
+    if (ListInUse() || g_rescanning) return;
+    static ULONGLONG since = GetTickCount64();
+    if (step.compare(0, 5, "wait@") == 0) {
+        if (GetTickCount64() - since < 1000ull * std::atoi(step.c_str() + 5)) return;
+    } else if (step.compare(0, 7, "cancel@") == 0) {
+        if (location::MacOn() ? g_macLoc.state != "moving" : !location::Active() || location::Now().percent < std::atoi(step.c_str() + 7)) return;
+    } else if (location::Active()) {
+        return;
+    }
+    ++next;
+    util::Log("test: " + step);
+    if (step.compare(0, 7, "change:") == 0) ChangeLocation(W(step.substr(7)));
+    else if (step == "rest" || step == "pick" || step.compare(0, 7, "cancel@") == 0) DoAction(Hit{{}, step == "rest" ? kLocRest : step == "pick" ? kLocPick : kLocCancel, 0}, false);
+}
+
 // TwoFly is changing the files of a game folder, or an exe in place (FlatOut 2): closing waits for that (a second click
 // does not). The other one-file builds are only replaced when the new exe is complete.
 bool ModBusy() {
@@ -3645,6 +4117,10 @@ void ApplyScan() {
         return;
     }
     std::unique_ptr<Scanned> s = std::move(g_scanned);
+    if (location::Active() || s->moves != g_moves) {  // games have moved since it began: it is old
+        Rescan(s->full, s->check);
+        return;
+    }
     if (!s->ok) {
         util::Log("games folder " + util::N(g_folder) + ": cannot be read now, the list stays as it is");
         if (s->check && !ReadVersionsAsync(AllGames(), true, true)) CheckDone();
@@ -3697,6 +4173,10 @@ void ApplyScan() {
         }
     }
     if (!ReadVersionsAsync(s->full ? AllGames() : r.fresh, s->full, s->check) && s->check) CheckDone();
+    std::vector<std::wstring> exes = s->busy;
+    for (const auto& g : g_games) exes.push_back(g.exe);
+    location::Forget(exes);
+    g_locGone = location::Gone();
     // Nothing tells TwoFly that a game it did not start has closed: look again while one runs.
     const bool running = std::any_of(g_games.begin(), g_games.end(), [](const games::Game& g) { return g.running; });
     if (r.again || running) SetTimer(g_wnd, kTimerFolder, r.again ? 3000 : 6000, nullptr);
@@ -3724,6 +4204,7 @@ void Paint(HDC dc, const RECT& cr) {
         if (g_startupUpdate) foot += L"  ·  updates...";
         else if (!g_updateMsg.empty()) foot += L"  ·  " + W(g_updateMsg);
         if (!g_status.empty()) foot = W(g_status);
+        if (!MoveLine().empty()) foot = WithMove(W(g_status));
         if (g_screen == kGames) Fill(dc, Rc(0, cr.bottom - S(32), cr.right, cr.bottom), kBg);  // cards scroll under it
         int right = cr.right - S(20);
         if (g_screen == kGames && !(g_games.empty() && g_offers.empty()))
@@ -3731,6 +4212,8 @@ void Paint(HDC dc, const RECT& cr) {
         Text(dc, foot, Rc(S(20), cr.bottom - S(28), right, cr.bottom - S(6)), g_fSmall, kMuted,
              DT_LEFT | DT_VCENTER | DT_SINGLELINE);
     }
+    if (g_screen == kMac)
+        Text(dc, MoveLine(), Rc(S(20), cr.bottom - S(22), cr.right - S(220), cr.bottom - S(4)), g_fSmall, kMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
     if (g_screen == kSettings || g_screen == kMac)
         Text(dc, L"twofly v" + W(TWOFLY_VERSION), Rc(S(20), cr.bottom - S(22), cr.right - S(20), cr.bottom - S(4)),
              g_fSmall, kMuted, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
@@ -3950,6 +4433,24 @@ void DoAction(const Hit& h, bool dbl) {
             }
             break;
         case kSend: SendFeedback(); break;
+        case kLocPick: PickLocation(); break;
+        case kLocRest: ChangeLocation(location::Folder()); break;
+        case kLocCancel:
+            if (location::MacOn()) location::SendMac("cancel");
+            else location::Cancel();
+            break;
+        case kLocOpen: {
+            if (location::MacOn()) {
+                location::SendMac("open");
+                break;
+            }
+            const std::wstring dir = location::Folder();
+            SHCreateDirectoryExW(nullptr, dir.c_str(), nullptr);
+            if (Env(L"TWOFLY_TESTMODE") == L"1") util::Log("test: would open " + util::N(dir));
+            else if (GetFileAttributesW(dir.c_str()) == INVALID_FILE_ATTRIBUTES) SayLocation("This folder is not there now.", true);
+            else ShellExecuteW(g_wnd, L"open", dir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            break;
+        }
         case kDlGet:
         case kDlPause:
         case kDlCancel: {
@@ -4042,19 +4543,24 @@ void SaveScreenshot(const std::wstring& path, HWND dialog = nullptr) {
         if (!note.empty()) list += "reminder|" + note + "\n";
         util::WriteFile(path + L".txt", list);
     }
-    if (g_screen == kGames && !dialog && download::HasLink()) {  // the cards as text, for tools\\test-download.ps1
+    if (g_screen == kSettings && !dialog && Env(L"TWOFLY_TESTMODE") == L"1") {  // for tools\\test-location.ps1
+        const LocationLook l = LocationNow();
+        util::WriteFile(path + L".txt", util::N(L"location|" + l.path + L"|" + (l.moving ? L"moving " + std::to_wstring(l.percent) : L"") + L"|" + l.message + L"|" + l.rest) + "\n");
+    }
+    // the cards as text, for tools\\test-download.ps1 and test-location.ps1
+    if (g_screen == kGames && !dialog && (download::HasLink() || GetEnvironmentVariableW(L"TWOFLY_TEST_MOVE", nullptr, 0))) {
         std::string dump;
         for (size_t i = 0; i < g_games.size(); ++i) {
             COLORREF c;
             HFONT f;
             dump += "game|" + util::N(g_games[i].name) + "|" + util::N(GameStatus((int)i, c, f)) + "|" +
-                    (IsSettling(g_games[i]) ? "wait" : "play") + (WantsUpdate(g_games[i]) && !IsSettling(g_games[i]) ? "+update" : "") + "\n";
+                    (Locked(g_games[i]) ? "wait" : "play") + (WantsUpdate(g_games[i]) && !IsSettling(g_games[i]) ? "+update" : "") + "\n";
         }
         for (const auto& it : g_offers) {
             const OfferLook l = LookOf(it);
             dump += "offer|" + it.id + "|" + util::N(it.name) + "|" + util::N(l.info) + "|" + util::N(l.status) + "\n";
         }
-        util::WriteFile(path + L".txt", dump + "status|" + g_status + "\n");
+        util::WriteFile(path + L".txt", dump + "status|" + g_status + "\n" + (MoveLine().empty() ? "" : "move|" + util::N(MoveLine()) + "\n"));
     }
     if (g_macOn && !dialog && (g_screen == kHost || g_screen == kGames)) {  // CI on the Mac reads these
         const std::string note = g_screen == kHost ? MacReminder() : std::string();  // never on GAMES
@@ -4065,7 +4571,9 @@ void SaveScreenshot(const std::wstring& path, HWND dialog = nullptr) {
         if (g_screen == kGames)
             for (size_t i = 0; i < g_games.size(); ++i)
                 dump += "card|" + util::N(g_games[i].name) + "|" + (MacRoute((int)i) ? "mac" : "windows") + "|v" +
-                        g_games[i].localVersion + "\n";
+                        g_games[i].localVersion + (Locked(g_games[i]) ? "|wait" : "") + "\n";
+        if (g_screen == kGames)
+            for (const auto& it : g_offers) dump += "offer|" + it.id + "\n";
         if (!g_status.empty()) dump += "status|" + g_status + "\n";  // the line at the bottom (e.g. why a start failed)
         util::WriteFile(path + L".txt", dump);
     }
@@ -4454,6 +4962,9 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_MACDONE:
             MacFinished((MacResult*)lp);
             return 0;
+        case WM_GAMESMOVE:
+            OnMove((location::Event*)lp);
+            return 0;
         case WM_MODPLAN:
             g_modPlans.emplace_back((ModPlan*)lp);
             AskModPlan();
@@ -4662,6 +5173,8 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 if (g_screen == kGames) InvalidateRect(h, nullptr, FALSE);
             }
             if (wp == kTimerList) download::Refresh();
+            if (wp == kTimerMove) InvalidateRect(h, nullptr, FALSE);  // how far it is
+            if (wp == kTimerTestMove) TestMove();
             if (wp == kTimerTestDownload) TestDownloads();
             if (wp == kTimerMacTest) {  // TWOFLY_MAC_TEST_ACTION=[!]<install|undo|keep|refresh> [item], once
                 KillTimer(h, kTimerMacTest);
@@ -4884,6 +5397,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     util::Log(std::string("start, version ") + TWOFLY_VERSION);
     update::CleanupOld();
     g_folder = Env(L"TWOFLY_GAMES_DIR");
+    std::replace(g_folder.begin(), g_folder.end(), L'/', L'\\');
     if (g_folder.empty()) g_folder = util::ExeDir();
     g_head = (HBITMAP)LoadImageW(inst, MAKEINTRESOURCEW(IDB_HEAD), IMAGE_BITMAP, 0, 0, LR_CREATEDIBSECTION);
     g_brEdit = CreateSolidBrush(kEdit);
@@ -4919,11 +5433,16 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     CreateControls();
     MakeFonts();  // sets the font on the new controls
 
+    location::Recover();
     LoadGames();
+    g_locGone = location::Gone();
     FillSettingsGames();
     download::Start(g_wnd, WM_DOWNLOAD, g_folder);
     RefreshOffers();
     AfterDownloads();
+    location::Resume(g_wnd, WM_GAMESMOVE);
+    if (location::Active()) SetTimer(g_wnd, kTimerMove, 500, nullptr);
+    if (Env(L"TWOFLY_TESTMODE") == L"1" && GetEnvironmentVariableW(L"TWOFLY_TEST_MOVE", nullptr, 0)) SetTimer(g_wnd, kTimerTestMove, 250, nullptr);
     if (Env(L"TWOFLY_TESTMODE") == L"1" && !(Env(L"TWOFLY_TEST_DOWNLOAD") + Env(L"TWOFLY_TEST_LINKDIALOG")).empty())
         SetTimer(g_wnd, kTimerTestDownload, 250, nullptr);
     g_macOn = mac::Enabled();
@@ -4941,7 +5460,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     if (Env(L"TWOFLY_NOWATCH") != L"1") {
         g_lastRescan = GetTickCount64();
         rescan::Watch(g_folder, g_wnd, WM_FOLDER);
-        WatchDownloads();
+        WatchPlaces();
     }
     StartSteam();
     StartUpdate(false);  // on a thread: the splash shows at once
@@ -5002,6 +5521,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
         TranslateMessage(&m);
         DispatchMessageW(&m);
     }
+    location::Stop();
     download::Stop();
     CoUninitialize();
     return 0;

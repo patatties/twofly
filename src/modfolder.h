@@ -49,6 +49,8 @@ Plan PrepareRemove(const games::Game& g);   // file reads only
 // Blocking (worker thread). false: the folder is as it was; msg says why.
 bool Install(const games::Game& g, const Plan& plan, const Progress& progress, std::string* msg);
 bool Update(const games::Game& g, const Progress& progress, std::string* msg);
+// The games location changed (location.h): this folder, or the one it was in, is somewhere else now. Its record goes along.
+void Moved(const std::wstring& from, const std::wstring& to);
 // changedToo: also put back or delete the files that were changed by someone else since (Plan::check).
 bool Remove(const games::Game& g, bool changedToo, const Progress& progress, std::string* msg);
 

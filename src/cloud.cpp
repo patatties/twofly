@@ -71,6 +71,24 @@ bool Synced(const std::wstring& path) {
     return false;
 }
 
+bool InSyncedFolder(const std::wstring& folder) {
+    if (IsWine()) return false;
+    for (const wchar_t* v : {L"OneDrive", L"OneDriveConsumer", L"OneDriveCommercial"}) {
+        const std::wstring root = Env(v);
+        if (!root.empty() && (Under(folder, root) || Lower(folder) == Lower(root))) return true;
+    }
+    std::wstring p = folder;
+    while (p.size() > 3 && GetFileAttributesW(p.c_str()) == INVALID_FILE_ATTRIBUTES) p = p.substr(0, p.find_last_of(L'\\'));
+    if (p.size() == 2) p += L'\\';
+    static HMODULE cld = LoadLibraryExW(L"cldapi.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    using InfoFn = HRESULT(WINAPI*)(LPCWSTR, int, void*, DWORD, DWORD*);
+    auto info = cld ? (InfoFn)(void*)GetProcAddress(cld, "CfGetSyncRootInfoByPath") : nullptr;
+    if (!info) return Synced(p);
+    LONGLONG id = 0;
+    DWORD n = 0;
+    return SUCCEEDED(info(p.c_str(), 0 /* CF_SYNC_ROOT_INFO_BASIC */, &id, sizeof id, &n));
+}
+
 bool SyncPending(const std::wstring& path) {
     long s = PlaceholderState(path);
     if (s > 0) return (s & 0x1) && !(s & 0x8 /* IN_SYNC */);

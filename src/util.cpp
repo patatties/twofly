@@ -3,6 +3,7 @@
 #include <shlobj.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <mutex>
 #include <vector>
@@ -29,6 +30,13 @@ std::string Thousands(unsigned long long v) {
     std::string s = std::to_string(v);
     for (int i = (int)s.size() - 3; i > 0; i -= 3) s.insert((size_t)i, ",");
     return s;
+}
+
+std::string Gb(unsigned long long bytes) {
+    char buf[32];
+    if (bytes >= (1ull << 30)) std::snprintf(buf, sizeof buf, "%.1f GB", std::ceil(bytes / 107374182.4) / 10);
+    else std::snprintf(buf, sizeof buf, "%u MB", (unsigned)((bytes + (1u << 20) - 1) >> 20));
+    return buf;
 }
 
 std::wstring DataDir() {

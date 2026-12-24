@@ -89,7 +89,7 @@ struct Game {
     unsigned epoch = 0;                // counts what TwoFly did to the files: older answers of the worker are dropped
 };
 
-// Every .exe in Games\ and DownloadFolder (two levels) and next to TwoFly (one level), known games first. TwoFly itself and
+// Every .exe in Games\ and the games location (location.h; two levels) and next to TwoFly (one level), known games first. TwoFly itself and
 // temporary or backup names are skipped. One card per original game folder: its helper programs are left out
 // (modfolder::Recognize). Reads the folder listing only, never the contents of a file.
 // busy: exes that another program is still writing (being copied) are left out and returned here instead.
@@ -100,6 +100,9 @@ std::vector<Game> Scan(const std::wstring& folder, std::vector<std::wstring>* bu
 // total size and how many are only online in OneDrive. Reads the folder listing only. busy (may be null): true when
 // another program still writes one of them (it is being copied).
 void Parts(const std::wstring& exe, unsigned long long* bytes, int* online, bool* busy);
+
+// The names of those files.
+std::vector<std::wstring> PartFiles(const std::wstring& exe);
 
 // Can host and join: a known game that is not an original without the mod.
 bool CanPlayOnline(const Game& g);
@@ -132,11 +135,6 @@ bool PreReleases(const Game& g);
 
 // Both versions are known and the installed one is older. False for an exe that is only online in OneDrive.
 bool Outdated(const Game& g);
-
-// Where private downloads (download.h) go: %USERPROFILE%\TwoFly, a second Games folder that is there from the first download
-// on. "" under Wine (macOS): the Games folder it is there. Tests: TWOFLY_TEST_USERPROFILE=<folder> instead of the profile, and
-// with only TWOFLY_TEST_DATA a folder in that, so that a test never looks in the real one.
-std::wstring DownloadFolder();
 
 // Documents\My Games (the parent of TwoFly's own data folder); TWOFLY_TEST_PROFILE_ROOT replaces it in tests.
 std::wstring MyGames();
