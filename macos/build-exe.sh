@@ -1,9 +1,9 @@
 #!/bin/bash
 # Builds TwoFly.exe from this checkout on macOS (or Linux) with llvm-mingw, the same way tools/build.ps1 does on
-# Windows (32-bit, statically linked, same flags). For testing branch sources in the dmg; releases still come from
+# Windows (32-bit, statically linked, same flags). For testing branch sources in TwoFly.app; releases still come from
 # tools/build.ps1 and the release agent.
 #   macos/build-exe.sh <out dir> [version]
-# Writes <out dir>/TwoFly.exe, TwoFly.exe.sha256 and version (the layout of fetch-twofly.sh, for build-dmg.sh).
+# Writes <out dir>/TwoFly.exe, TwoFly.exe.sha256 and version (the layout of fetch-twofly.sh, for build-app.sh).
 # The version defaults to VERSION plus "-dev": a dev build never updates itself to the release.
 # LLVM_MINGW_CACHE=<dir> keeps the toolchain download between runs.
 set -euo pipefail

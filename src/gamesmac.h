@@ -46,6 +46,8 @@ bool Parse(const std::string& text, const std::wstring& dir, const std::wstring&
 
 // Every package in <root>\GamesMac, each with the newer manifest from the release cache when there is one.
 std::vector<Package> Scan(const std::wstring& root);
+// When something was last added to or taken from <root>\GamesMac (0 = there is no such folder).
+unsigned long long Changed(const std::wstring& root);
 
 // The bridge folder (TWOFLY_GAMESMAC_DIR, "" = this TwoFly.app has no GamesMac helper) and whether the helper is alive.
 std::wstring BridgeDir();

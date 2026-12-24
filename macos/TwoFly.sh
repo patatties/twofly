@@ -11,20 +11,21 @@
 #   ~/Library/Logs/TwoFly/launcher.log               what this script and Wine said
 #   C:\TwoFly\dxvk-cache                             shader cache of DXVK (never in the game folders)
 #   ~/Library/Application Support/TwoFly/prereqs.state   what was on this Mac before TwoFly, and what TwoFly installed
-#   C:\TwoFly\GamesMac  ->  GamesMac next to the games folder   Mac packages of Windows games (a symlink, when there is one)
+#   C:\TwoFly\GamesMac  ->  GamesMac next to the games folder   Mac packages of Windows games (a symlink)
 # The MAC tab in TwoFly.exe (TWOFLY_MAC=1) shows the prerequisites; Resources/mac/macprereqs.sh does the work, through
 # a watcher this script runs next to TwoFly.exe (requests and status in <support>/prereqs, see macos/README.md).
 # GamesMac (macos/README.md): a package in GamesMac says on which Wine runtime a game in Games runs on this Mac (CoD2 Online
 # on Mach9: arm64 Wine, no Rosetta). TwoFly.exe sends PLAY for it to Resources/mac/gamesmac.sh, a helper this script runs
 # next to TwoFly.exe (requests and status in <support>/gamesmac): it gets the runtime once into <support>/runtimes and runs
-# the game in its own prefix, <support>/prefix-<runtime>.
+# the game in its own prefix, <support>/prefix-<runtime>. It also gets the Mac app of a game that has none in GamesMac yet.
 # Arguments given to the app go to TwoFly.exe. Any TWOFLY_* variable whose value starts with "/" is turned into the
 # matching Windows path (Z:\...), so the test switches from the README work with macOS paths too.
 # TWOFLY_COD2_SETTINGS (dvar=value pairs) is exported for TwoFly.exe and everything it starts: the CoD2 Online launcher
 # applies it to the game at every start, so a Mac gets borderless fullscreen and no frame cap without My Games settings.
 #
 # For tests: TWOFLY_MAC_SUPPORT, TWOFLY_MAC_GAMES and TWOFLY_MAC_LOGS replace the three folders above;
-# TWOFLY_TESTMODE=1 also means: no dialogs and no Finder window from this script.
+# TWOFLY_TESTMODE=1 also means: no dialogs and no Finder window from this script, and TWOFLY_TEST_ARCH=x86_64 then stands in
+# for an Intel Mac (not supported: a message and exit code 7).
 
 set -u
 
@@ -34,14 +35,11 @@ support="${TWOFLY_MAC_SUPPORT:-$HOME/Library/Application Support/TwoFly}"
 logs="${TWOFLY_MAC_LOGS:-$HOME/Library/Logs/TwoFly}"
 export TWOFLY_MAC_LOGS="$logs"                # debug logs sent from TwoFly.exe include launcher.log
 bundle="$(cd "$contents/.." && pwd)"          # .../TwoFly.app
-app_dir="$(dirname "$bundle")"                # the folder TwoFly.app (or the mounted TwoFly.dmg) is in
+app_dir="$(dirname "$bundle")"                # the folder TwoFly.app is in
 quiet=0
 [ "${TWOFLY_TESTMODE:-}" = 1 ] && quiet=1
 
-mkdir -p "$support" "$logs" || exit 1
 log="$logs/launcher.log"
-# Keep the log small: start over when it passes 2 MB.
-if [ -f "$log" ] && [ "$(stat -f %z "$log" 2>/dev/null || echo 0)" -gt 2097152 ]; then mv -f "$log" "$log.old"; fi
 say() { printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >>"$log"; }
 
 # A message box; in test mode only the log.
@@ -55,6 +53,22 @@ end run
 EOF
 }
 
+# --- Apple Silicon only -------------------------------------------------------------------------------------------
+# Before anything is made or installed. hw.optional.arm64 is 1 on every M chip, also when this script itself runs under
+# Rosetta 2 (uname -m says x86_64 then); an Intel Mac does not have it.
+mac_arch=x86_64
+if [ "$(/usr/sbin/sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ] || [ "$(uname -m)" = arm64 ]; then mac_arch=arm64; fi
+[ "$quiet" = 1 ] && mac_arch="${TWOFLY_TEST_ARCH:-$mac_arch}"
+if [ "$mac_arch" != arm64 ]; then
+    [ "$quiet" = 1 ] && mkdir -p "$logs"
+    alert "TwoFly needs a Mac with Apple Silicon (M1 or newer)." 2>/dev/null  # no log folder yet: then only the message
+    exit 7
+fi
+
+mkdir -p "$support" "$logs" || exit 1
+# Keep the log small: start over when it passes 2 MB.
+if [ -f "$log" ] && [ "$(stat -f %z "$log" 2>/dev/null || echo 0)" -gt 2097152 ]; then mv -f "$log" "$log.old"; fi
+
 # The prerequisites helper. It gets the macOS paths (the TWOFLY_* conversion below is only for TwoFly.exe).
 prereqs="$res/mac/macprereqs.sh"
 prereq() {
@@ -65,18 +79,16 @@ prereq() {
 say "start: TwoFly.app $(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$contents/Info.plist" 2>/dev/null), macOS $(sw_vers -productVersion 2>/dev/null), $(uname -m)"
 
 # Before anything changes: remember what is already on this Mac (Rosetta 2, the prefix, Steam in it). Once only; an
-# install from an older TwoFly.dmg (a prefix, no state yet) counts as already here, so UNDO never claims it.
+# install from an older TwoFly (a prefix, no state yet) counts as already here, so UNDO never claims it.
 prereq init || say "prereqs: init failed"
 
-# --- Wine for this CPU --------------------------------------------------------------------------------------------
-# Resources/wine is the x86_64 Wine (Intel Macs natively, Apple Silicon through Rosetta 2). A native arm64 Wine in
-# Resources/wine-arm64 would be preferred on Apple Silicon; this release does not ship one.
+# --- Wine and Rosetta 2 -------------------------------------------------------------------------------------------
+# Resources/wine is an x86_64 Wine: it runs through Rosetta 2. A native arm64 Wine in Resources/wine-arm64 would be
+# preferred; this release does not ship one.
 wine_dir="$res/wine"
-apple_silicon=0
-[ "$(/usr/sbin/sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ] && apple_silicon=1
-if [ "$apple_silicon" = 1 ] && [ -x "$res/wine-arm64/bin/wine" ]; then
+if [ -x "$res/wine-arm64/bin/wine" ]; then
     wine_dir="$res/wine-arm64"
-elif [ "$apple_silicon" = 1 ] && ! /usr/bin/arch -x86_64 /usr/bin/true 2>/dev/null; then
+elif ! /usr/bin/arch -x86_64 /usr/bin/true 2>/dev/null; then
     say "Rosetta 2 is not installed"
     if [ "$quiet" = 1 ]; then exit 3; fi
     answer="$(/usr/bin/osascript -e 'display dialog "TwoFly runs Windows programs with Wine, which needs Rosetta 2 on this Mac.\n\nInstall Rosetta 2 now? (Apple asks for your password.)" with title "TwoFly" buttons {"Cancel", "Install"} default button "Install" with icon caution' -e 'button returned of result' 2>/dev/null)"
@@ -91,7 +103,7 @@ fi
 wine="$wine_dir/bin/wine"
 wineserver="$wine_dir/bin/wineserver"
 if [ ! -x "$wine" ]; then
-    alert "This copy of TwoFly.app is incomplete (no Wine inside). Download TwoFly.dmg again."
+    alert "This copy of TwoFly.app is incomplete (no Wine inside). Download TwoFly.app.zip again."
     exit 2
 fi
 say "wine: $wine"
@@ -143,7 +155,7 @@ prereq ensure-dxvk >/dev/null 2>&1
 if [ -n "$(prereq get dxvk.failed_payload)" ]; then
     export TWOFLY_DXVK_OFF=1
     say "dxvk: off after a failed check; games get Wine's own Direct3D 9 and Vulkan"
-elif [ "$apple_silicon" = 1 ] && [ -f "$res/dxvk/MoltenVK_icd.json" ] && [ "$(prereq get dxvk.existed_before)" != yes ]; then
+elif [ -f "$res/dxvk/MoltenVK_icd.json" ] && [ "$(prereq get dxvk.existed_before)" != yes ]; then
     export WINEDLLOVERRIDES="winemenubuilder.exe=d;d3d9=n,b${own_overrides:+;$own_overrides}"
     # The MoltenVK that comes with DXVK: the one in Wine is older and refuses the memory of 32-bit programs.
     export VK_ICD_FILENAMES="$res/dxvk/MoltenVK_icd.json" VK_DRIVER_FILES="$res/dxvk/MoltenVK_icd.json"
@@ -154,7 +166,7 @@ elif [ "$apple_silicon" = 1 ] && [ -f "$res/dxvk/MoltenVK_icd.json" ] && [ "$(pr
 fi
 
 # --- TwoFly.exe in a writable folder ------------------------------------------------------------------------------
-# Copied from the app only when the app brings a different exe than last time (a new TwoFly.dmg). In between,
+# Copied from the app only when the app brings a different exe than last time (a new TwoFly.app). In between,
 # TwoFly updates its own exe in C:\TwoFly like on Windows, so it is never put back to an older one.
 dest="$WINEPREFIX/drive_c/TwoFly"
 mkdir -p "$dest"
@@ -170,30 +182,19 @@ if [ ! -f "$dest/TwoFly.exe" ] || [ "$(cat "$support/bundled-exe.sha256" 2>/dev/
 fi
 
 # --- The games folder ---------------------------------------------------------------------------------------------
-# Like TwoFly.exe on Windows: look for Games next to what you run. Next to TwoFly.app (in the folder where the app is
-# or, when started from the mounted image, in the folder of the TwoFly.dmg itself); if there is none, the shared
+# Like TwoFly.exe on Windows: look for Games next to what you run, so next to TwoFly.app; if there is none, the shared
 # Windows OneDrive games folder; only then ~/Games/TwoFly. TWOFLY_MAC_GAMES sets the folder directly.
+# An app that is opened straight from Downloads runs from a random read-only place (app translocation), another one at
+# every start: nothing is next to it there, and no path in it is kept.
 games_shared=""
 games_where=""
 if [ -n "${TWOFLY_MAC_GAMES:-}" ]; then
     games="$TWOFLY_MAC_GAMES"
 else
-    if [ -d "$app_dir/Games" ]; then
+    if [ -d "$app_dir/Games" ] && [[ "$app_dir" != */AppTranslocation/* ]]; then
         games="$app_dir/Games"
         games_shared="$app_dir"
         games_where="next to TwoFly.app in $app_dir"
-    fi
-    # Started from the mounted TwoFly.dmg: the dmg's own folder is where Games sits next to it, like next to the exe.
-    if [ -z "$games_shared" ] && command -v hdiutil >/dev/null 2>&1; then
-        dmg="$(hdiutil info 2>/dev/null | awk -v mp="$app_dir" '
-            /^image-path[ \t]*:/ { line=$0; sub(/^image-path[ \t]*:[ \t]*/, "", line); img=line }
-            /^mount-point[ \t]*:/ { line=$0; sub(/^mount-point[ \t]*:[ \t]*/, "", line); if (line == mp && img != "") { print img; exit } }
-        ')"
-        if [ -n "$dmg" ] && [ -d "$(dirname "$dmg")/Games" ]; then
-            games="$(dirname "$dmg")/Games"
-            games_shared="$(dirname "$dmg")"
-            games_where="next to $(basename "$dmg") in $(dirname "$dmg")"
-        fi
     fi
     if [ -z "$games_shared" ]; then
         for base in "$HOME"/OneDrive* "$HOME"/Library/CloudStorage/OneDrive* /Volumes/*; do
@@ -213,20 +214,27 @@ else
         done
     fi
     # OneDrive (or a share) synced to a custom place: let Spotlight find the TwoFly.exe of Windows and use its Games.
+    # (No case inside $( ): macOS /bin/bash 3.2 ends the $( ) at the ")" of its pattern, and this script stopped here.)
     if [ -z "$games_shared" ] && command -v mdfind >/dev/null 2>&1; then
-        shared="$(mdfind -name 'TwoFly.exe' 2>/dev/null | while IFS= read -r exe; do
+        while IFS= read -r exe; do
             dir="$(dirname "$exe")"
             case "$dir" in *"/Library/Application Support/TwoFly"*) continue ;; esac
-            if [ -d "$dir/Games" ]; then printf '%s\n' "$dir"; break; fi
-        done)"
-        if [ -n "$shared" ]; then
-            games="$shared/Games"
-            games_shared="$shared"
-            games_where="the shared OneDrive/Windows games folder in $shared"
-        fi
+            [ -d "$dir/Games" ] || continue
+            games="$dir/Games"
+            games_shared="$dir"
+            games_where="the shared OneDrive/Windows games folder in $dir"
+            break
+        done < <(mdfind -name 'TwoFly.exe' 2>/dev/null)
     fi
     if [ -z "$games_shared" ]; then
         games="$HOME/Games/TwoFly"
+        # The folder of the start before stays while it is there: a player who had Games next to the old TwoFly.dmg.
+        before="$(readlink "$dest/Games" 2>/dev/null)"
+        if [ -n "$before" ] && [ "$before" != "$games" ] && [ -d "$before" ]; then
+            games="$before"
+            games_shared="$(dirname "$before")"
+            games_where="as at the start before"
+        fi
     fi
 fi
 if [ -n "$games_shared" ]; then
@@ -250,12 +258,12 @@ if [ -L "$dest/Games" ] || [ ! -e "$dest/Games" ]; then
     ln -sfn "$games" "$dest/Games"
 fi
 # GamesMac next to the games folder (OneDrive\games\GamesMac next to OneDrive\games\Games): C:\TwoFly\GamesMac, which
-# TwoFly.exe scans next to C:\TwoFly\Games. No GamesMac: no symlink (an old one goes).
+# TwoFly.exe scans next to C:\TwoFly\Games. The symlink is there before the folder: gamesmac.sh may make that later.
 gamesmac_dir="$(dirname "$games")/GamesMac"
+if [ -L "$dest/GamesMac" ] || [ ! -e "$dest/GamesMac" ]; then
+    ln -sfn "$gamesmac_dir" "$dest/GamesMac"
+fi
 if [ -d "$gamesmac_dir" ]; then
-    if [ -L "$dest/GamesMac" ] || [ ! -e "$dest/GamesMac" ]; then
-        ln -sfn "$gamesmac_dir" "$dest/GamesMac"
-    fi
     say "GamesMac: $gamesmac_dir"
     # A Mac app in GamesMac (cod2-online's Call of Duty 2.app) that came as cloud placeholders, or out of a zip that kept
     # no Unix modes, does not open on a double-click: read its few small files once (OneDrive downloads them) and make
@@ -271,8 +279,6 @@ if [ -d "$gamesmac_dir" ]; then
             done
         ) &
     done
-elif [ -L "$dest/GamesMac" ]; then
-    rm -f "$dest/GamesMac"
 fi
 if [ "$first_run" = 1 ] && [ "$quiet" = 0 ]; then
     /usr/bin/open "$games"
@@ -290,15 +296,18 @@ prereq status >/dev/null 2>&1 || say "prereqs: status failed"
 # when this Mac fits its runtime (TWOFLY_MAC_ARCH, TWOFLY_MAC_OS) and the helper is alive. The helper gets a clean
 # environment: nothing of this Wine (prefix, DXVK, MoltenVK) may reach the other runtime.
 export TWOFLY_GAMESMAC_DIR="$support/gamesmac"
-if [ "$apple_silicon" = 1 ]; then export TWOFLY_MAC_ARCH=arm64; else export TWOFLY_MAC_ARCH=x86_64; fi
+export TWOFLY_MAC_ARCH="$mac_arch"
 TWOFLY_MAC_OS="$(sw_vers -productVersion 2>/dev/null)"
 export TWOFLY_MAC_OS
-gamesmac="$res/mac/gamesmac.sh"
-if [ -f "$gamesmac" ]; then
-    mkdir -p "$TWOFLY_GAMESMAC_DIR/owners"
+# A copy of it runs, not the one in the app: the helper stays as long as a game runs, and the app may have another path at
+# the next start (see the games folder above). mv: a helper that still runs keeps its own file.
+gamesmac="$TWOFLY_GAMESMAC_DIR/gamesmac.sh"
+if [ -f "$res/mac/gamesmac.sh" ] && mkdir -p "$TWOFLY_GAMESMAC_DIR/owners" &&
+    cp "$res/mac/gamesmac.sh" "$gamesmac.new" && mv -f "$gamesmac.new" "$gamesmac"; then
     helper_env=(HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin TMPDIR="${TMPDIR:-/tmp/}" LANG="${LANG:-en_US.UTF-8}"
                 USER="${USER:-$(id -un)}" LOGNAME="${LOGNAME:-$(id -un)}" TWOFLY_MAC_SUPPORT="$support" TWOFLY_MAC_LOGS="$logs"
-                TWOFLY_GAMESMAC_GAMES="$games" TWOFLY_TESTMODE="${TWOFLY_TESTMODE:-}")
+                TWOFLY_GAMESMAC_GAMES="$games" TWOFLY_TESTMODE="${TWOFLY_TESTMODE:-}"
+                TWOFLY_TEST_GAMESMAC_URL="${TWOFLY_TEST_GAMESMAC_URL:-}")
     [ -n "${__CF_USER_TEXT_ENCODING:-}" ] && helper_env+=(__CF_USER_TEXT_ENCODING="$__CF_USER_TEXT_ENCODING")
     env -i "${helper_env[@]}" /bin/bash "$gamesmac" serve "$$" </dev/null >/dev/null 2>&1 &
     # TwoFly.exe looks at it at its start: give the helper a moment for its first sign of life

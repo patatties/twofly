@@ -1,7 +1,7 @@
 #!/bin/bash
-# Builds TwoFly.dmg on macOS: TwoFly.app = launcher script + released TwoFly.exe + pinned Wine.
-#   macos/build-dmg.sh <dir with TwoFly.exe, TwoFly.exe.sha256 and version from fetch-twofly.sh> [out dir]
-# Needs: curl, shasum, tar, python3, sips, iconutil, codesign, hdiutil, plutil (all on a stock Mac / GitHub runner).
+# Builds TwoFly.app.zip on macOS: TwoFly.app = launcher script + released TwoFly.exe + pinned Wine.
+#   macos/build-app.sh <dir with TwoFly.exe, TwoFly.exe.sha256 and version from fetch-twofly.sh> [out dir]
+# Needs: curl, shasum, tar, python3, sips, iconutil, codesign, ditto, unzip, plutil (all on a stock Mac / GitHub runner).
 # WINE_CACHE=<dir> keeps the Wine and MoltenVK downloads between runs. DXVK_DIR=<dir> has the output of
 # macos/build-dxvk.sh; without it that script runs first (it needs meson, ninja, glslang and mingw-w64).
 # WOW64CPU_DIR=<dir> has the output of macos/build-wow64cpu.sh (wow64cpu.dll with the Rosetta 2 workaround);
@@ -35,7 +35,7 @@ mkdir -p "$work"
 version="$(cat "$exe_dir/version")"
 exe_sha="$(cat "$exe_dir/TwoFly.exe.sha256")"
 [ "$(shasum -a 256 "$exe_dir/TwoFly.exe" | cut -d' ' -f1)" = "$exe_sha" ] || { echo "TwoFly.exe hash changed" >&2; exit 1; }
-echo "build-dmg: TwoFly $version (repo VERSION $(cat "$repo/VERSION")), Wine $WINE_VERSION"
+echo "build-app: TwoFly $version (repo VERSION $(cat "$repo/VERSION")), Wine $WINE_VERSION"
 
 # --- Wine ---------------------------------------------------------------------------------------------------------
 cache="${WINE_CACHE:-$out/cache}"
@@ -47,14 +47,14 @@ if [ ! -f "$tarball" ] || [ "$(shasum -a 256 "$tarball" | cut -d' ' -f1)" != "$W
 fi
 got="$(shasum -a 256 "$tarball" | cut -d' ' -f1)"
 if [ "$got" != "$WINE_SHA256" ]; then
-    echo "build-dmg: Wine tarball SHA-256 $got, expected $WINE_SHA256" >&2
+    echo "build-app: Wine tarball SHA-256 $got, expected $WINE_SHA256" >&2
     exit 1
 fi
 mkdir -p "$work/wine-unpacked"
 tar -xJf "$tarball" -C "$work/wine-unpacked"
 wine_src="$(find "$work/wine-unpacked" -maxdepth 4 -type d -path '*/Contents/Resources/wine' | head -n 1)"
-[ -x "$wine_src/bin/wine" ] || { echo "build-dmg: no bin/wine in the Wine tarball" >&2; exit 1; }
-[ -d "$wine_src/lib/wine/i386-windows" ] || { echo "build-dmg: this Wine has no 32-bit (i386-windows) support" >&2; exit 1; }
+[ -x "$wine_src/bin/wine" ] || { echo "build-app: no bin/wine in the Wine tarball" >&2; exit 1; }
+[ -d "$wine_src/lib/wine/i386-windows" ] || { echo "build-app: this Wine has no 32-bit (i386-windows) support" >&2; exit 1; }
 
 # --- wow64cpu.dll with the Rosetta 2 workaround (macos/build-wow64cpu.sh) ------------------------------------------
 # 32-bit programs run in a 64-bit Wine process under Rosetta 2 (new WoW64); Rosetta 2 sometimes keeps running the
@@ -64,7 +64,7 @@ wine_src="$(find "$work/wine-unpacked" -maxdepth 4 -type d -path '*/Contents/Res
 # behaves like the stock file.
 # Must be built for the same Wine version (build-wow64cpu.sh pins its own; keep the two in step).
 [ "$(sed -n 's/^WINE_VERSION="\([^"]*\)".*/\1/p' "$here/build-wow64cpu.sh")" = "$WINE_VERSION" ] || \
-    { echo "build-dmg: build-wow64cpu.sh builds for another Wine than $WINE_VERSION" >&2; exit 1; }
+    { echo "build-app: build-wow64cpu.sh builds for another Wine than $WINE_VERSION" >&2; exit 1; }
 if [ -n "${WOW64CPU_DIR:-}" ]; then
     wow64cpu_dir="$WOW64CPU_DIR"
     [ -f "$wow64cpu_dir/wow64cpu.dll" ] || bash "$here/build-wow64cpu.sh" "$wow64cpu_dir"
@@ -73,29 +73,29 @@ else
     wow64cpu_dir="$out/wow64cpu"
     bash "$here/build-wow64cpu.sh" "$wow64cpu_dir"
 fi
-[ -s "$wow64cpu_dir/wow64cpu.dll" ] || { echo "build-dmg: no wow64cpu.dll in $wow64cpu_dir" >&2; exit 1; }
+[ -s "$wow64cpu_dir/wow64cpu.dll" ] || { echo "build-app: no wow64cpu.dll in $wow64cpu_dir" >&2; exit 1; }
 wow64cpu_sha="$(shasum -a 256 "$wow64cpu_dir/wow64cpu.dll" | cut -d' ' -f1)"
 if [ -f "$wow64cpu_dir/wow64cpu.dll.sha256" ] && \
    [ "$wow64cpu_sha" != "$(cut -d' ' -f1 <"$wow64cpu_dir/wow64cpu.dll.sha256")" ]; then
-    echo "build-dmg: $wow64cpu_dir/wow64cpu.dll does not match wow64cpu.dll.sha256" >&2
+    echo "build-app: $wow64cpu_dir/wow64cpu.dll does not match wow64cpu.dll.sha256" >&2
     exit 1
 fi
 [ "$wow64cpu_sha" = "$(shasum -a 256 "$wine_src/lib/wine/x86_64-windows/wow64cpu.dll" | cut -d' ' -f1)" ] && \
-    { echo "build-dmg: $wow64cpu_dir/wow64cpu.dll is Wine's stock wow64cpu.dll" >&2; exit 1; }
+    { echo "build-app: $wow64cpu_dir/wow64cpu.dll is Wine's stock wow64cpu.dll" >&2; exit 1; }
 python3 -I - "$wow64cpu_dir/wow64cpu.dll" <<'EOF'
 import sys
 data = open(sys.argv[1], 'rb').read()
 if data[:2] != b'MZ' or data[0x40:0x50] != b'Wine builtin DLL' or b'rosetta 2 workaround' not in data:
-    sys.exit('build-dmg: wow64cpu.dll is not the patched Wine 11.23 build (build-wow64cpu.sh)')
+    sys.exit('build-app: wow64cpu.dll is not the patched Wine 11.23 build (build-wow64cpu.sh)')
 EOF
 cp -f "$wow64cpu_dir/wow64cpu.dll" "$wine_src/lib/wine/x86_64-windows/wow64cpu.dll"
-echo "build-dmg: wow64cpu.dll with Rosetta 2 workaround ($wow64cpu_sha)"
+echo "build-app: wow64cpu.dll with Rosetta 2 workaround ($wow64cpu_sha)"
 
 # --- DXVK and MoltenVK --------------------------------------------------------------------------------------------
 dxvk_dir="${DXVK_DIR:-$out/dxvk}"
 [ -f "$dxvk_dir/x32/d3d9.dll" ] || bash "$here/build-dxvk.sh" "$dxvk_dir"
 for f in x32/d3d9.dll x64/d3d9.dll d3d9test.exe LICENSE-dxvk.txt; do
-    [ -s "$dxvk_dir/$f" ] || { echo "build-dmg: no $f in $dxvk_dir" >&2; exit 1; }
+    [ -s "$dxvk_dir/$f" ] || { echo "build-app: no $f in $dxvk_dir" >&2; exit 1; }
 done
 dxvk_version="$(sed -n 's/^DXVK_VERSION="\([^"]*\)".*/\1/p' "$here/build-dxvk.sh")"
 mvk_tar="$cache/MoltenVK-macos-$MOLTENVK_VERSION.tar"
@@ -104,14 +104,14 @@ if [ ! -f "$mvk_tar" ] || [ "$(shasum -a 256 "$mvk_tar" | cut -d' ' -f1)" != "$M
     mv -f "$mvk_tar.part" "$mvk_tar"
 fi
 got="$(shasum -a 256 "$mvk_tar" | cut -d' ' -f1)"
-[ "$got" = "$MOLTENVK_SHA256" ] || { echo "build-dmg: MoltenVK SHA-256 $got, expected $MOLTENVK_SHA256" >&2; exit 1; }
+[ "$got" = "$MOLTENVK_SHA256" ] || { echo "build-app: MoltenVK SHA-256 $got, expected $MOLTENVK_SHA256" >&2; exit 1; }
 mkdir -p "$work/moltenvk"
 tar -xf "$mvk_tar" -C "$work/moltenvk"
 mvk_src="$work/moltenvk/MoltenVK/MoltenVK/dynamic/dylib/macOS"
-lipo "$mvk_src/libMoltenVK.dylib" -verify_arch x86_64 || { echo "build-dmg: this MoltenVK has no x86_64 code" >&2; exit 1; }
+lipo "$mvk_src/libMoltenVK.dylib" -verify_arch x86_64 || { echo "build-app: this MoltenVK has no x86_64 code" >&2; exit 1; }
 
 # --- TwoFly.app ---------------------------------------------------------------------------------------------------
-app="$work/dmg/TwoFly.app"
+app="$work/app/TwoFly.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$here/TwoFly.sh" "$app/Contents/MacOS/TwoFly"
 chmod 755 "$app/Contents/MacOS/TwoFly"
@@ -172,19 +172,19 @@ iconutil -c icns "$iconset" -o "$app/Contents/Resources/TwoFly.icns"
 codesign --force --deep -s - "$app"
 codesign --verify --deep --verbose=2 "$app"
 
-# --- dmg ----------------------------------------------------------------------------------------------------------
-ln -s /Applications "$work/dmg/Applications"
-cp "$here/README.md" "$work/dmg/README.md"
-rm -f "$out/TwoFly.dmg"
-hdiutil create -volname TwoFly -srcfolder "$work/dmg" -ov -format UDZO "$out/TwoFly.dmg"
-shasum -a 256 "$out/TwoFly.dmg" | tee "$out/TwoFly.dmg.sha256"
+# --- TwoFly.app.zip -----------------------------------------------------------------------------------------------
+# Safari unpacks it by itself into TwoFly.app. Only plain files, folders, symlinks and modes: with extended attributes
+# ditto would add a second item, __MACOSX, and the app needs none (its signature is checked again after unpacking).
+zip="$out/TwoFly.app.zip"
+rm -f "$zip" "$zip.sha256"
+ditto -c -k --keepParent --norsrc --noextattr --noacl "$app" "$zip"
+( cd "$out" && shasum -a 256 TwoFly.app.zip | tee TwoFly.app.zip.sha256 )
+[ "$(unzip -Z1 "$zip" | cut -d/ -f1 | sort -u)" = TwoFly.app ] || { echo "build-app: more than TwoFly.app in the zip" >&2; exit 1; }
+mkdir "$work/unpacked"
+ditto -x -k "$zip" "$work/unpacked"
+codesign --verify --deep --strict "$work/unpacked/TwoFly.app"
+[ -x "$work/unpacked/TwoFly.app/Contents/MacOS/TwoFly" ] || { echo "build-app: TwoFly.app has no launcher" >&2; exit 1; }
+rm -rf "$work/unpacked"
 
-# The .app on its own too, as a folder (no zip of it): the CI artifact carries TwoFly.app next to TwoFly.dmg.
-rm -rf "$out/TwoFly.app"
-ditto "$app" "$out/TwoFly.app"
-codesign --verify --deep --strict "$out/TwoFly.app"
-[ -x "$out/TwoFly.app/Contents/MacOS/TwoFly" ] || { echo "build-dmg: TwoFly.app has no launcher" >&2; exit 1; }
-
-du -sh "$app" "$out/TwoFly.dmg" "$out/TwoFly.app"
-echo "build-dmg: $out/TwoFly.dmg"
-echo "build-dmg: $out/TwoFly.app"
+du -sh "$app" "$zip"
+echo "build-app: $zip"

@@ -163,6 +163,7 @@ std::wstring g_folder;
 std::vector<games::Game> g_games;
 // GamesMac (macOS only, gamesmac.h): the packages in GamesMac next to Games. A usable one is the route of its game's card.
 std::vector<gamesmac::Package> g_macs;
+unsigned long long g_macsChanged = 0;  // gamesmac::Changed at the last look
 std::map<int, int> g_gameUpdating;      // index into g_games -> percent of the update running for it
 std::map<int, std::string> g_gameUpdErr;  // index into g_games -> why its last update failed
 std::map<int, Action> g_gameOp;         // index into g_games -> what runs or failed: kUpdateGame, kModInstall, kModRemove
@@ -802,6 +803,7 @@ void LoadGames() {
     }
     util::Log("games folder " + util::N(g_folder) + ": " + std::to_string(g_games.size()) + " exe(s)");
     if (mac::Enabled()) {
+        g_macsChanged = gamesmac::Changed(g_folder);
         g_macs = gamesmac::Scan(g_folder);
         LogMacs();
     }
@@ -842,6 +844,14 @@ void Rescan(bool full, bool check = false) {
         if (mac::Enabled()) s->macs = gamesmac::Scan(folder);
         if (!PostMessageW(wnd, WM_SCANNED, 0, (LPARAM)s)) delete s;
     }).detach();
+}
+
+// GamesMac: the helper has put the Mac app of a game there (every 2 s: Wine on a Mac does not report folder changes).
+void LookAtMacs() {
+    const auto changed = gamesmac::Changed(g_folder);
+    if (changed == g_macsChanged) return;
+    g_macsChanged = changed;
+    Rescan(false);
 }
 
 // The button on GAMES, and F5 there. Looks at the folder, reads the local versions and asks GitHub; never starts an
@@ -5188,7 +5198,7 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             if (wp == 2) InvalidateRect(h, nullptr, FALSE);  // the running time in the bar
             if (wp == kTimerFps && g_showFps) fps::Tick(RunRoots());
             if (wp == kTimerHourly) Rescan(true);
-            if (wp == kTimerMac) MacTick();
+            if (wp == kTimerMac) MacTick(), LookAtMacs();
             if (wp == kTimerDownload) {
                 RefreshOffers();
                 if (g_screen == kGames) InvalidateRect(h, nullptr, FALSE);

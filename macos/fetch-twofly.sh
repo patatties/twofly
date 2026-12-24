@@ -2,7 +2,7 @@
 # Downloads the released TwoFly.exe and checks it against the release's twofly-manifest.txt.
 #   macos/fetch-twofly.sh <latest|vX.Y.Z> <out dir>
 # Writes <out dir>/TwoFly.exe, <out dir>/twofly-manifest.txt and <out dir>/version (the exe's version).
-# The dmg always carries an exe that was really released: same SHA-256 and size as the manifest's launcher line.
+# TwoFly.app always carries an exe that was really released: same SHA-256 and size as the manifest's launcher line.
 set -euo pipefail
 
 tag="${1:-latest}"

@@ -13,11 +13,15 @@
 #   - the game: started with the package's environment and TwoFly's arguments, followed until the runtime's wineserver of
 #     that prefix has ended (a stub may hand over to the real game), and the state written to runs/<id>.status.
 #
+# It also gets the Mac app that goes with a game (mac_apps below) when the game is there and its app is not.
+#
 #   gamesmac.sh serve <owner pid>     the loop TwoFly.sh starts; it ends when no owner is left and no game runs
 #   gamesmac.sh handle <id>           one request (the loop runs this in the background)
+#   gamesmac.sh app <line>            one line of mac_apps (the same)
 #
 # Environment: TWOFLY_MAC_SUPPORT (support folder), TWOFLY_MAC_LOGS (log folder), TWOFLY_GAMESMAC_GAMES (the games folder,
-# C:\TwoFly\Games of TwoFly.exe), TWOFLY_TESTMODE=1 (allows the "test" runtime: a file:/// archive, for the smoke test).
+# C:\TwoFly\Games of TwoFly.exe), TWOFLY_TESTMODE=1 (allows the "test" runtime: a file:/// archive, for the smoke test; the
+# Mac apps then come only from TWOFLY_TEST_GAMESMAC_URL, a folder or URL instead of the game's latest release).
 # The bridge folder <support>/gamesmac (TWOFLY_GAMESMAC_DIR for TwoFly.exe) and the request and status files:
 # macos/README.md, "GamesMac". macOS /bin/bash 3.2: no associative arrays.
 
@@ -455,6 +459,72 @@ handle() {
     return 0
 }
 
+# --- The Mac app that goes with a game ---------------------------------------------------------------------------------
+# One line per game: id in the app's manifest|repo|asset of its latest release|the game's exe in the games folder
+mac_apps=('call-of-duty-2|patatties/cod2-online|CoD2Online-mac-app.zip|CoD2 Online/CoD2Online.exe')
+
+# mac_app <line>: the game is there. When no package of it is in GamesMac and this Mac can use its app, the app comes from the
+# game's latest release: checked in a folder of the helper, then moved into GamesMac in one step (TwoFly.exe sees that
+# folder change). Anything wrong: nothing is placed and the game keeps the Windows route until the next start.
+mac_app() {
+    local id repo asset exe from sha names app m launcher arch min
+    IFS='|' read -r id repo asset exe <<<"$1"
+    local dir tmp="$bridge/app-$id"
+    dir="$(dirname "$games")/GamesMac"
+    from="https://github.com/$repo/releases/latest/download"  # a redirect, not GitHub's API (60 requests per hour)
+    if [ "${TWOFLY_TESTMODE:-}" = 1 ]; then
+        from="${TWOFLY_TEST_GAMESMAC_URL:-}"
+        case "$from" in '') return 0 ;; /*) from="file://$from" ;; esac
+    fi
+    # A package of this game, whatever its name, stays as it is: it updates itself.
+    grep -qs "\"id\"[[:space:]]*:[[:space:]]*\"$id\"" "$dir"/*/Contents/Resources/twofly.json "$dir"/*/twofly.json && return 0
+    no() {
+        say "mac app $id: not placed: $1. The game keeps the Windows route; next try at the next start"
+        rm -rf "$tmp" "$dir/.$id.new"
+        return 1
+    }
+    value() { plutil -extract "$2" raw -o - "$1" 2>/dev/null; }  # reads JSON too
+    say "mac app $id: $exe is there without its Mac app, getting $from/$asset"
+    rm -rf "$tmp" "$dir/.$id.new"
+    mkdir -p "$tmp/x"
+    curl -fsSL --fail-early --retry 2 --connect-timeout 20 --max-time 120 \
+        -o "$tmp/checksums.txt" "$from/checksums.txt" -o "$tmp/app.zip" "$from/$asset" >>"$log" 2>&1 ||
+        { no "the download failed"; return 1; }
+    sha="$(shasum -a 256 "$tmp/app.zip" | cut -d' ' -f1)"
+    tr -d '\r' <"$tmp/checksums.txt" | grep -qiE "^$sha [ *]?$asset\$" ||
+        { no "$asset (SHA-256 $sha) is not in checksums.txt"; return 1; }
+    # exactly one <name>.app, nothing outside it, only plain files and folders
+    names="$(unzip -Z1 "$tmp/app.zip" 2>/dev/null)"
+    app="$(printf '%s\n' "$names" | cut -d/ -f1 | sort -u)"
+    case "$app" in
+        .* | *[!A-Za-z0-9\ ._-]*) app="" ;;
+        *.app) ;;
+        *) app="" ;;
+    esac
+    if [ -z "$app" ] || printf '%s\n' "$names" | grep -qE '(^|/)\.\.(/|$)|\\' ||
+        ! unzip -q "$tmp/app.zip" -d "$tmp/x" </dev/null >>"$log" 2>&1 || [ -n "$(find "$tmp/x" ! -type f ! -type d)" ]; then
+        no "$asset is damaged or holds something else than one app"
+        return 1
+    fi
+    m="$tmp/x/$app/Contents/Resources/twofly.json"
+    launcher="$tmp/x/$app/Contents/MacOS/$(value "$tmp/x/$app/Contents/Info.plist" CFBundleExecutable)"
+    if [ "$(value "$m" type)/$(value "$m" id)" != "mac/$id" ] || [ ! -f "$launcher" ] || ! chmod 755 "$launcher"; then
+        no "$app is not the Mac app of $id"
+        return 1
+    fi
+    arch="$(value "$m" runtime.arch)"
+    min="$(value "$m" runtime.min_macos)"
+    if [ "$arch" != "$(this_arch)" ] || [ -z "$min" ] || ! version_at_least "$(sw_vers -productVersion)" "$min"; then
+        no "$app needs $arch and macOS $min, this Mac is $(this_arch) with macOS $(sw_vers -productVersion)"
+        return 1
+    fi
+    [ ! -e "$dir/$app" ] || { no "there is another $app in $dir, which stays"; return 1; }
+    { mkdir -p "$dir" && ditto "$tmp/x/$app" "$dir/.$id.new" && mv "$dir/.$id.new" "$dir/$app"; } >>"$log" 2>&1 ||
+        { no "$dir cannot be written"; return 1; }
+    rm -rf "$tmp"
+    say "mac app $id: $app $(value "$dir/$app/Contents/Resources/twofly.json" version) is in $dir"
+}
+
 # --- The loop TwoFly.sh starts ---------------------------------------------------------------------------------------
 serve() {
     local owner="$1"
@@ -471,7 +541,7 @@ serve() {
     say "helper started (pid $$) for TwoFly.sh $owner: games folder $games"
     # old status files (a week) go
     find "$bridge/runs" -name '*.status' -mtime +7 -delete 2>/dev/null
-    local req id o pid alive_owner
+    local req id o pid alive_owner line asked="|"
     while :; do
         date +%s >"$bridge/alive.tmp" && mv -f "$bridge/alive.tmp" "$bridge/alive"
         for req in "$bridge"/requests/*.req; do
@@ -479,6 +549,13 @@ serve() {
             id="$(basename "$req" .req)"
             mv -f "$req" "$bridge/requests/$id.taken" 2>/dev/null || continue
             /bin/bash "$0" handle "$id" </dev/null >/dev/null 2>&1 &
+        done
+        # a game that is there, or has just been downloaded (its exe comes last): its Mac app, one try per start
+        for line in "${mac_apps[@]}"; do
+            case "$asked" in *"|${line%%|*}|"*) continue ;; esac
+            [ -f "$games/${line##*|}" ] || continue
+            asked="$asked${line%%|*}|"
+            /bin/bash "$0" app "$line" </dev/null >/dev/null 2>&1 &
         done
         alive_owner=0
         for o in "$bridge"/owners/*; do
@@ -501,5 +578,6 @@ serve() {
 case "${1:-}" in
     serve) serve "${2:-$PPID}" ;;
     handle) handle "${2:-}" ;;
-    *) echo "usage: gamesmac.sh serve <owner pid> | handle <id>" >&2; exit 2 ;;
+    app) mac_app "${2:-}" ;;
+    *) echo "usage: gamesmac.sh serve <owner pid> | handle <id> | app <line>" >&2; exit 2 ;;
 esac

@@ -332,6 +332,12 @@ std::vector<Package> Scan(const std::wstring& root) {
     return out;
 }
 
+unsigned long long Changed(const std::wstring& root) {
+    WIN32_FILE_ATTRIBUTE_DATA fa;
+    if (!GetFileAttributesExW((root + L"\\GamesMac").c_str(), GetFileExInfoStandard, &fa)) return 0;
+    return ((unsigned long long)fa.ftLastWriteTime.dwHighDateTime << 32) | fa.ftLastWriteTime.dwLowDateTime;
+}
+
 std::wstring BridgeDir() {
     std::wstring d = EnvW(L"TWOFLY_GAMESMAC_DIR");
     while (!d.empty() && (d.back() == L'\\' || d.back() == L'/')) d.pop_back();

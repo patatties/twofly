@@ -1,6 +1,7 @@
-name: macOS dmg
+name: macOS app
 
-# TwoFly.dmg: TwoFly.exe plus a pinned Wine in TwoFly.app, built and smoke-tested on GitHub's macOS runners.
+# TwoFly.app.zip: TwoFly.exe plus a pinned Wine in TwoFly.app, built and smoke-tested on GitHub's macOS runners.
+# (The file keeps its old name, macos-dmg.yml: other things refer to it.)
 # See macos/README.md.
 #   push to main, v* tags      -> the released TwoFly.exe (checked against twofly-manifest.txt), as before
 #   other pushes, pull requests -> TwoFly.exe built from these sources (macos/build-exe.sh, llvm-mingw, "-dev"),
@@ -16,7 +17,7 @@ on:
   workflow_dispatch:
     inputs:
       twofly_tag:
-        description: "With exe=release: the TwoFly release to put in the dmg (latest, or a tag like v0.4.17)"
+        description: "With exe=release: the TwoFly release to put in the app (latest, or a tag like v0.4.17)"
         required: false
         default: latest
       exe:
@@ -45,16 +46,8 @@ concurrency:
 
 jobs:
   prereqs-helper:
-    # Unit test of macos/macprereqs.sh with fakes (never installs Rosetta or Steam), on both kinds of Mac.
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: macos-15
-            name: apple-silicon
-          - runner: macos-15-intel
-            name: intel
-    runs-on: ${{ matrix.runner }}
+    # Unit test of macos/macprereqs.sh with fakes (never installs Rosetta or Steam).
+    runs-on: macos-15
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -63,7 +56,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: prereqs-helper-${{ matrix.name }}
+          name: prereqs-helper
           path: evidence
           if-no-files-found: warn
 
@@ -135,7 +128,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: build/wine-cache
-          key: wine-${{ hashFiles('macos/build-dmg.sh') }}
+          key: wine-${{ hashFiles('macos/build-app.sh') }}
 
       - uses: actions/download-artifact@v4
         with:
@@ -150,57 +143,45 @@ jobs:
             build/wow64cpu/wow64cpu.dll.sha256
           key: wow64cpu-${{ hashFiles('macos/build-wow64cpu.sh', 'macos/wine/*') }}
 
-      - name: Build TwoFly.dmg
+      - name: Build TwoFly.app.zip
         env:
           DXVK_DIR: build/dxvk
           WINE_CACHE: build/wine-cache
           WOW64CPU_DIR: build/wow64cpu
         run: |
           rm -rf build/exe/toolchain build/exe/obj build/exe/cache
-          bash macos/build-dmg.sh build/exe build
+          bash macos/build-app.sh build/exe build
 
       - uses: actions/upload-artifact@v4
         with:
-          name: TwoFly-dmg
+          name: TwoFly-app
           path: |
-            build/TwoFly.dmg
-            build/TwoFly.dmg.sha256
-            build/TwoFly.app
+            build/TwoFly.app.zip
+            build/TwoFly.app.zip.sha256
           compression-level: 0
           if-no-files-found: error
 
   smoke-test:
     needs: build
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: macos-15        # Apple Silicon: Wine through Rosetta 2
-            name: apple-silicon
-            dxvk: "on"
-          - runner: macos-15-intel  # Intel: Wine natively, without DXVK. MoltenVK 1.4.2 hangs on the GPU of this
-            name: intel             # virtual Mac, so the smoke test also proves that such a hang cannot stop TwoFly.
-            dxvk: "off"
-    runs-on: ${{ matrix.runner }}
+    runs-on: macos-15  # Apple Silicon: Wine through Rosetta 2
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/download-artifact@v4
         with:
-          name: TwoFly-dmg
-          path: dmg
+          name: TwoFly-app
+          path: app
 
       - name: Smoke test (TwoFly test mode, no focus, no update, no game started)
         env:
           # The released exe has no MAC tab yet; its checks run with an exe built from these sources.
-          DXVK_EXPECT: ${{ matrix.dxvk }}
           TWOFLY_SMOKE_PREREQS: ${{ needs.build.outputs.exe == 'source' && '1' || '' }}
-        run: bash macos/smoke-test.sh dmg/TwoFly.dmg evidence
+        run: bash macos/smoke-test.sh app/TwoFly.app.zip evidence
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: smoke-test-${{ matrix.name }}
+          name: smoke-test
           path: evidence
           if-no-files-found: warn

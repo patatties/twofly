@@ -1,11 +1,11 @@
 #!/bin/bash
-# Smoke test of TwoFly.dmg on a Mac (GitHub runner or your own), in the background test mode of TwoFly:
+# Smoke test of TwoFly.app.zip on a Mac (GitHub runner or your own), in the background test mode of TwoFly:
 # no focus, no update, no game started, a throwaway data folder, games folder and Wine prefix.
-#   macos/smoke-test.sh <TwoFly.dmg> <evidence dir>
+#   macos/smoke-test.sh <TwoFly.app.zip, with its .sha256 next to it> <evidence dir>
 # Evidence: screenshots (TwoFly's own BMP of its window, as PNG too), the logs, smoke-test.txt with every check.
 set -uo pipefail
 
-dmg="$(cd "$(dirname "${1:?TwoFly.dmg}")" && pwd)/$(basename "$1")"
+zip="$(cd "$(dirname "${1:?TwoFly.app.zip}")" && pwd)/$(basename "$1")"
 ev="${2:?evidence dir}"
 mkdir -p "$ev"
 ev="$(cd "$ev" && pwd)"
@@ -23,49 +23,55 @@ limit() { local s="$1"; shift; perl -e 'alarm shift @ARGV; exec @ARGV or die "ex
 
 note "TwoFly macOS smoke test, $(date -u '+%Y-%m-%d %H:%M:%S UTC')"
 note "host: macOS $(sw_vers -productVersion) ($(sw_vers -buildVersion)), $(uname -m), $(sysctl -n machdep.cpu.brand_string 2>/dev/null)"
-note "dmg: $dmg ($(du -h "$dmg" | cut -f1)), sha256 $(shasum -a 256 "$dmg" | cut -d' ' -f1)"
+note "zip: $zip ($(stat -f %z "$zip") bytes), sha256 $(shasum -a 256 "$zip" | cut -d' ' -f1)"
 
-# --- The dmg and the bundle ---------------------------------------------------------------------------------------
-mnt="$t/mnt"
-mkdir -p "$mnt"
-check "hdiutil verify" hdiutil verify "$dmg"
-if ! hdiutil attach -nobrowse -readonly -noautoopen -mountpoint "$mnt" "$dmg" >>"$ev/commands.log" 2>&1; then
-    fail "hdiutil attach"; cat "$report"; exit 1
+# --- The zip, as a player gets it ---------------------------------------------------------------------------------
+# Safari marks a download with com.apple.quarantine and unpacks it with Archive Utility, which passes the mark on. The
+# player moves the app to Applications and allows it once (README, Install); here the mark is taken off instead.
+player="$t/Downloads"
+mkdir -p "$player" "$t/Applications"
+cp "$zip" "$player/TwoFly.app.zip"
+check "TwoFly.app.zip.sha256 belongs to it" eval '( cd "$(dirname "$zip")" && shasum -a 256 -c TwoFly.app.zip.sha256 )'
+check "one item in the zip: TwoFly.app" eval '[ "$(unzip -Z1 "$zip" | cut -d/ -f1 | sort -u)" = TwoFly.app ]'
+xattr -w com.apple.quarantine "0081;$(printf '%x' "$(date +%s)");Safari;" "$player/TwoFly.app.zip"
+how="Archive Utility"
+limit 240 open -W -a "Archive Utility" "$player/TwoFly.app.zip" >>"$ev/commands.log" 2>&1
+for _ in $(seq 1 20); do [ -d "$player/TwoFly.app" ] && break; sleep 1; done
+if [ ! -d "$player/TwoFly.app" ]; then
+    pkill -x "Archive Utility"
+    how="ditto -x -k (Archive Utility did not do it here)"
+    ditto -x -k "$player/TwoFly.app.zip" "$player" >>"$ev/commands.log" 2>&1
 fi
-pass "hdiutil attach"
-ls -la "$mnt" | tee -a "$report"
-check "dmg has TwoFly.app" test -d "$mnt/TwoFly.app"
-check "dmg has an Applications link" test -L "$mnt/Applications"
-check "dmg has README.md" test -f "$mnt/README.md"
-app_on_dmg="$mnt/TwoFly.app"
-check "Info.plist is valid (plutil -lint)" plutil -lint "$app_on_dmg/Contents/Info.plist"
+note "INFO  unpacked with $how; quarantine on the app: $(xattr -p com.apple.quarantine "$player/TwoFly.app" 2>/dev/null || echo none)"
+app="$t/Applications/TwoFly.app"
+if ! mv "$player/TwoFly.app" "$app"; then fail "unpacking gives TwoFly.app"; cat "$report"; exit 1; fi
+links="$(unzip -Z "$zip" | grep -c '^l')"
+check "the $links symlinks in the zip are symlinks in the app" eval '[ "$links" -gt 0 ] && [ "$(find "$app" -type l | wc -l | tr -d " ")" = "$links" ]'
+check "Wine is executable" test -x "$app/Contents/Resources/wine/bin/wine" -a -x "$app/Contents/Resources/wine/bin/wineserver"
+check "Info.plist is valid (plutil -lint)" plutil -lint "$app/Contents/Info.plist"
 for key in CFBundleIdentifier CFBundleShortVersionString CFBundleExecutable LSMinimumSystemVersion NSHighResolutionCapable; do
-    note "      $key = $(/usr/libexec/PlistBuddy -c "Print $key" "$app_on_dmg/Contents/Info.plist" 2>&1)"
+    note "      $key = $(/usr/libexec/PlistBuddy -c "Print $key" "$app/Contents/Info.plist" 2>&1)"
 done
-check "bundle id is nl.patatties.twofly" test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app_on_dmg/Contents/Info.plist")" = nl.patatties.twofly
-check "codesign --verify --deep --strict on the dmg" codesign --verify --deep --strict --verbose=2 "$app_on_dmg"
-codesign -dv "$app_on_dmg" 2>&1 | tee -a "$report" >/dev/null
-check "launcher is executable" test -x "$app_on_dmg/Contents/MacOS/TwoFly"
-check "icon TwoFly.icns" test -s "$app_on_dmg/Contents/Resources/TwoFly.icns"
-check "NOTICE and Wine licenses" test -s "$app_on_dmg/Contents/Resources/NOTICE" -a -s "$app_on_dmg/Contents/Resources/wine-licenses/COPYING.LIB"
-check "TwoFly.exe matches its sha256" test "$(shasum -a 256 "$app_on_dmg/Contents/Resources/TwoFly.exe" | cut -d' ' -f1)" = "$(cat "$app_on_dmg/Contents/Resources/TwoFly.exe.sha256")"
+check "bundle id is nl.patatties.twofly" test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Contents/Info.plist")" = nl.patatties.twofly
+check "codesign --verify --deep --strict after unpacking" codesign --verify --deep --strict --verbose=2 "$app"
+codesign -dv "$app" 2>&1 | tee -a "$report" >/dev/null
+check "launcher is executable" test -x "$app/Contents/MacOS/TwoFly"
+check "icon TwoFly.icns" test -s "$app/Contents/Resources/TwoFly.icns"
+check "NOTICE and Wine licenses" test -s "$app/Contents/Resources/NOTICE" -a -s "$app/Contents/Resources/wine-licenses/COPYING.LIB"
+check "TwoFly.exe matches its sha256" test "$(shasum -a 256 "$app/Contents/Resources/TwoFly.exe" | cut -d' ' -f1)" = "$(cat "$app/Contents/Resources/TwoFly.exe.sha256")"
 # Wine's wow64cpu.dll is replaced by build-wow64cpu.sh: CrossOver's Rosetta 2 workaround for the 32<->64-bit
 # transitions (WineHQ bugs 60034/60281/60494; 32-bit programs crashed at random under Rosetta 2).
 check "wow64cpu.dll is the patched build (Rosetta 2 workaround)" eval '
-    ( cd "$app_on_dmg/Contents/Resources" && shasum -a 256 -c wow64cpu.sha256 &&
+    ( cd "$app/Contents/Resources" && shasum -a 256 -c wow64cpu.sha256 &&
       grep -aq "rosetta 2 workaround" wine/lib/wine/x86_64-windows/wow64cpu.dll )'
-check "wow64cpu patch source is in the app (LGPL)" test -s "$app_on_dmg/Contents/Resources/wine-licenses/wow64cpu-rosetta2.patch"
-note "      $(file "$app_on_dmg/Contents/Resources/TwoFly.exe")"
-note "      $(file "$app_on_dmg/Contents/Resources/wine/bin/wine")"
-note "      $(head -n 1 "$app_on_dmg/Contents/Resources/wine-version.txt")"
-spctl --assess --type execute -vv "$app_on_dmg" >>"$report" 2>&1 \
+check "wow64cpu patch source is in the app (LGPL)" test -s "$app/Contents/Resources/wine-licenses/wow64cpu-rosetta2.patch"
+note "      $(file "$app/Contents/Resources/TwoFly.exe")"
+note "      $(file "$app/Contents/Resources/wine/bin/wine")"
+note "      $(head -n 1 "$app/Contents/Resources/wine-version.txt")"
+spctl --assess --type execute -vv "$app" >>"$report" 2>&1 \
     && note "INFO  spctl accepts the app" \
     || note "INFO  spctl rejects the app (expected: ad-hoc signed, no Developer ID; see README, Gatekeeper)"
-app="$t/Applications/TwoFly.app"
-mkdir -p "$t/Applications"
-ditto "$app_on_dmg" "$app"
-check "hdiutil detach" hdiutil detach "$mnt"
-check "codesign --verify after copying out of the dmg" codesign --verify --deep --strict "$app"
+xattr -dr com.apple.quarantine "$app"
 
 # --- The launcher gives CoD2 Online its Mac settings --------------------------------------------------------------
 # TWOFLY_COD2_SETTINGS (dvar=value pairs) is exported by the launcher, so TwoFly.exe, CoD2Online.exe and the game inherit
@@ -91,17 +97,48 @@ code=$?
 check "launcher dry run with a stub Wine: exit code 0" test "$code" = 0
 check "the Wine process inherits TWOFLY_COD2_SETTINGS=r_fullscreen=0 com_maxfps=0" \
     eval '[ "$(cat "$t/cod2-settings/wine-env.txt" 2>/dev/null)" = "r_fullscreen=0 com_maxfps=0" ]'
+# A Mac with only TwoFly.app: no Games next to it, no shared games folder.
+rm -rf "$t/cod2-settings/wine-env.txt" "$t/cod2-settings/games"  # to macOS "games" is a Games folder next to the app
+mkdir -p "$t/cod2-settings/home"
+HOME="$t/cod2-settings/home" TWOFLY_MAC_SUPPORT="$t/cod2-settings/support" TWOFLY_MAC_LOGS="$t/cod2-settings/logs" \
+    TWOFLY_TESTMODE=1 limit 60 "$cod2app/Contents/MacOS/TwoFly" >>"$ev/commands.log" 2>&1
+check "no Games folder anywhere: TwoFly.exe starts, its games folder is ~/Games/TwoFly" eval '[ -f "$t/cod2-settings/wine-env.txt" ] &&
+    [ "$(readlink "$t/cod2-settings/support/prefix/drive_c/TwoFly/Games")" = "$t/cod2-settings/home/Games/TwoFly" ]'
+# A player from before, with Games next to the TwoFly.dmg he opened: that stays his games folder.
+mkdir -p "$t/cod2-settings/before/Games"
+ln -sfn "$t/cod2-settings/before/Games" "$t/cod2-settings/support/prefix/drive_c/TwoFly/Games"
+HOME="$t/cod2-settings/home" TWOFLY_MAC_SUPPORT="$t/cod2-settings/support" TWOFLY_MAC_LOGS="$t/cod2-settings/logs" \
+    TWOFLY_TESTMODE=1 limit 60 "$cod2app/Contents/MacOS/TwoFly" >>"$ev/commands.log" 2>&1
+check "the games folder of an earlier start is kept" test \
+    "$(readlink "$t/cod2-settings/support/prefix/drive_c/TwoFly/Games")" = "$t/cod2-settings/before/Games"
+rm -rf "$t/cod2-settings/before"
 
-# --- Rosetta on Apple Silicon -------------------------------------------------------------------------------------
-if [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ]; then
-    if arch -x86_64 /usr/bin/true 2>/dev/null; then
-        note "INFO  Apple Silicon, Rosetta 2 already installed"
-    else
-        note "INFO  Apple Silicon without Rosetta 2: installing it (a user gets the launcher's dialog for this)"
-        sudo softwareupdate --install-rosetta --agree-to-license >>"$ev/commands.log" 2>&1
-    fi
-    check "Rosetta 2 runs x86_64 code" arch -x86_64 /usr/bin/true
+# --- Rosetta 2 ----------------------------------------------------------------------------------------------------
+if arch -x86_64 /usr/bin/true 2>/dev/null; then
+    note "INFO  Rosetta 2 already installed"
+else
+    note "INFO  no Rosetta 2: installing it (a user gets the launcher's dialog for this)"
+    sudo softwareupdate --install-rosetta --agree-to-license >>"$ev/commands.log" 2>&1
 fi
+check "Rosetta 2 runs x86_64 code" arch -x86_64 /usr/bin/true
+
+# --- Apple Silicon only -------------------------------------------------------------------------------------------
+# The same dry run. An Intel Mac (made up here): the message, its own exit code, nothing made and no Wine started. And the
+# launcher under Rosetta 2, where uname -m says x86_64: this is still an Apple Silicon Mac.
+rm -rf "$t/cod2-settings/wine-env.txt" "$t/cod2-settings/home" "$t/cod2-settings/support-intel"
+mkdir -p "$t/cod2-settings/home"
+HOME="$t/cod2-settings/home" TWOFLY_MAC_SUPPORT="$t/cod2-settings/support-intel" TWOFLY_MAC_LOGS="$t/cod2-settings/logs-intel" \
+    TWOFLY_TESTMODE=1 TWOFLY_TEST_ARCH=x86_64 limit 60 "$cod2app/Contents/MacOS/TwoFly" >>"$ev/commands.log" 2>&1
+code=$?
+sed 's/^/      /' "$t/cod2-settings/logs-intel/launcher.log" | tee -a "$report"
+check "Intel Mac: exit code 7 and one message" eval '[ "$code" = 7 ] && [ "$(wc -l <"$t/cod2-settings/logs-intel/launcher.log" | tr -d " ")" = 1 ] &&
+    grep -q "message: TwoFly needs a Mac with Apple Silicon (M1 or newer)\.$" "$t/cod2-settings/logs-intel/launcher.log"'
+check "Intel Mac: nothing made, Wine not started" eval '[ ! -e "$t/cod2-settings/support-intel" ] && [ -z "$(ls -A "$t/cod2-settings/home")" ] &&
+    [ ! -e "$t/cod2-settings/wine-env.txt" ]'
+HOME="$t/cod2-settings/home" TWOFLY_MAC_SUPPORT="$t/cod2-settings/support" TWOFLY_MAC_LOGS="$t/cod2-settings/logs" TWOFLY_TESTMODE=1 \
+    limit 60 arch -x86_64 /bin/bash "$cod2app/Contents/MacOS/TwoFly" >>"$ev/commands.log" 2>&1
+code=$?
+check "the launcher under Rosetta 2 ($(arch -x86_64 /usr/bin/uname -m)): TwoFly.exe starts" eval '[ "$code" = 0 ] && [ -f "$t/cod2-settings/wine-env.txt" ]'
 
 # --- First start through the launcher: Wine prefix, TwoFly on GAMES, its own screenshot ---------------------------
 export TWOFLY_MAC_SUPPORT="$t/support" TWOFLY_MAC_GAMES="$t/games" TWOFLY_MAC_LOGS="$ev/logs"
@@ -134,16 +171,14 @@ check "games folder has its how-to file" test -f "$t/games/Put your Windows game
 # The Windows cloud-placeholder APIs must not crash TwoFly under Wine (cldapi.dll stub; used to abort at start).
 check "cloud placeholder APIs do not crash under Wine" limit 90 "$app/Contents/MacOS/TwoFly" --cloud-test
 
-# The patched wow64cpu.dll is really loaded by Wine and takes the Rosetta 2 path on Apple Silicon (on Intel it must take
-# the stock path). WINEDEBUG=+wow is only set for this run; the trace line comes from the patched DLL.
-wow=disabled
-[ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ] && wow=enabled
+# The patched wow64cpu.dll is really loaded by Wine and takes the Rosetta 2 path. WINEDEBUG=+wow is only set for this
+# run; the trace line comes from the patched DLL.
 before="$(wc -l <"$ev/logs/launcher.log")"
 WINEDEBUG=+wow limit 90 "$app/Contents/MacOS/TwoFly" --cloud-test >>"$ev/commands.log" 2>&1
 wow_code=$?
 check "run with WINEDEBUG=+wow: launcher exit code 0" test "$wow_code" = 0
-check "Wine's wow64cpu takes the Rosetta 2 workaround: $wow" eval '
-    tail -n +"$((before + 1))" "$ev/logs/launcher.log" | grep -a "rosetta 2 workaround $wow" >/dev/null'
+check "Wine's wow64cpu takes the Rosetta 2 workaround" eval '
+    tail -n +"$((before + 1))" "$ev/logs/launcher.log" | grep -a "rosetta 2 workaround enabled" >/dev/null'
 
 # TwoFly's screenshot: a 24-bit BMP of its window that is more than one colour.
 bmp_check() {
@@ -172,14 +207,12 @@ fi
 # The launcher put it in the prefix at the first start, after its own check (d3d9test.exe) drew the right pictures.
 # d3d9test.exe then runs with the variables the launcher gives its programs: with DXVK, after UNDO (Wine's own), and
 # as a dummy game started by TwoFly.exe through a second process, as a prelauncher does.
-# DXVK_EXPECT=on (default) or off (Intel: never used).
 helper="$app/Contents/Resources/mac/macprereqs.sh"
 sysdir="$t/support/prefix/drive_c/windows"
 dx="$app/Contents/Resources/dxvk"
 wlib="$app/Contents/Resources/wine/lib/wine"
-expect="${DXVK_EXPECT:-on}"
 note ""
-note "--- Direct3D 9: DXVK ($(head -n 1 "$dx/version.txt"), expected here: $expect) ---"
+note "--- Direct3D 9: DXVK ($(head -n 1 "$dx/version.txt")) ---"
 sed 's/^/      /' "$dx/SHA256SUMS" | tee -a "$report"
 ls -l "$dx" | sed 's/^/      /' | tee -a "$report"
 note "      GPU: $(system_profiler SPDisplaysDataType 2>/dev/null | grep -E 'Chipset|Metal|Vendor' | tr -s ' \n' ' ' | grep . || echo 'system_profiler names none')"
@@ -198,40 +231,37 @@ d3d9() {  # d3d9 <name> [arguments]: d3d9test.exe with the variables the launche
 }
 dxvk_in_prefix() { cmp -s "$dx/x32/d3d9.dll" "$sysdir/syswow64/d3d9.dll" && cmp -s "$dx/x64/d3d9.dll" "$sysdir/system32/d3d9.dll"; }
 wine_in_prefix() { cmp -s "$wlib/i386-windows/d3d9.dll" "$sysdir/syswow64/d3d9.dll" && cmp -s "$wlib/x86_64-windows/d3d9.dll" "$sysdir/system32/d3d9.dll"; }
-if [ "$expect" = on ]; then
-    check "launcher log names the overrides and the Vulkan driver" grep -q 'dxvk: installed_by_us=.*d3d9=n,b.*Resources/dxvk/MoltenVK_icd.json' "$ev/logs/launcher.log"
-    check "first start: DXVK is on without any action" test "$(hget dxvk.installed_by_us)" = yes
-    check "first start: d3d9.dll in syswow64 (32-bit) and system32 (64-bit) are DXVK's" dxvk_in_prefix
-    check "DXVK draws the right pictures" d3d9 d3d9-dxvk
-    check "it really is DXVK on the newer MoltenVK" eval 'grep -aq "DXVK: v1.10.3" "$ev/d3d9-dxvk.txt" && grep -aq "MoltenVK version 1.4.2" "$ev/d3d9-dxvk.txt"'
-    # A dummy game: TwoFly.exe -> d3d9test.exe (as prelauncher) -> d3d9test.exe (as the game).
-    mkdir -p "$t/games/D3D9 Dummy"
-    cp "$dx/d3d9test.exe" "$t/games/D3D9 Dummy/d3d9test.exe"
-    # MoltenVK writes its version to launcher.log here: Wine hides VK_* from Windows programs, so the game cannot tell.
-    mvk_lines() { grep -a 'MoltenVK version' "$ev/logs/launcher.log" | tr -d '\r'; }
-    before="$(mvk_lines | wc -l | tr -d ' ')"
-    MVK_CONFIG_LOG_LEVEL=3 TWOFLY_TAB=games TWOFLY_TEST_PLAY=d3d9test TWOFLY_D3D9TEST_CHILD=1 TWOFLY_D3D9TEST_LOG="$ev/d3d9-from-twofly.txt" \
-        TWOFLY_SCREENSHOT="$ev/twofly-dummy.bmp" TWOFLY_SCREENSHOT_SECONDS=30 \
-        limit 120 "$app/Contents/MacOS/TwoFly" >>"$ev/commands.log" 2>&1
-    grep -aE '^env|^d3d9|^adapter|^D3D9TEST' "$ev/d3d9-from-twofly.txt" 2>/dev/null | tr -d '\r' | sed 's/^/      /' | tee -a "$report"
-    mvk_lines | tail -n +"$((before + 1))" | cut -c1-120 | sed 's/^/      launcher.log: /' | tee -a "$report"
-    check "TwoFly.exe -> prelauncher -> game: the overrides arrive" eval \
-        'grep -q "d3d9test: prelauncher" "$ev/d3d9-from-twofly.txt" && grep -q "^env WINEDLLOVERRIDES=.*d3d9=n,b" "$ev/d3d9-from-twofly.txt"'
-    check "TwoFly.exe -> prelauncher -> game: the game loads MoltenVK 1.4.2, no other" eval \
-        '[ "$(mvk_lines | tail -n +"$((before + 1))" | grep -o "MoltenVK version [0-9.]*" | sort -u)" = "MoltenVK version 1.4.2" ]'
-    check "TwoFly.exe -> prelauncher -> game: DXVK draws the right pictures" grep -q '^D3D9TEST: DONE' "$ev/d3d9-from-twofly.txt"
-    check "shader cache in C:\\TwoFly\\dxvk-cache, not in the game folder" eval \
-        'ls "$t/support/prefix/drive_c/TwoFly/dxvk-cache/"*.dxvk-cache >/dev/null && [ "$(ls "$t/games/D3D9 Dummy")" = d3d9test.exe ]'
-    rm -rf "$t/games/D3D9 Dummy"
-    check "UNDO" /bin/bash "$helper" undo dxvk
-    check "UNDO: Wine's own d3d9.dll is back, byte for byte" wine_in_prefix
-    d3d9 d3d9-wine
-    note "INFO  Wine's own Direct3D 9 on this virtual Mac: exit code $? ($(grep -a '^D3D9TEST' "$ev/d3d9-wine.txt" | tail -n 1 | tr -d '\r'))"
-else
-    check "first start: DXVK not used, not checked" eval '[ "$(hget dxvk.installed_by_us)" = no ] && grep -q "dxvk: not used on Intel Macs" "$ev/logs/launcher.log" && ! grep -q "Checking Direct3D" "$ev/logs/launcher.log"'
-    check "first start: Wine's own d3d9.dll in the prefix" wine_in_prefix
-    check "first start: games get none of DXVK's variables" eval '! grep -q "dxvk: installed_by_us=" "$ev/logs/launcher.log"'
-fi
+check "launcher log names the overrides and the Vulkan driver" grep -q 'dxvk: installed_by_us=.*d3d9=n,b.*Resources/dxvk/MoltenVK_icd.json' "$ev/logs/launcher.log"
+check "first start: DXVK is on without any action" test "$(hget dxvk.installed_by_us)" = yes
+check "first start: d3d9.dll in syswow64 (32-bit) and system32 (64-bit) are DXVK's" dxvk_in_prefix
+check "DXVK draws the right pictures" d3d9 d3d9-dxvk
+check "it really is DXVK on the newer MoltenVK" eval 'grep -aq "DXVK: v1.10.3" "$ev/d3d9-dxvk.txt" && grep -aq "MoltenVK version 1.4.2" "$ev/d3d9-dxvk.txt"'
+# A dummy game: TwoFly.exe -> d3d9test.exe (as prelauncher) -> d3d9test.exe (as the game). Under the name of a game that has
+# a Mac app: GAMES on a Mac may show only those.
+mkdir -p "$t/games/CoD2 Online"
+cp "$dx/d3d9test.exe" "$t/games/CoD2 Online/CoD2Online.exe"
+# MoltenVK writes its version to launcher.log here: Wine hides VK_* from Windows programs, so the game cannot tell.
+mvk_lines() { grep -a 'MoltenVK version' "$ev/logs/launcher.log" | tr -d '\r'; }
+before="$(mvk_lines | wc -l | tr -d ' ')"
+MVK_CONFIG_LOG_LEVEL=3 TWOFLY_TAB=games TWOFLY_TEST_PLAY=CoD2Online TWOFLY_D3D9TEST_CHILD=1 TWOFLY_D3D9TEST_LOG="$ev/d3d9-from-twofly.txt" \
+    TWOFLY_SCREENSHOT="$ev/twofly-dummy.bmp" TWOFLY_SCREENSHOT_SECONDS=30 \
+    limit 120 "$app/Contents/MacOS/TwoFly" >>"$ev/commands.log" 2>&1
+# The game goes on when TwoFly closes, and a slow virtual Mac needs about those 30 s for it: wait for its last line.
+for _ in $(seq 1 60); do grep -q '^D3D9TEST: DONE' "$ev/d3d9-from-twofly.txt" 2>/dev/null && break; sleep 1; done
+grep -aE '^env|^d3d9|^adapter|^D3D9TEST' "$ev/d3d9-from-twofly.txt" 2>/dev/null | tr -d '\r' | sed 's/^/      /' | tee -a "$report"
+mvk_lines | tail -n +"$((before + 1))" | cut -c1-120 | sed 's/^/      launcher.log: /' | tee -a "$report"
+check "TwoFly.exe -> prelauncher -> game: the overrides arrive" eval \
+    'grep -q "d3d9test: prelauncher" "$ev/d3d9-from-twofly.txt" && grep -q "^env WINEDLLOVERRIDES=.*d3d9=n,b" "$ev/d3d9-from-twofly.txt"'
+check "TwoFly.exe -> prelauncher -> game: the game loads MoltenVK 1.4.2, no other" eval \
+    '[ "$(mvk_lines | tail -n +"$((before + 1))" | grep -o "MoltenVK version [0-9.]*" | sort -u)" = "MoltenVK version 1.4.2" ]'
+check "TwoFly.exe -> prelauncher -> game: DXVK draws the right pictures" grep -q '^D3D9TEST: DONE' "$ev/d3d9-from-twofly.txt"
+check "shader cache in C:\\TwoFly\\dxvk-cache, not in the game folder" eval \
+    'ls "$t/support/prefix/drive_c/TwoFly/dxvk-cache/"*.dxvk-cache >/dev/null && [ "$(ls "$t/games/CoD2 Online")" = CoD2Online.exe ]'
+rm -rf "$t/games/CoD2 Online"
+check "UNDO" /bin/bash "$helper" undo dxvk
+check "UNDO: Wine's own d3d9.dll is back, byte for byte" wine_in_prefix
+d3d9 d3d9-wine
+note "INFO  Wine's own Direct3D 9 on this virtual Mac: exit code $? ($(grep -a '^D3D9TEST' "$ev/d3d9-wine.txt" | tail -n 1 | tr -d '\r'))"
 
 # --- Second start: prefix and exe are kept, TwoFly starts again ---------------------------------------------------
 start=$(date +%s)
@@ -317,17 +347,15 @@ if [ "${TWOFLY_SMOKE_PREREQS:-}" = 1 ]; then
     check "status.txt written by the launcher" test -s "$sup/prereqs/status.txt"
 
     # 0 DXVK on the MAC tab: undone above, so still off after the starts since then; INSTALL and UNDO from the tab
-    if [ "$expect" = on ]; then
-        check "undone DXVK stays off at the next starts" eval 'wine_in_prefix && [ "$(st_get "$sup" dxvk.declined)" = yes ]'
-        app_run twofly-mac-dxvk-install mac 40 "TWOFLY_MAC_TEST_ACTION=install dxvk"
-        check "install dxvk: request handled by the watcher" grep -q 'prereqs: request [0-9-]*: exit 0: DXVK is on' "$ev/logs/launcher.log"
-        check "install dxvk: in the prefix" dxvk_in_prefix
-        check "install dxvk: MAC tab shows it with UNDO" dump_has twofly-mac-dxvk-install '^item|dxvk|Direct3D 9 speed-up (DXVK)|installed|On, set up by TwoFly|UNDO|'
-        app_run twofly-mac-dxvk-undo mac 20 "TWOFLY_MAC_TEST_ACTION=undo dxvk" TWOFLY_TEST_ANSWER=yes
-        check "undo dxvk: Wine's own d3d9.dll is back" wine_in_prefix
-        check "undo dxvk: MAC tab offers INSTALL" dump_has twofly-mac-dxvk-undo '^item|dxvk|Direct3D 9 speed-up (DXVK)|missing|Off|INSTALL|'
-        /bin/bash "$helper" install dxvk >>"$ev/commands.log" 2>&1
-    fi
+    check "undone DXVK stays off at the next starts" eval 'wine_in_prefix && [ "$(st_get "$sup" dxvk.declined)" = yes ]'
+    app_run twofly-mac-dxvk-install mac 40 "TWOFLY_MAC_TEST_ACTION=install dxvk"
+    check "install dxvk: request handled by the watcher" grep -q 'prereqs: request [0-9-]*: exit 0: DXVK is on' "$ev/logs/launcher.log"
+    check "install dxvk: in the prefix" dxvk_in_prefix
+    check "install dxvk: MAC tab shows it with UNDO" dump_has twofly-mac-dxvk-install '^item|dxvk|Direct3D 9 speed-up (DXVK)|installed|On, set up by TwoFly|UNDO|'
+    app_run twofly-mac-dxvk-undo mac 20 "TWOFLY_MAC_TEST_ACTION=undo dxvk" TWOFLY_TEST_ANSWER=yes
+    check "undo dxvk: Wine's own d3d9.dll is back" wine_in_prefix
+    check "undo dxvk: MAC tab offers INSTALL" dump_has twofly-mac-dxvk-undo '^item|dxvk|Direct3D 9 speed-up (DXVK)|missing|Off|INSTALL|'
+    /bin/bash "$helper" install dxvk >>"$ev/commands.log" 2>&1
 
     # 1 MAC tab, Steam missing
     app_run twofly-mac 'mac' 14
@@ -337,17 +365,9 @@ if [ "${TWOFLY_SMOKE_PREREQS:-}" = 1 ]; then
     check "MAC tab: watcher alive (exe sees the host helper)" dump_has twofly-mac '^watcher|alive'
     check "MAC tab: buttons enabled" dump_has twofly-mac '^buttons|enabled'
     check "MAC tab: marker on the tab (Steam missing)" dump_has twofly-mac '^marker|yes'
-    if [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ]; then
-        check "MAC tab: Rosetta 2 installed, no UNDO, macOS-managed reason" dump_has twofly-mac '^item|rosetta|Rosetta 2|installed|.*|-|Rosetta 2 is part of macOS'
-    else
-        check "MAC tab: Rosetta 2 not needed on Intel" dump_has twofly-mac '^item|rosetta|Rosetta 2|not_needed|'
-    fi
+    check "MAC tab: Rosetta 2 installed, no UNDO, macOS-managed reason" dump_has twofly-mac '^item|rosetta|Rosetta 2|installed|.*|-|Rosetta 2 is part of macOS'
     check "MAC tab: prefix ready with REMOVE" dump_has twofly-mac '^item|prefix|Windows environment|ready|Ready.*|REMOVE|'
-    if [ "$expect" = on ]; then
-        check "MAC tab: DXVK on, with UNDO" dump_has twofly-mac '^item|dxvk|Direct3D 9 speed-up (DXVK)|installed|On, set up by TwoFly|UNDO|'
-    else
-        check "MAC tab: DXVK not used on Intel, no buttons" dump_has twofly-mac '^item|dxvk|Direct3D 9 speed-up (DXVK)|not_needed|Not used on Intel Macs|-|'
-    fi
+    check "MAC tab: DXVK on, with UNDO" dump_has twofly-mac '^item|dxvk|Direct3D 9 speed-up (DXVK)|installed|On, set up by TwoFly|UNDO|'
     check "MAC tab: Steam missing with INSTALL" dump_has twofly-mac '^item|steam|Steam for Windows|missing|Not installed|INSTALL|'
     check "MAC tab: bundled informational, no buttons" dump_has twofly-mac '^item|bundled|Included in TwoFly.app|included|Included|-|'
     check "a refresh request went exe -> watcher -> helper" grep -q 'prereqs: request [0-9-]*: refresh' "$ev/logs/launcher.log"
@@ -383,7 +403,7 @@ if [ "${TWOFLY_SMOKE_PREREQS:-}" = 1 ]; then
     check "undo steam: state steam.installed_by_us=no" test "$(st_get "$sup" steam.installed_by_us)" = no
     check "undo steam: MAC tab offers INSTALL again" dump_has twofly-mac-undo '^item|steam|Steam for Windows|missing|Not installed|INSTALL|'
 
-    # 6 an install from an older dmg: a prefix with Steam, no prereqs.state -> Steam is theirs, never undone
+    # 6 an install from an older TwoFly: a prefix with Steam, no prereqs.state -> Steam is theirs, never undone
     sup2="$t/support-old"
     mkdir -p "$sup2"
     ditto "$sup/prefix" "$sup2/prefix"
@@ -394,10 +414,8 @@ if [ "${TWOFLY_SMOKE_PREREQS:-}" = 1 ]; then
     cp "$wlib/i386-windows/d3d9.dll" "$sup2/prefix/drive_c/windows/syswow64/d3d9.dll"
     cp "$wlib/x86_64-windows/d3d9.dll" "$sup2/prefix/drive_c/windows/system32/d3d9.dll"
     app_run twofly-mac-preexisting mac 25 TWOFLY_MAC_SUPPORT="$sup2" "${fake[@]}" "TWOFLY_MAC_TEST_ACTION=!undo steam" TWOFLY_TEST_ANSWER=yes
-    if [ "$expect" = on ]; then
-        check "older install: DXVK is added by itself, as TwoFly's" eval \
-            'cmp -s "$dx/x32/d3d9.dll" "$sup2/prefix/drive_c/windows/syswow64/d3d9.dll" && [ "$(st_get "$sup2" dxvk.existed_before)/$(st_get "$sup2" dxvk.installed_by_us)" = no/yes ]'
-    fi
+    check "older install: DXVK is added by itself, as TwoFly's" eval \
+        'cmp -s "$dx/x32/d3d9.dll" "$sup2/prefix/drive_c/windows/syswow64/d3d9.dll" && [ "$(st_get "$sup2" dxvk.existed_before)/$(st_get "$sup2" dxvk.installed_by_us)" = no/yes ]'
     check "older install: steam.existed_before=yes" test "$(st_get "$sup2" steam.existed_before)" = yes
     check "older install: Steam row without UNDO, with the reason" dump_has twofly-mac-preexisting '^item|steam|Steam for Windows|installed|Installed (already here before TwoFly)|-|Already here before TwoFly'
     check "older install: a forced undo request is refused by the helper" grep -q 'prereqs: request [0-9-]*: exit 2: Steam was already here before TwoFly' "$ev/logs/launcher.log"
@@ -476,14 +494,12 @@ EOF
     tar -czf "$gm/fake-runtime.tar.gz" -C "$gm/rt" fake
     gmsha="$(shasum -a 256 "$gm/fake-runtime.tar.gz" | cut -d' ' -f1)"
     gmsize="$(stat -f %z "$gm/fake-runtime.tar.gz")"
-    gmarch=x86_64
-    [ "$(/usr/sbin/sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ] && gmarch=arm64
     gm_manifest() {  # gm_manifest <min macOS>
         cat >"$gmpkg/twofly.json" <<EOF
 {
   "schema": 1, "type": "mac", "id": "call-of-duty-2", "title": "Call of Duty 2 Online", "version": "1.0.0",
   "runtime": { "name": "test", "tag": "t1", "url": "file://$gm/fake-runtime.tar.gz", "sha256": "$gmsha", "size": $gmsize,
-               "min_macos": "$1", "arch": "$gmarch", "wine": "fake/bin/wine" },
+               "min_macos": "$1", "arch": "arm64", "wine": "fake/bin/wine" },
   "exe": "../../Games/CoD2 Online/CoD2Online.exe",
   "args": ["--from-package"],
   "env": { "TWOFLY_MAC": "1", "MTLD3D_CONFIG": "cursor.software=true" },
@@ -496,7 +512,7 @@ EOF
         shift 2
         (
             for kv in "$@"; do export "$kv"; done
-            export TWOFLY_MAC_GAMES="$gm/games/Games" TWOFLY_TEST_DATA="$gm/data" TWOFLY_TEST_PROFILE_ROOT="$gm/profile" \
+            export TWOFLY_MAC_GAMES="${gmgames:-$gm/games/Games}" TWOFLY_TEST_DATA="${gmdata:-$gm/data}" TWOFLY_TEST_PROFILE_ROOT="$gm/profile" \
                 TWOFLY_TAB=games TWOFLY_SCREENSHOT="$ev/$name.bmp" TWOFLY_SCREENSHOT_SECONDS="$secs" TWOFLY_GAMESMAC_SHOTS="$ev/$name"
             limit 400 "$app/Contents/MacOS/TwoFly"
         ) >>"$ev/commands.log" 2>&1
@@ -553,6 +569,155 @@ EOF
     cp "$gmpkg/twofly.json" "$ev/gamesmac-package.json"
     cp "$rec" "$ev/gamesmac-wine-calls.txt"
     cp "$t/support/gamesmac/runs/"*.status "$ev/" 2>/dev/null
+
+    # 5 The Mac app that goes with a game comes by itself, from made-up releases: first the helper alone, as TwoFly.sh starts it
+    note ""
+    note "--- the Mac app that goes with a game ---"
+    python3 -I - "$gm/rel" "$gmpkg/twofly.json" "$gm" <<'EOF'
+import hashlib, json, os, sys, zipfile
+root, manifest, out = sys.argv[1], json.load(open(sys.argv[2])), sys.argv[3]
+APP, ASSET = 'Call of Duty 2.app', 'CoD2Online-mac-app.zip'
+PLIST = ('<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleExecutable</key>'
+         '<string>Call of Duty 2</string></dict></plist>')
+def release(name, extra=(), sums='{sha} *{asset}', keep=None, app=True, **changes):
+    m = json.loads(json.dumps(manifest))
+    m['runtime'].update({k: changes.pop(k) for k in list(changes) if k in m['runtime']})
+    m.update(changes)
+    entries = [(APP + '/Contents/Info.plist', PLIST, 0o100644), (APP + '/Contents/MacOS/Call of Duty 2', '#!/bin/bash\n', 0o100644),
+               (APP + '/Contents/Resources/twofly.json', json.dumps(m, indent=2), 0o100644)] if app else []
+    os.makedirs(os.path.join(root, name))
+    path = os.path.join(root, name, ASSET)
+    with zipfile.ZipFile(path, 'w', zipfile.ZIP_DEFLATED) as z:
+        for file, data, mode in entries + list(extra):
+            info = zipfile.ZipInfo(file, (2026, 1, 1, 0, 0, 0))
+            info.create_system, info.external_attr, info.compress_type = 3, mode << 16, zipfile.ZIP_DEFLATED
+            z.writestr(info, data)
+    data = open(path, 'rb').read()[:keep]
+    open(path, 'wb').write(data)
+    line = sums.format(sha=hashlib.sha256(data).hexdigest(), asset=ASSET)
+    open(os.path.join(root, name, 'checksums.txt'), 'wb').write(('0' * 64 + ' *manifest.json\r\n' + line + '\r\n').encode())
+release('good')
+release('macos', min_macos='99.0')
+release('cpu', arch='x86_64')
+release('id', id='another-game')
+release('sum', sums='1' * 64 + ' *{asset}')
+release('unlisted', sums='{sha} *another.zip')
+release('broken', keep=400)
+release('up', [('../evil.txt', 'x', 0o100644)])
+release('inside', [(APP + '/../../evil.txt', 'x', 0o100644)])
+release('absolute', [(out + '/evil.txt', 'x', 0o100644)])
+release('link', [(APP + '/Contents/out', out, 0o120777), (APP + '/Contents/out/evil.txt', 'x', 0o100644)])
+release('two', [('Other.app/Contents/Info.plist', PLIST, 0o100644)])
+release('none', [('readme.txt', 'x', 0o100644)], app=False)
+EOF
+    gm_app() {  # gm_app <name> <release folder or URL> [test mode, else 1]: the helper's loop for 2 s with CoD2 in <name>/Games/TwoFly
+        local g="$gm/app-$1" owner
+        mkdir -p "$g/Games/TwoFly/CoD2 Online"
+        : >"$g/Games/TwoFly/CoD2 Online/CoD2Online.exe"
+        sleep 2 &
+        owner=$!
+        limit 300 env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin TMPDIR="$t" LANG=en_US.UTF-8 TWOFLY_MAC_SUPPORT="$g/support" \
+            TWOFLY_MAC_LOGS="$g/logs" TWOFLY_GAMESMAC_GAMES="$g/Games/TwoFly" TWOFLY_TESTMODE="${3-1}" TWOFLY_TEST_GAMESMAC_URL="$2" \
+            /bin/bash "$app/Contents/Resources/mac/gamesmac.sh" serve "$owner"
+        grep 'mac app' "$g/logs/gamesmac.log" | tail -n 1 | sed "s/^/      $1: /" | tee -a "$report"
+        return 0
+    }
+    gm_placed() { [ -x "$1/GamesMac/Call of Duty 2.app/Contents/MacOS/Call of Duty 2" ] && [ "$(ls -A "$1/GamesMac")" = "Call of Duty 2.app" ]; }
+    gm_nothing() {  # gm_nothing <name> <reason in the log>
+        [ ! -e "$gm/app-$1/Games/GamesMac" ] && [ ! -e "$gm/app-$1/support/gamesmac/app-call-of-duty-2" ] &&
+            [ -z "$(find "$gm" -name evil.txt)" ] && grep -q "not placed: .*$2" "$gm/app-$1/logs/gamesmac.log"
+    }
+    gm_app good "$gm/rel/good"
+    check "the Mac app is next to the games folder (~/Games/TwoFly -> ~/Games/GamesMac), its launcher executable, nothing else" gm_placed "$gm/app-good/Games"
+    check "...the same files as in the release, without a quarantine flag" eval 'unzip -q "$gm/rel/good/CoD2Online-mac-app.zip" -d "$gm/unzipped" && diff -r "$gm/unzipped" "$gm/app-good/Games/GamesMac" && ! xattr -r "$gm/app-good/Games/GamesMac" | grep quarantine'
+    gm_app good "$gm/rel/good"
+    check "the next start does not get it again" test "$(grep -c 'without its Mac app' "$gm/app-good/logs/gamesmac.log")" = 1
+    while IFS='|' read -r c why what; do
+        gm_app "$c" "$gm/rel/$c"
+        check "nothing placed: $what" gm_nothing "$c" "$why"
+    done <<'EOF'
+macos|needs .* and macOS 99.0|this macOS is older than the manifest's
+cpu|needs .* this Mac is|a Mac with another processor
+id|is not the Mac app of|a manifest of another game
+sum|is not in checksums.txt|a wrong checksum
+unlisted|is not in checksums.txt|not listed in checksums.txt
+broken|is damaged|half a zip
+up|is damaged|a path to the folder above
+inside|is damaged|a path out of the app
+absolute|is damaged|an absolute path
+link|is damaged|a symlink
+two|is damaged|two apps
+none|is damaged|no app
+EOF
+    gm_app offline http://127.0.0.1:9
+    check "nothing placed: no connection" gm_nothing offline "the download failed"
+    gm_app offline "$gm/rel/good"
+    check "...and the next start gets it" gm_placed "$gm/app-offline/Games"
+    mkdir -p "$gm/app-own/Games/GamesMac/My CoD2.app/Contents/Resources" "$gm/app-name/Games/GamesMac/Call of Duty 2.app"
+    cp "$gmpkg/twofly.json" "$gm/app-own/Games/GamesMac/My CoD2.app/Contents/Resources/"
+    gm_app own "$gm/rel/good"
+    check "a package of the game that is there stays the only one, nothing is asked" eval '[ "$(ls -A "$gm/app-own/Games/GamesMac")" = "My CoD2.app" ] && ! grep -q "mac app" "$gm/app-own/logs/gamesmac.log"'
+    gm_app name "$gm/rel/good"
+    check "an app with that name but no manifest is not overwritten" eval '[ -z "$(ls -A "$gm/app-name/Games/GamesMac/Call of Duty 2.app")" ] && [ "$(ls -A "$gm/app-name/Games/GamesMac")" = "Call of Duty 2.app" ]'
+    # Not in test mode: the real release, taken when macOS is new enough
+    gm_app real "" ""
+    check "the real release: the whole app, or nothing and the reason" eval 'gm_placed "$gm/app-real/Games" || gm_nothing real ""'
+
+    # 6 In TwoFly itself: a release that is not right, then the next start with a good one. gm_gone: the helper of the start
+    # before has ended (it takes a second; a start that finds it still there goes on with it, and with what it tried).
+    gm_gone() { for _ in $(seq 1 30); do [ -f "$t/support/gamesmac/helper.pid" ] || return 0; sleep 0.5; done; }
+    gmgames="$gm/start/Games/TwoFly"
+    gmdata="$gm/start/data"
+    mkdir -p "$gmgames" "$gmdata"
+    cp -R "$gmgame" "$gmgames/"
+    gm_run gamesmac-app-bad 14 TWOFLY_TEST_GAMESMAC_URL="$gm/rel/sum"
+    check "a release that is not right: TwoFly shows the CoD2 card on the Windows route" eval 'grep -q "^card|Call of Duty 2 Online|windows" "$ev/gamesmac-app-bad.bmp.txt" && [ ! -e "$gm/start/Games/GamesMac" ]'
+    gm_gone
+    gm_run gamesmac-app-start 16 TWOFLY_TEST_GAMESMAC_URL="$gm/rel/good"
+    check "the next start: the app is placed and its card on the GamesMac route, in the same session" eval 'gm_placed "$gm/start/Games" && grep -q "^card|Call of Duty 2 Online|mac" "$ev/gamesmac-app-start.bmp.txt"'
+
+    # 7 Right after a download in TwoFly, from a small server with made-up files (the exe is Wine's hostname)
+    gm_gone
+    gmgames="$gm/dl/Games/TwoFly"
+    gmdata="$gm/dl/data"
+    mkdir -p "$gmgames" "$gmdata"
+    cat >"$gm/server.py" <<'EOF'
+import hashlib, json, sys
+from http.server import BaseHTTPRequestHandler
+from socketserver import ThreadingTCPServer  # not http.server's: that asks DNS for this Mac's name first, which can take long
+exe, port_file = sys.argv[1:]
+data = {'CoD2 Online/CoD2Online.exe': open(exe, 'rb').read(), 'CoD2 Online/CoD2Online.bin': b'made-up game data' * 99}
+sha = lambda b: hashlib.sha256(b).hexdigest()
+files = [{'path': p, 'size': len(b), 'sha256': sha(b), 'chunks': [sha(b)]} for p, b in data.items()]
+game = {'id': 'call-of-duty-2', 'title': 'Call of Duty 2', 'version': '0.2.5', 'published': '2026-01-01T00:00:00Z',
+        'files': files, 'size': sum(f['size'] for f in files)}
+answers = {'/c/' + sha(b): b for b in data.values()}
+answers['/list.json'] = json.dumps({'format': 1, 'chunk': 32 * 1048576, 'games': [game]}).encode()
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = answers.get(self.path) if self.headers.get('Authorization') == 'Bearer Test-0123456789abcdef' else None
+        self.send_response(200 if body else 404)
+        self.send_header('Content-Length', str(len(body or b'')))
+        self.end_headers()
+        self.wfile.write(body or b'')
+server = ThreadingTCPServer(('127.0.0.1', 0), Handler)
+open(port_file, 'w').write(str(server.server_address[1]))
+server.serve_forever()
+EOF
+    python3 -I "$gm/server.py" "$app/Contents/Resources/wine/lib/wine/i386-windows/hostname.exe" "$gm/port.txt" >>"$ev/commands.log" 2>&1 &
+    gmserver=$!
+    for _ in $(seq 1 60); do [ -s "$gm/port.txt" ] && break; sleep 0.5; done
+    gm_run gamesmac-app-download 45 TWOFLY_TEST_GAMESMAC_URL="$gm/rel/good" TWOFLY_TEST_API=http://127.0.0.1:9 \
+        TWOFLY_TEST_LINK="http://127.0.0.1:$(cat "$gm/port.txt")/#Test-0123456789abcdef" TWOFLY_TEST_DOWNLOAD=get:call-of-duty-2
+    kill "$gmserver" 2>/dev/null
+    grep -aE 'start, version|download: |gamesmac: ' "$gmdata/logs/twofly.log" | tr -d '\r' | sed 's/^/      /' | tee -a "$report"
+    check "download in TwoFly: the game is in the games folder, its Mac app next to it" eval 'cmp "$gmgames/CoD2 Online/CoD2Online.exe" "$app/Contents/Resources/wine/lib/wine/i386-windows/hostname.exe" && gm_placed "$gm/dl/Games"'
+    check "...TwoFly's log: downloaded, then the card on the GamesMac route, without a restart" eval '
+        [ "$(grep -c "start, version" "$gmdata/logs/twofly.log")" = 1 ] &&
+        awk "/download: call-of-duty-2 .*in place/ { d = 1 } d && /route: the card of Call of Duty 2 Online starts it through GamesMac/ { r = 1 } END { exit !r }" "$gmdata/logs/twofly.log"'
+    check "...and its card on GAMES" grep -q '^card|Call of Duty 2 Online|mac' "$ev/gamesmac-app-download.bmp.txt"
+    cp "$gmdata/logs/twofly.log" "$ev/gamesmac-app-download.log" 2>/dev/null
+    gmgames="" gmdata=""
 fi
 
 # --- Without a window: Wine itself in the same prefix -------------------------------------------------------------
@@ -562,36 +727,39 @@ if [ "$out" = twofly-smoke-ok ]; then pass "wine cmd /c echo"; else fail "wine c
 note "      $(WINEPREFIX="$t/support/prefix" limit 60 "$wine" --version 2>&1)"
 WINEPREFIX="$t/support/prefix" "$app/Contents/Resources/wine/bin/wineserver" -k >/dev/null 2>&1
 
-# --- A Direct3D 9 check that hangs: MoltenVK 1.4.2 really hangs on the GPU of the Intel runner. The check is forced
-# there (a test switch); TwoFly must then open as always, in a new prefix and at the start after that. ----------------
-if [ "$expect" != on ]; then
-    note ""
-    note "--- forced check on a Mac where MoltenVK hangs ---"
-    sup3="$t/support-hang"
-    for i in 1 2; do
-        start=$(date +%s)
-        before="$(wc -l <"$ev/logs/launcher.log")"
-        rm -f "$ev/twofly-after-hang-$i.bmp"
-        # Something to look at when TwoFly hangs after all: where wineserver and TwoFly.exe are waiting.
-        ( sleep 210; for p in $(pgrep -f 'wineserver|TwoFly.exe'); do sample "$p" 1 -mayDie 2>&1 | head -n 60; done >"$ev/hang-$i-sample.txt" ) &
-        diag=$!
-        TWOFLY_MAC_SUPPORT="$sup3" TWOFLY_PREREQ_TEST=1 TWOFLY_PREREQ_DXVK_ON_INTEL=1 TWOFLY_TAB=games \
-            TWOFLY_SCREENSHOT="$ev/twofly-after-hang-$i.bmp" TWOFLY_SCREENSHOT_SECONDS=8 \
-            limit 240 "$app/Contents/MacOS/TwoFly" >>"$ev/commands.log" 2>&1
-        code=$?
-        kill "$diag" 2>/dev/null
-        note "INFO  start $i took $(( $(date +%s) - start )) s, launcher exit code $code"
-        tail -n +"$((before + 1))" "$ev/logs/launcher.log" | grep -a 'dxvk: check: no answer\|dxvk: off\|prereqs: result' | sed 's/^/      /' | tee -a "$report"
-        check "start $i: TwoFly opens and closes normally" test "$code" = 0
-        if [ -f "$ev/twofly-after-hang-$i.bmp" ] && out="$(bmp_check "$ev/twofly-after-hang-$i.bmp")"; then pass "start $i: screenshot, $out"
-        else fail "start $i: screenshot missing or empty"; fi
-        [ "$i" = 1 ] && check "start 1: the check did hang and was cut off" grep -q 'dxvk: check: no answer within 45 seconds' "$ev/logs/launcher.log"
-        [ "$i" = 2 ] && check "start 2: not checked again" test "$(tail -n +"$((before + 1))" "$ev/logs/launcher.log" | grep -c 'Checking Direct3D')" = 0
-    done
-    check "Wine's own d3d9.dll in that prefix, the throwaway prefix is gone" eval \
-        'cmp -s "$wlib/i386-windows/d3d9.dll" "$sup3/prefix/drive_c/windows/syswow64/d3d9.dll" && [ ! -e "$sup3/dxvk-check" ]'
-    WINEPREFIX="$sup3/prefix" limit 15 "$app/Contents/Resources/wine/bin/wineserver" -k >/dev/null 2>&1
-fi
+# --- Opened straight from Downloads (app translocation) -----------------------------------------------------------
+# macOS then runs the app from a random read-only place, another one at every start. Here: a read-only copy with such a
+# path that moves between two starts, in a home of its own, without test folders and without a Games folder anywhere.
+note ""
+note "--- an app with a read-only path that changes ---"
+ro="$t/translocated"
+rosup="$ro/home/Library/Application Support/TwoFly"
+rologs="$ro/home/Library/Logs/TwoFly"
+mkdir -p "$ro/home" "$ro/data" "$ro/AppTranslocation/first/d"
+cp -Rcp "$app" "$ro/AppTranslocation/first/d/"
+chmod -R a-w "$ro/AppTranslocation/first/d"
+for place in first second; do
+    [ "$place" = second ] && mv "$ro/AppTranslocation/first" "$ro/AppTranslocation/second"
+    (
+        unset TWOFLY_MAC_SUPPORT TWOFLY_MAC_GAMES TWOFLY_MAC_LOGS
+        export HOME="$ro/home" TWOFLY_TEST_DATA="$ro/data" TWOFLY_TAB=games
+        export TWOFLY_SCREENSHOT="$ev/twofly-readonly-$place.bmp" TWOFLY_SCREENSHOT_SECONDS=8
+        limit 600 "$ro/AppTranslocation/$place/d/TwoFly.app/Contents/MacOS/TwoFly"
+    ) >>"$ev/commands.log" 2>&1
+    code=$?
+    check "$place place: TwoFly opens and closes normally" eval '[ "$code" = 0 ] && bmp_check "$ev/twofly-readonly-$place.bmp"'
+    check "$place place: Wine runs from there" grep -q "wine: $ro/AppTranslocation/$place/d/TwoFly.app/" "$rologs/launcher.log"
+    check "$place place: the games folder is ~/Games/TwoFly" test "$(readlink "$rosup/prefix/drive_c/TwoFly/Games")" = "$ro/home/Games/TwoFly"
+done
+check "the GamesMac helper runs from TwoFly's own folder, no file of TwoFly has a path in the app" eval \
+    '[ -s "$rosup/gamesmac/gamesmac.sh" ] && grep -q "helper started" "$rologs/gamesmac.log" &&
+    ! grep -rq AppTranslocation "$rosup/prereqs.state" "$rosup/prereqs" "$rosup/gamesmac" "$rosup/bundled-exe.sha256"'
+note "INFO  Wine's registry names the place that is gone $(cat "$rosup/prefix/"*.reg | grep -c 'AppTranslocation.*first') time(s), the one of now $(cat "$rosup/prefix/"*.reg | grep -c 'AppTranslocation.*second') time(s)"
+WINEPREFIX="$rosup/prefix" limit 15 "$app/Contents/Resources/wine/bin/wineserver" -k >/dev/null 2>&1
+mkdir -p "$ev/readonly-logs"
+cp "$rologs"/*.log "$ev/readonly-logs/" 2>/dev/null
+chmod -R u+w "$ro/AppTranslocation"
+check "after all starts the app is as it was unpacked (codesign --verify --deep --strict)" codesign --verify --deep --strict "$app"
 
 # --- Logs ---------------------------------------------------------------------------------------------------------
 mkdir -p "$ev/twofly-data"

@@ -304,8 +304,8 @@ GamesMac (macOS only, [macos/README.md](macos/README.md) "GamesMac"): `TWOFLY_GA
 bridge folder (`alive`, `requests\`, `runs\`), `TWOFLY_MAC_ARCH=arm64|x86_64` and `TWOFLY_MAC_OS=<macOS version>`
 describe the Mac; the launcher sets all three. Tests: `TwoFly.exe --mod-test gamesmac` (with `TWOFLY_TESTMODE=1`,
 `TWOFLY_GAMES_DIR`, `TWOFLY_TEST_OUT`) writes the packages, the route of each card and the requests its buttons would
-send; `TWOFLY_TEST_GAMESMAC_URL=<folder or URL>` replaces the games' release downloads for `twofly-mac.json` and
-`checksums.txt`; `TWOFLY_GAMESMAC_SHOTS=<path prefix>` (test mode) saves `<prefix>-<state>.bmp` at every step of a run.
+send; `TWOFLY_TEST_GAMESMAC_URL=<folder or URL>` replaces the games' release downloads for `twofly-mac.json`,
+the Mac app (`macos/gamesmac.sh`) and `checksums.txt`; `TWOFLY_GAMESMAC_SHOTS=<path prefix>` (test mode) saves `<prefix>-<state>.bmp` at every step of a run.
 A screenshot on GAMES with `TWOFLY_MAC=1` also writes `bar|<text>`, `card|<name>|mac or windows|v<version>` and
 `status|<the line at the bottom>` lines. `tools\test-gamesmac.ps1` runs all of it on Windows with a fake helper.
 On a Mac the launcher also sets `TWOFLY_COD2_SETTINGS` (`r_fullscreen=0 com_maxfps=0`), the CoD2 Online settings string:
@@ -377,14 +377,13 @@ redistributable, as in the game repos.
 
 ## macOS
 
-`TwoFly.dmg` (and the same `TwoFly.app` as a folder in the CI artifact, for dragging straight into Applications) runs
-this same Windows `TwoFly.exe` on a Mac: `TwoFly.app` carries the released exe and a Wine to run it
-(and the Windows games it starts), in its own Wine prefix. It uses the `Games` folder next to `TwoFly.app` — or next
-to the `TwoFly.dmg` when you run it from the mounted image — like next to `TwoFly.exe` on Windows; without one it
+`TwoFly.app.zip` (Safari unpacks it by itself into `TwoFly.app`) runs
+this same Windows `TwoFly.exe` on a Mac with Apple Silicon (M1 or newer; Intel Macs are not supported): `TwoFly.app` carries the released exe and a Wine to run it
+(and the Windows games it starts), in its own Wine prefix. It uses the `Games` folder next to `TwoFly.app`, like next to `TwoFly.exe` on Windows; without one it
 falls back to the shared OneDrive games folder, then `~/Games/TwoFly`. It is built and smoke-tested
 by GitHub Actions (`.github/workflows/macos-dmg.yml`); installing, the Gatekeeper step, limits and the build are in
 [macos/README.md](macos/README.md). On a Mac TwoFly has an extra **MAC** tab: what it needs there (Rosetta 2, its
-Windows environment, DXVK for Direct3D 9 games on Apple Silicon, Windows Steam) with INSTALL and UNDO, where UNDO only ever removes what TwoFly installed itself.
+Windows environment, DXVK for Direct3D 9 games, Windows Steam) with INSTALL and UNDO, where UNDO only ever removes what TwoFly installed itself.
 On a Mac TwoFly gives CoD2 Online its settings with `TWOFLY_COD2_SETTINGS` (`r_fullscreen=0` borderless fullscreen
 window, `com_maxfps=0` no limit); the game's launcher applies them at every start, so they do not depend on `My Games`,
 and the resolution stays the player's choice.
