@@ -184,7 +184,7 @@ const char* ShortName(const std::string& id) {
     static const std::pair<const char*, const char*> names[] = {
         {"cod4", "CoD4"}, {"cod2", "CoD2"}, {"deathrally", "Death Rally"},
         {"generals", "Generals"}, {"gta2", "GTA2"}, {"fifa98", "FIFA 98"}, {"swat4", "SWAT 4"},
-        {"flatout2", "FlatOut 2"}, {"velvet", "Velvet Table"}, {"ut2004", "UT2004"}, {"mw2", "MW2"},
+        {"flatout2", "FlatOut 2"}, {"ut2004", "UT2004"}, {"mw2", "MW2"},
         {"l4d2", "L4D2"}, {"r6v2", "R6 Vegas 2"}, {"halflife", "Half-Life"}};
     for (const auto& n : names)
         if (id == n.first) return n.second;

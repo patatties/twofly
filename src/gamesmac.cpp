@@ -2,6 +2,7 @@
 
 #include <shellapi.h>
 #include <shlobj.h>
+#include <shlwapi.h>
 
 #include <algorithm>
 #include <cctype>
@@ -378,6 +379,15 @@ const Package* RouteFor(const std::vector<Package>& pkgs, const std::wstring& ex
         return Usable(p, why) ? &p : nullptr;
     }
     return nullptr;
+}
+
+bool Shows(const std::vector<Package>& pkgs, const games::Profile* profile, const std::wstring& exe, const std::string& id) {
+    if (!mac::Enabled() || (profile && profile->macApp)) return true;
+    return std::any_of(pkgs.begin(), pkgs.end(), [&](const Package& p) {
+        if (!p.error.empty()) return false;
+        if (!exe.empty() || !id.empty()) return (!id.empty() && id == p.id) || _wcsicmp(p.exe.c_str(), exe.c_str()) == 0;
+        return profile && PathMatchSpecW(p.exe.substr(p.exe.find_last_of(L'\\') + 1).c_str(), profile->pattern);
+    });
 }
 
 std::string NewId() {

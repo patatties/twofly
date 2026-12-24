@@ -17,6 +17,8 @@
 #include <utility>
 #include <vector>
 
+#include "games.h"
+
 namespace gamesmac {
 
 struct Runtime {
@@ -53,6 +55,11 @@ bool HelperAlive();
 bool Usable(const Package& p, std::string* why);
 // The usable package that runs this exe (nullptr = the Windows route; why says why, "" = no package for it).
 const Package* RouteFor(const std::vector<Package>& pkgs, const std::wstring& exe, std::string* why);
+
+// On a Mac TwoFly shows only games that have a Mac app (Peter, 2026-12-24): those with games::Profile::macApp, and those
+// with a valid package in GamesMac. For cards, download offers (id: on the list) and the games on JOIN (no exe). Which Mac or
+// macOS it is does not matter: a package that cannot run here leaves the Windows route. Always true on Windows.
+bool Shows(const std::vector<Package>& pkgs, const games::Profile* profile, const std::wstring& exe = L"", const std::string& id = "");
 
 // The launch request for the helper. exe: the game (inside root); args: TwoFly's own command line for it (PLAY,
 // HOST, JOIN); env: TwoFly's own variables for it. "" and *error when a value cannot be passed safely.

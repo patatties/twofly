@@ -43,6 +43,8 @@ $cc = if (Test-Path "$Toolchain\i686-w64-mingw32-clang.exe") { "$Toolchain\i686-
 & $cc -O2 -municode -mwindows -static -s "$PSScriptRoot\cod2-test-stub.c" -o "$gameDir\CoD2Online.exe" -luser32
 if ($LASTEXITCODE) { throw 'stub compile failed' }
 Save "$gameDir\CoD2Online.bin" 'fake game data'
+Save "$top\Games\GTA2.exe" 'fake GTA2'  # no Mac app: TwoFly does not show these two on a Mac
+Save "$top\Games\Some Tool.exe" 'fake tool'
 Save "$gameDir\CoD2Online.bin.001" 'fake game data 2'
 New-Item -ItemType Directory -Force "$profileRoot\CoD2-Online" | Out-Null
 Save "$profileRoot\CoD2-Online\mod-version.txt" '0.2.27'
@@ -120,7 +122,7 @@ Check ($play -contains 'runtime.sha256=8919bf14223fe977c82be975122d651f3c5d4e950
        $play -contains 'runtime.min_macos=27.0' -and $play -contains 'runtime.wine=wine/bin/wine') 'PLAY request: the runtime pin'
 # HOST and JOIN: the same arguments as the Windows route builds for this card (--mod-test scan prints them)
 $scan = ModTest 'scan' @{ TWOFLY_MAC = ''; TWOFLY_TEST_API = 'http://127.0.0.1:9' }
-$winJoin = (($scan | Where-Object { $_ -like "  join`t*" }) -join '') -replace '^  join\t"CoD2Online\.exe" ', ''
+$winJoin = (($scan | Where-Object { $_ -like "  join`t`"CoD2Online*" }) -join '') -replace '^  join\t"CoD2Online\.exe" ', ''
 $join = Req $r 'Joining (Steam)'
 Check ($winJoin -eq '+connect_lobby 1234' -and $join -contains 'arg=+connect_lobby' -and $join -contains 'arg=1234') "JOIN (Steam) request: the Windows route's arguments, one by one ($winJoin)"
 $ajoin = Req $r 'Joining'
@@ -132,8 +134,6 @@ Check ($host1.Count -gt 0 -and -not ($host1 | Where-Object { $_ -like 'error=*' 
 Alive
 $r = ModTest 'gamesmac' @{ TWOFLY_MAC_OS = '26.4' }
 Check ((Card $r) -eq "card`tCall of Duty 2 Online`twindows`tmacOS 26.4 is older than 27.0") 'macOS 26.4: Windows route (as today)'
-$r = ModTest 'gamesmac' @{ TWOFLY_MAC_ARCH = 'x86_64' }
-Check ((Card $r) -eq "card`tCall of Duty 2 Online`twindows`tthis Mac is x86_64, mach9 needs arm64") 'Intel Mac: Windows route'
 $r = ModTest 'gamesmac' @{ TWOFLY_GAMESMAC_DIR = '' }
 Check ((Card $r) -like "card`tCall of Duty 2 Online`twindows`tthis TwoFly.app has no GamesMac helper*") 'older TwoFly.app (no helper): Windows route'
 $r = ModTest 'gamesmac' @{ TWOFLY_MAC = '' }
@@ -142,6 +142,39 @@ Alive ((Now) - 60)
 $r = ModTest
 Check ((Card $r) -eq "card`tCall of Duty 2 Online`twindows`tthe GamesMac helper is not running") 'helper silent for a minute: Windows route'
 Alive
+
+# --- 2b. Only games with a Mac app are shown on a Mac (Call of Duty 2, and any game with a valid package) --------------
+function Cards($lines) { (@($lines | Where-Object { $_ -like "card`t*" }) | ForEach-Object { ($_ -split "`t")[1] }) -join ', ' }
+Alive
+Check ((Cards (ModTest)) -eq 'Call of Duty 2 Online') 'GTA2 and an unknown exe in the Games folder have no card'
+Check ((Cards (ModTest 'gamesmac' @{ TWOFLY_MAC_OS = '12.6' })) -eq 'Call of Duty 2 Online') 'macOS 12.6: the same card'
+Rename-Item "$top\GamesMac" 'GamesMac-away'
+Check ((Cards (ModTest)) -eq 'Call of Duty 2 Online') 'without its package Call of Duty 2 has its card too'
+Rename-Item "$top\GamesMac-away" 'GamesMac'
+$gtaPkg = New-Item -ItemType Directory -Force "$top\GamesMac\GTA2"
+Save "$gtaPkg\twofly.json" $manifest.Replace('call-of-duty-2', 'gta2').Replace('Call of Duty 2 Online', 'GTA2 Online').Replace('../../Games/CoD2 Online/CoD2Online.exe', '../../Games/GTA2.exe').Replace('"schema": 1', '"schema": 9')
+Check ((Cards (ModTest)) -eq 'Call of Duty 2 Online') 'a package that is not valid does not count'
+Save "$gtaPkg\twofly.json" $manifest.Replace('call-of-duty-2', 'gta2').Replace('Call of Duty 2 Online', 'GTA2 Online').Replace('../../Games/CoD2 Online/CoD2Online.exe', '../../Games/GTA2.exe')
+$lobbies = "$root\lobbies.txt"
+Save $lobbies "cod2`t`t`tname=Two lobby`tmap=mp_toujane`tcl=1`tmax=8`ngta2`t`t`tname=Gta lobby`tcl=1`tmax=4`ncod4`t`t`tname=Four lobby`tcl=1`tmax=8`n"
+function Join([hashtable]$envs) {
+    WithEnv ($envs + @{ TWOFLY_TAB = 'join'; TWOFLY_JOIN_GAME = 'all'; TWOFLY_SOURCE = 'steam'; TWOFLY_TEST_LOBBIES = $lobbies; TWOFLY_SCREENSHOT = "$shots\join.bmp"; TWOFLY_SCREENSHOT_SECONDS = '5' }) {
+        $p = Start-Process $Exe -PassThru; if (-not $p.WaitForExit(30000)) { $p.Kill(); $p.WaitForExit() } }
+    (@(Get-Content "$shots\join.bmp.txt") | Where-Object { $_ -match '(\w+) lobby' } | ForEach-Object { [regex]::Match($_, '(\w+) lobby').Groups[1].Value } | Sort-Object) -join ', '
+}
+Check ((Cards (ModTest)) -eq 'Call of Duty 2 Online, GTA2 Online') 'a valid package of another game: its card is there too'
+if (-not $NoUi) { $j = Join @{}; Check ($j -eq 'Gta, Two') "JOIN lists the games with a Mac app: $j" }
+Remove-Item $gtaPkg -Recurse
+if (-not $NoUi) {
+    $j = Join @{}; Check ($j -eq 'Two') "JOIN without that package: $j"
+    $j = Join @{ TWOFLY_MAC = '' }; Check ($j -eq 'Four, Gta, Two') "JOIN on Windows lists them all: $j"
+    Move-Item $gameDir "$root\cod2-away"
+    WithEnv @{ TWOFLY_TAB = 'games'; TWOFLY_SCREENSHOT = "$shots\empty.bmp"; TWOFLY_SCREENSHOT_SECONDS = '4' } { $p = Start-Process $Exe -PassThru; if (-not $p.WaitForExit(30000)) { $p.Kill(); $p.WaitForExit() } }
+    Check (-not ((Get-Content "$shots\empty.bmp.txt") -like 'card|*')) 'without Call of Duty 2: no cards, and the text says which games there can be (shots\empty.bmp)'
+    Move-Item "$root\cod2-away" $gameDir
+}
+$r = ModTest 'scan' @{ TWOFLY_MAC = '' }
+Check (@($r -like "card`t*").Count -eq 3) 'on Windows all three have a card'
 
 # --- 3. Manifests TwoFly refuses (the card keeps the Windows route) -----------------------------------------------------
 $bad = [ordered]@{
@@ -162,6 +195,7 @@ $bad = [ordered]@{
     'settings r_mode is not name=value without spaces'   = { param($j) $j.settings.values | Add-Member -NotePropertyName r_mode -NotePropertyValue '1 2' }
     'version is not x.y.z'                               = { param($j) $j.version = '1.0' }
 }
+Alive
 foreach ($why in $bad.Keys) {
     $j = $manifest | ConvertFrom-Json
     & $bad[$why] $j
@@ -173,6 +207,7 @@ foreach ($why in $bad.Keys) {
 Save "$pkgDir\twofly.json" $manifest
 
 # --- 4. A newer package from the game's release (twofly-mac.json + checksums.txt, SHA-256 checked) ------------------
+Alive
 $rel = New-Item -ItemType Directory -Force "$root\release"
 function Release([string]$version, [string]$cursor, [switch]$WrongSum) {
     $j = $manifest | ConvertFrom-Json

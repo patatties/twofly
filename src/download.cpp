@@ -15,8 +15,10 @@
 #include <set>
 #include <thread>
 
+#include "gamesmac.h"
 #include "json.h"
 #include "location.h"
+#include "mac.h"
 #include "net.h"
 #include "update.h"
 #include "util.h"
@@ -220,6 +222,10 @@ bool ParseList(const std::string& body, std::vector<Spec>* out) {
                     for (const auto& c : chunks->a) x.chunks.push_back(c.s);
                 s.files.push_back(std::move(x));
             }
+        if (games::LeftOutId(s.id) || std::any_of(s.files.begin(), s.files.end(), [](const File& f) { return games::LeftOutExe(Leaf(f.path)); })) {
+            Log("not offered, on purpose: " + std::string(games::LeftOutId(s.id) ? s.id : "an entry with an exe that TwoFly leaves out"));
+            continue;
+        }
         std::string why = Wrong(s);
         const bool idOk = why != "bad id";
         if (why.empty() && !numbers) why = "bad size";
@@ -504,9 +510,20 @@ void LoadJobs() {
     std::vector<JobPtr> all;
     auto places = location::Folders();
     if (places.empty()) places.push_back(E().games);
+    const auto apps = mac::Enabled() ? gamesmac::Scan(E().games.substr(0, E().games.find_last_of(L'\\'))) : std::vector<gamesmac::Package>();
     for (const auto& p : places)
-        for (const auto& j : JobsOf(p))  // one game once: the newest place first
+        for (const auto& j : JobsOf(p)) {  // one game once: the newest place first
+            if (games::LeftOutId(j->spec.id)) {  // dropped; what is on the disk stays, as everything of these games
+                DeleteFileW(JobPath(*j).c_str());
+                Log(j->spec.id + ": the unfinished download is dropped, on purpose");
+                continue;
+            }
+            if (!gamesmac::Shows(apps, ProfileOf(j->spec), FinalPath(*j, MainExe(j->spec)), j->spec.id)) {
+                Log(j->spec.id + ": the unfinished download waits, there is no Mac app of it");
+                continue;
+            }
             if (std::none_of(all.begin(), all.end(), [&](const JobPtr& a) { return a->spec.id == j->spec.id; })) all.push_back(j);
+        }
     Guard hold(E().lock);
     E().jobs = all;
 }

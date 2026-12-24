@@ -195,6 +195,19 @@ std::wstring Key(std::wstring exe) {
 }
 bool IsSettling(const games::Game& g) { return !g_settling.empty() && g_settling.count(Key(g.exe)) > 0; }
 
+// JOIN lists this game: TwoFly knows it, and on a Mac it has a Mac app.
+bool ShowsGame(const std::string& id) {
+    const games::Profile* p = games::ById(id);
+    return p && gamesmac::Shows(g_macs, p);
+}
+// GAMES without games on a Mac.
+std::wstring MacOnlyText() {
+    std::wstring names;
+    for (const auto& p : games::Profiles())
+        if (p.macApp) names += (names.empty() ? L"" : L", ") + std::wstring(p.name);
+    return L"On a Mac TwoFly shows the games that have a Mac app: " + names + L".";
+}
+
 // The games are moving to another location (location.h).
 std::vector<std::wstring> g_moving;  // the exes of the game that is on its way now
 unsigned g_moves = 0;                // counts the games that have moved: a scan from before that is old
@@ -594,7 +607,7 @@ void OnSteamLine(const std::string& line) {
             if (k == "cars") l.cars = v;
             if (k == "laps") l.laps = std::atoi(v.c_str());
         }
-        g_lobbies.push_back(l);
+        if (ShowsGame(l.game)) g_lobbies.push_back(l);
     } else if (f[0] == "E") {
         g_steamSearching = false;
         int friends = 0;
@@ -622,7 +635,7 @@ void OnServerRow(const servers::Server& s) {
         if (r.game == s.game && r.key == s.key) return;
     Row r;
     static_cast<servers::Server&>(r) = s;
-    g_servers.push_back(r);
+    if (ShowsGame(s.game)) g_servers.push_back(r);
 }
 
 bool IsFav(const std::string& key) {
@@ -1818,6 +1831,7 @@ void RefreshOffers() {
     using download::State;
     g_offers.clear();
     for (auto& it : download::Items()) {
+        if (!gamesmac::Shows(g_macs, it.profile, it.exe, it.id)) continue;  // a Mac: only games with a Mac app
         const std::wstring file = it.exe.substr(it.exe.find_last_of(L'\\') + 1);
         if (it.state == State::Available || it.state == State::Placed) {
             const bool here = std::any_of(g_games.begin(), g_games.end(), [&](const games::Game& g) {
@@ -2008,6 +2022,9 @@ void PaintGames(HDC dc, const RECT& cr) {
             Text(dc, location::Folder(), Rc(pad, top + S(34), cr.right - pad, top + S(56)), g_fBody, kMuted, DT_LEFT | DT_SINGLELINE | DT_PATH_ELLIPSIS);
             return;
         }
+        auto macOnly = [&](int y) {  // the other games in the folder are not shown there: say so
+            if (g_macOn) Text(dc, MacOnlyText(), Rc(pad, y, cr.right - pad, y + S(22)), g_fSmall, kMuted, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
+        };
         if (download::HasLink()) {  // the games come from there: nothing to make or to open
             const download::ListState st = download::List();
             Text(dc, st == download::ListState::Asking    ? L"Looking for your games..."
@@ -2015,7 +2032,9 @@ void PaintGames(HDC dc, const RECT& cr) {
                      : st == download::ListState::Ok      ? L"There is nothing to download now."
                                                           : L"No games yet.",
                  Rc(pad, top, cr.right - pad, top + S(30)), g_fCard, kText);
-            if (st == download::ListState::Refused || st == download::ListState::Bad) PaintLinkEntry(dc, pad, top + S(36));
+            const bool broken = st == download::ListState::Refused || st == download::ListState::Bad;
+            if (broken) PaintLinkEntry(dc, pad, top + S(36));
+            macOnly(top + (broken ? S(66) : S(34)));
             return;
         }
         // The first start of someone who was given a link: that button comes first.
@@ -2024,6 +2043,7 @@ void PaintGames(HDC dc, const RECT& cr) {
         Button(dc, Rc(pad + S(272), top + S(42), pad + S(532), top + S(82)), L"OPEN GAMES FOLDER", false, kOpenGames);
         Text(dc, L"Were you given a private link? Add it here. Your own games go in the Games folder next to TwoFly.",
              Rc(pad, top + S(94), cr.right - pad, top + S(116)), g_fSmall, kMuted, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
+        macOnly(top + S(118));
         return;
     }
     auto cell = [&](int i) {
@@ -2199,7 +2219,7 @@ void BuildView() {
     for (auto& r : all) r.fav = IsFav(r.key);
     if (g_source == 4)
         for (const auto& f : g_favs) {
-            bool seen = false;
+            bool seen = !ShowsGame(f.game);
             for (const auto& r : all) seen |= r.key == f.key;
             if (seen) continue;
             Row r;
@@ -2270,14 +2290,14 @@ void PaintJoin(HDC dc, const RECT& cr) {
     Text(dc, L"Game", Rc(x, y, x + S(50), y + S(30)), g_fSmall, kMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
     x += S(50);
     int chips = 0;
-    for (const auto& p : games::Profiles()) chips += p.lobbyKey != nullptr;
+    for (const auto& p : games::Profiles()) chips += p.lobbyKey && gamesmac::Shows(g_macs, &p);
     // a narrow window keeps room for "N of M" and Clear filters; ten games need more room than nine
     const int wide = cr.right - S(std::max(0, chips - 8) * 90);
     const int chipPad = wide < S(960) ? 10 : wide < S(1060) ? 16 : 26;
     Chip(dc, x, y, L"All", g_filter < 0, kFilter, -1, nullptr, chipPad);
     const auto& ps = games::Profiles();
     for (size_t i = 0; i < ps.size(); ++i)
-        if (ps[i].lobbyKey || g_filter == (int)i)  // games that TwoFly cannot list have no chip
+        if ((ps[i].lobbyKey && gamesmac::Shows(g_macs, &ps[i])) || g_filter == (int)i)  // games that TwoFly cannot list have no chip
             Chip(dc, x, y, W(ShortName(&ps[i])), g_filter == (int)i, kFilter, (int)i, nullptr, chipPad);
     if (join::Active(view, st)) {  // at the right, so the rows below stay where they are
         const std::wstring clear = L"\x2715 Clear filters";
@@ -2697,7 +2717,7 @@ void PaintHost(HDC dc, const RECT& cr) {
         SetRectEmpty(&g_hostTrack);
         SetRectEmpty(&g_hostThumb);
         g_hostDrag = false;
-        Text(dc, g_hostSearch.empty() ? L"No known games found." : L"No game matches the search.",
+        Text(dc, g_hostSearch.empty() ? (g_macOn ? L"No games yet." : L"No known games found.") : L"No game matches the search.",
              Rc(pad, listTop, colRight, listTop + S(40)), g_fBody, kMuted);
     } else {
         y = listTop;
@@ -2734,7 +2754,7 @@ void PaintHost(HDC dc, const RECT& cr) {
         Text(dc, W(reminder), Rc(l.x, l.panel.bottom - S(22), l.panel.right - S(22), l.panel.bottom - S(4)), g_fSmall,
              kAmber, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
     if (g_hostPick < 0) {
-        Text(dc, g_hostSearch.empty() ? L"No known games found." : L"No game matches the search.",
+        Text(dc, g_hostSearch.empty() ? (g_macOn ? L"No games yet." : L"No known games found.") : L"No game matches the search.",
              Rc(l.x, l.panel.top + S(20), l.panel.right, l.panel.top + S(50)), g_fBody, kMuted);
         return;
     }
@@ -3272,7 +3292,7 @@ bool AskText(int mode, const std::wstring& title, const std::wstring& label, std
         st.combo = make(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP | WS_VSCROLL, x, y, cw, S(200), 10);
         for (const auto& p : games::Profiles()) {
             std::string id = p.id;
-            if (id != "cod4" && id != "cod2" && id != "gta2") continue;
+            if ((id != "cod4" && id != "cod2" && id != "gta2") || !gamesmac::Shows(g_macs, &p)) continue;
             st.gameIds.push_back(id);
             SendMessageW(st.combo, CB_ADDSTRING, 0, (LPARAM)p.name);
         }
@@ -4273,7 +4293,7 @@ std::string CheckOneResult(const games::Game& g, releases::Answer answer) {
     if (games::Outdated(g)) {
         std::string out = name + ": version " + g.latestVersion + " is out (you have " + g.localVersion + ")";
         if (g.updateBlock.empty()) return out + ", press UPDATE to install it";
-        if (g.profile && g.profile->selfUpdating && g.profile->id != std::string("velvet") &&
+        if (g.profile && g.profile->selfUpdating &&
             !(g.profile->updateArgs && g.profile->updateArgs[0]))
             return out + "; the game updates itself when you press PLAY";
         return out + "; TwoFly cannot install it here: " + g.updateBlock;
@@ -5476,6 +5496,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     if (!joinGame.empty()) g_filter = -1;
     for (size_t i = 0; i < games::Profiles().size(); ++i)
         if (joinGame == games::Profiles()[i].id) g_filter = (int)i;
+    if (g_filter >= 0 && !gamesmac::Shows(g_macs, &games::Profiles()[g_filter])) g_filter = -1;
     auto sortEnv = Split(util::N(Env(L"TWOFLY_SORT")), ':');
     if (JoinView().Find(join::ColFromKey(sortEnv[0])))
         JoinState().sort = join::ColFromKey(sortEnv[0]), JoinState().desc = sortEnv.size() > 1;

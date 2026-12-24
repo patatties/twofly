@@ -273,10 +273,32 @@ try {
             Check (@((Get-Content $out) -like "card`tGTA2 Online*").Count -eq 1 -and ((Get-Content $out) -match '^  play')) "one card, also without a link, with TwoFly in $(Split-Path $where -Leaf)"
         }
         NewCase 'mac'
-        $p = StartApp @{ TWOFLY_TEST_DOWNLOAD = 'get:gta2'; TWOFLY_MAC = '1' }
-        Check (WaitLog 'GTA2 Online is ready to play') 'on a Mac: finishes'
+        Publish $all
+        $cards = Shot @{ TWOFLY_MAC = '1'; TWOFLY_MAC_OS = '12.6' } 5 'macoffers'
+        Check (($cards -like 'offer|*') -join ',' -eq 'offer|call-of-duty-2') 'on a Mac only the game with a Mac app is offered, whatever the macOS version'
+        $p = StartApp @{ TWOFLY_TEST_DOWNLOAD = 'get:call-of-duty-2'; TWOFLY_MAC = '1' }
+        Check (WaitLog 'Call of Duty 2 Online is ready to play') 'on a Mac: finishes'
         CloseApp $p
-        Check ((FileSha "$games\Games\GTA2.exe") -eq (Hex $gta) -and -not (Test-Path "$dir\user")) 'on a Mac it goes to the Games folder, as before'
+        Check ((FileSha "$games\Games\CoD2 Online\CoD2Online.exe") -eq (Hex $stub) -and -not (Test-Path "$dir\user")) 'on a Mac it goes to the Games folder, as before'
+    }
+    Run 'left out on purpose' {
+        NewCase 'leftout'; Mode @('rate=1024')
+        $x = Entry 'PKR.exe' (Bytes 3000 8)
+        Publish (@($all) + (Game 'velvet-table' 'Velvet Table' '0.6.0' (Entry 'Velvet Table.exe' (Bytes 3000 9))) + (Game 'pkr' 'PKR' '1.2.0' $x) + (Game 'poker' 'Poker' '1.0' $x))
+        $p = StartApp @{ TWOFLY_TEST_DOWNLOAD = 'get:gta2' }; WaitChunks 5; $p.Kill(); $p.WaitForExit()
+        $job = Get-ChildItem "$data\downloads\gta2-*.job"; $t = [IO.File]::ReadAllText($job.FullName)
+        [IO.File]::WriteAllText($job.FullName.Replace('gta2-', 'pkr-'), $t.Replace('gta2', 'pkr'), $utf8); Remove-Item $job.FullName  # as if PKR was under way
+        ForgetRequests
+        $cards = Shot @{ TWOFLY_TEST_DOWNLOAD = 'get:pkr;get:velvet-table' } 6 'leftout'
+        Check (@($cards -like 'offer|*').Count -eq 3 -and ($cards -join '') -notmatch 'pkr|poker|velvet') 'PKR and Velvet Table on the list are not offered'
+        Check ((Log) -match 'pkr: the unfinished download is dropped' -and @(Get-ChildItem "$data\downloads" -File).Count -eq 0 -and @(Requests '*/c/*').Count -eq 0) 'an unfinished download of it is dropped'
+        Check (Test-Path "$to\GTA2\GTA2.exe.twofly.tmp") 'nothing on the disk is deleted'
+        NewCase 'macwaits'; Publish $all; Mode @('rate=200')
+        $p = StartApp @{ TWOFLY_TEST_DOWNLOAD = 'get:call-of-duty-2'; TWOFLY_MAC = '1' }; WaitChunks 1; $p.Kill(); $p.WaitForExit()
+        $job = Get-ChildItem "$data\downloads\call-of-duty-2-*.job"; $t = [IO.File]::ReadAllText($job.FullName)
+        [IO.File]::WriteAllText($job.FullName.Replace('call-of-duty-2-', 'gta2-'), $t.Replace('call-of-duty-2', 'gta2').Replace('CoD2', 'GTA2'), $utf8); Remove-Item $job.FullName
+        $cards = Shot @{ TWOFLY_MAC = '1' } 5 'macwaits'
+        Check ((Log) -match 'gta2: the unfinished download waits, there is no Mac app of it' -and ($cards -join '') -notmatch 'gta2' -and (Test-Path "$data\downloads\gta2-*.job")) 'on a Mac an unfinished download of another game waits, unseen'
         Publish $all
     }
     Run 'the card while it updates' {

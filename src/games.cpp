@@ -13,8 +13,10 @@
 #include <set>
 
 #include "cloud.h"
+#include "gamesmac.h"
 #include "gameupdate.h"
 #include "location.h"
+#include "mac.h"
 #include "modfolder.h"
 #include "util.h"
 
@@ -33,7 +35,7 @@ const std::vector<Profile>& Profiles() {
         {"cod2", L"Call of Duty 2 Online", L"CoD2*.exe", "cod2-online", "game", "cod2online", L"",
          L"+connect_lobby {lobby}", L"", L"Opens the CoD2 launcher: host a server there.",
          L"CoD2-Online\\logs;CoD2-Online;CoD2-Online\\main", L"CoD2-Online\\mod-version.txt", nullptr, L"Settings", nullptr,
-         nullptr, true, nullptr, 0, false, L"--update-only --no-ui"},
+         nullptr, true, nullptr, 0, false, L"--update-only --no-ui", true},
         {"deathrally", L"Death Rally", L"DeathRally*.exe", "death-rally-online", "game", "death-rally-online",
          L"-nolauncher", L"+connect_lobby {lobby}", L"-nolauncher",
          L"Starts Death Rally: choose Multiplayer and host there.", L"Death Rally;Death Rally\\update", nullptr,
@@ -60,17 +62,11 @@ const std::vector<Profile>& Profiles() {
         {"flatout2", L"FlatOut 2 Online", L"FlatOut 2 Online*.exe;FlatOut2Online*.exe;FlatOut2-Online*.exe", "flatout-2-online",
          "game", "flatout2-online", L"", L"", L"", L"Starts FlatOut 2: create a LAN game in its own multiplayer menu.",
          L"FlatOut 2", nullptr, nullptr, nullptr},
-        // December 2026, gamesdev-tracker #45 to #50: each has its own launcher that updates the game at start (no
+        // December 2026, gamesdev-tracker #46 to #50: each has its own launcher that updates the game at start (no
         // second button), and the one-file repacks carry their game data in .bin parts next to the exe. UPDATE works
-        // for all of them: Velvet Table natively, the others through their own hidden headless switch (updateArgs:
+        // for all of them through their own hidden headless switch (updateArgs:
         // UT2004/R6V2/Half-Life --test --extract-only, MW2 --test --dry-run --no-input-capture, L4D2 --update-only).
         // The patterns take the repack exe and the launcher of the mod zip, never the original game's exe.
-        // Velvet Table (#45): our own game, one exe (Godot, version in its file properties). LAN only; its options
-        // come after "--" (Godot's own come before). TwoFly cannot list its tables (UDP beacon on 47611) yet.
-        {"velvet", L"Velvet Table", L"Velvet Table*.exe;VelvetTable*.exe", "velvet-table-online", nullptr, nullptr,
-         L"", L"", L"-- --host", L"Starts Velvet Table and opens a LAN table.", L"Velvet Table\\logs;Velvet Table",
-         nullptr, nullptr, nullptr, nullptr, nullptr, true,
-         L"LAN tables: in the game under Play on LAN"},
         // Unreal Tournament 2004 (#46): UT2004Online.exe (mod) or the repack. Steam lobbies on Spacewar (game=
         // unreal-tournament-2004, keys name map gametype players maxplayers modver); joining them is in the game.
         {"ut2004", L"Unreal Tournament 2004 Online", L"Unreal Tournament 2004*.exe;UT2004Online*.exe",
@@ -113,6 +109,26 @@ const Profile* ById(const std::string& id) {
     for (const auto& p : Profiles())
         if (id == p.id) return &p;
     return nullptr;
+}
+
+namespace {
+// Left out on purpose (Peter, 2026-12-24): TwoFly does not know, show, download, update or move these games, not even as an
+// unknown exe. Do not add them back until Peter says so. Their files on disk are left alone.
+struct LeftOutGame {
+    const char* id;         // on a private download list
+    const wchar_t* exes;    // the game and its launchers
+};
+constexpr LeftOutGame kLeftOut[] = {
+    {"velvet-table", L"Velvet Table*.exe;VelvetTable*.exe;Velvet-Table*.exe;Velvet_Table*.exe"},
+    {"pkr", L"PKR.exe;PKR *.exe;PKR-*.exe;PKR_*.exe;PKROnline*.exe;PKRLauncher*.exe"},
+};
+}  // namespace
+
+bool LeftOutId(const std::string& id) {
+    return std::any_of(std::begin(kLeftOut), std::end(kLeftOut), [&](const LeftOutGame& g) { return id == g.id; });
+}
+bool LeftOutExe(const std::wstring& file) {
+    return std::any_of(std::begin(kLeftOut), std::end(kLeftOut), [&](const LeftOutGame& g) { return PathMatchSpecW(file.c_str(), g.exes) != FALSE; });
 }
 
 bool TemporaryName(const std::wstring& file) {
@@ -409,6 +425,22 @@ std::vector<std::wstring> PartFiles(const std::wstring& exe) {
     return names;
 }
 
+namespace {
+// kLeftOut goes from what was found, and so do the unknown programs in its own folder (PKR\resources\elevate.exe).
+void LeaveOut(std::vector<Game>* out, std::vector<std::wstring>* busy, const std::vector<std::wstring>& tops) {
+    std::vector<std::wstring> dirs;  // with a backslash at the end
+    for (const auto& g : *out) {
+        const std::wstring dir = g.exe.substr(0, g.exe.size() - g.file.size());
+        if (LeftOutExe(g.file) && std::none_of(tops.begin(), tops.end(), [&](const std::wstring& t) { return _wcsicmp((t + L"\\").c_str(), dir.c_str()) == 0; }))
+            dirs.push_back(dir);
+    }
+    out->erase(std::remove_if(out->begin(), out->end(), [&](const Game& g) {
+        return LeftOutExe(g.file) || (!g.profile && std::any_of(dirs.begin(), dirs.end(), [&](const std::wstring& d) { return _wcsnicmp(g.exe.c_str(), d.c_str(), d.size()) == 0; }));
+    }), out->end());
+    busy->erase(std::remove_if(busy->begin(), busy->end(), [](const std::wstring& b) { return LeftOutExe(b.substr(b.find_last_of(L'\\') + 1)); }), busy->end());
+}
+}  // namespace
+
 std::vector<Game> Scan(const std::wstring& folder, std::vector<std::wstring>* busy, bool* ok) {
     std::vector<Game> out;
     std::vector<std::wstring> copying;
@@ -432,7 +464,12 @@ std::vector<Game> Scan(const std::wstring& folder, std::vector<std::wstring>* bu
         }), out.end());
     }
     if (ok) *ok = games && top;
+    LeaveOut(&out, busy, tops);
     modfolder::Recognize(&out, *busy, tops);
+    if (mac::Enabled()) {
+        const auto apps = gamesmac::Scan(folder);
+        out.erase(std::remove_if(out.begin(), out.end(), [&](const Game& g) { return !gamesmac::Shows(apps, g.profile, g.exe); }), out.end());
+    }
     std::stable_sort(out.begin(), out.end(), CardOrder);
     return out;
 }
@@ -771,15 +808,6 @@ const std::map<std::string, HostForm>& BaseForms() {
         fifa.note = L"FIFA 98 opens the lobby of your match right away. FIFA 98 has no passwords.";
         f["fifa98"] = fifa;
 
-        // Velvet Table: --host with --name and --table-name (game/session.gd, after "--"). LAN only.
-        HostForm velvet;
-        velvet.name = true;
-        velvet.nameLabel = L"Player name";
-        velvet.nameMax = 20;
-        velvet.extras = {{"table", L"Table name", {}, L"", L"empty = \"<your name>'s Table\"", 40}};
-        velvet.note = L"Velvet Table opens your table's waiting room right away; start the game there.";
-        f["velvet"] = velvet;
-
         // Half-Life: the stub passes everything after "--" to hl.exe; +map starts a listen server at once (LAN only).
         HostForm hl;
         hl.name = hl.map = hl.max = hl.pass = true;
@@ -804,7 +832,7 @@ const std::map<std::string, HostForm>& BaseForms() {
         for (auto& kv : f) {
             HostForm& h = kv.second;
             h.nets = {{L"lan", L"LAN"}, {L"steam", L"Steam"}};
-            if (kv.first == "velvet" || kv.first == "halflife") h.nets.pop_back();
+            if (kv.first == "halflife") h.nets.pop_back();
             bool invite = kv.first == "cod4" || kv.first == "deathrally" || kv.first == "fifa98";
             h.whos = {{L"all", L"Everyone"},
                       {L"friends", L"Friends only"},
@@ -916,7 +944,6 @@ int Gta2Protocol(const Game& g) {
 std::wstring HostNetNote(const Game& g, const std::wstring& net, const std::wstring& who) {
     if (!g.profile) return {};
     std::string id = g.profile->id;
-    if (id == "velvet") return L"LAN only: Velvet Table has no Steam games yet.";
     if (id == "halflife")
         return L"LAN only: Half-Life starts a local server on the chosen map. Others join through Find Servers or "
                L"connect <your IP>:27015.";
@@ -1038,13 +1065,6 @@ void HostCommand(const Game& g, const HostValues& v, std::wstring* args, Env* en
             if (!Clean(Val(v, kv.first)).empty()) *args += kv.second + Q(Val(v, kv.first));
         return;
     }
-    if (id == "velvet") {  // after "--": the game's own options (Godot takes the ones before)
-        *args = L"-- --host";
-        if (!name.empty()) *args += L" --name " + Q(name.substr(0, 20));
-        const std::wstring table = Clean(Val(v, "table"));
-        if (!table.empty()) *args += L" --table-name " + Q(table.substr(0, 40));
-        return;
-    }
     if (id == "halflife") {  // the stub passes everything after "--" to hl.exe; +map starts a listen server at once
         std::wstring map = Clean(Val(v, "map"));
         map.erase(std::remove_if(map.begin(), map.end(), [](wchar_t c) { return !(iswalnum((wint_t)c) || c == L'_'); }),
@@ -1118,12 +1138,6 @@ bool AddressJoin(const Game& g, const std::string& address, const std::wstring& 
     if (id == "generals" && HostSwitches(g)) {  // 0.9.8
         *args = L"-join " + Clean(addr.substr(0, addr.find(L':')));
         if (!pass.empty()) *args += L" -password " + Q(pass);
-        return true;
-    }
-    if (id == "velvet") {  // --join ip:port, 47610 when the address has none
-        std::wstring a = Clean(addr);
-        if (a.find(L':') == std::wstring::npos) a += L":47610";
-        *args = L"-- --join " + a;
         return true;
     }
     if (id == "fifa98" && HostSwitches(g)) {  // 0.3.0 (no passwords in FIFA 98)

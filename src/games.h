@@ -37,9 +37,8 @@ struct Profile {
     const wchar_t* secondLabel = L"Settings";
     const wchar_t* playLabel = nullptr;     // the PLAY button, when "PLAY" alone does not say what starts ...
     const wchar_t* playShort = nullptr;     //   ... and when that does not fit
-    // The games of December 2026 (gamesdev-tracker #45 to #50): TwoFly finds, starts and compares them; they update
-    // themselves through UPDATE (gameupdate.cpp): Velvet Table natively, the others through updateArgs (their own
-    // hidden headless update switch). No game is left Check-only while its launcher can run headless.
+    // The games of December 2026 (gamesdev-tracker #46 to #50): TwoFly finds, starts and compares them; they update
+    // themselves through UPDATE (gameupdate.cpp) and updateArgs (their own hidden headless update switch). No game is left Check-only while its launcher can run headless.
     bool selfUpdating = false;
     const wchar_t* cardNote = nullptr;  // on the card instead of "No games open", when TwoFly cannot list its games
     unsigned steamApp = 0;              // runs on this Steam app (not Spacewar): a start first checks Steam (SteamProblem)
@@ -48,6 +47,7 @@ struct Profile {
     // --test --extract-only, MW2 --test --dry-run). UPDATE runs the exe hidden with these arguments in its own folder
     // and waits: exit 0 = updated or up to date, 2 = updates off, else failed. Null: the game has no UPDATE through itself.
     const wchar_t* updateArgs = nullptr;
+    bool macApp = false;  // there is a Mac app of it: on a Mac TwoFly shows only these (gamesmac::Shows)
 };
 
 const std::vector<Profile>& Profiles();
@@ -115,6 +115,10 @@ bool Second(const Game& g, std::wstring* exe, std::wstring* args, std::wstring* 
 
 // The order of the cards: known games first, then by name.
 bool CardOrder(const Game& a, const Game& b);
+
+// Games that TwoFly leaves out on purpose (the table is in games.cpp): by their id on a download list, and by their exe.
+bool LeftOutId(const std::string& id);
+bool LeftOutExe(const std::wstring& file);
 
 // "~x.exe", "x.old.exe", "x.exe.40412.dronline-old", "x - backup.exe": left behind by updaters and copies.
 bool TemporaryName(const std::wstring& file);

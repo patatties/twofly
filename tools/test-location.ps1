@@ -398,6 +398,17 @@ try {
         Check (WaitLog '(new|added).*Another\.exe' 20 $from) 'the new place is watched: a game that is added appears'
         CloseApp $p
     }
+    Run 'left out on purpose' {
+        NewCase 'leftout'; PutGames $old @('GTA2')
+        $out = @{ 'Velvet Table\Velvet Table.exe' = (Bytes 900 40); 'PKR\PKR.exe' = (Bytes 901 41); 'PKR\resources\elevate.exe' = (Bytes 902 42); 'PKR.exe' = (Bytes 903 43); 'VelvetTable-0.6.0.exe' = (Bytes 904 44) }
+        foreach ($rel in $out.Keys) { $hashes[$rel] = Hex $out[$rel] }
+        Put $old $out; Put $beside $out
+        $cards = Shot 'leftout' 5 @{ TWOFLY_TAB = 'games'; TWOFLY_TEST_MOVE = 'none' }
+        Check (@($cards -like 'game|*').Count -eq 1 -and ($cards -join '') -match 'game\|GTA2 Online') 'PKR and Velvet Table have no card, not as an unknown game either'
+        $log = Change $new @{ TWOFLY_TEST_ANSWER = 'yes+' }
+        Check ($log -match '1 game \(' -and $log -notmatch 'Also move' -and (AllIn $new @('GTA2')) -and @(Get-ChildItem $new -Recurse -File).Count -eq 2) 'the move takes only the other game along'
+        Check ((Whole $old $out) -and (Whole $beside $out)) 'their files stay where they are, untouched'
+    }
     Run 'its disk is away' {
         NewCase 'away'; PutGames $old
         [IO.File]::WriteAllText("$data\twofly.ini", "[location]`r`n$env:COMPUTERNAME=Q:\Games`r`n", [Text.Encoding]::Unicode)
