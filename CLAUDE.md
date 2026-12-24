@@ -141,7 +141,8 @@ Alleen de release-agent doet dit (nooit iets starten of testen vanaf `W:`).
 5. GitHub-release `vX.Y.Z` op `patatties/twofly` met als assets `TwoFly.exe`, `twofly-manifest.txt` en elk
    `file`-asset met precies de assetnaam uit het manifest. De release moet "latest" zijn, geen pre-release en geen
    draft: TwoFly haalt `releases/latest/download/twofly-manifest.txt`.
-6. De exe uit de release kopiëren naar `OneDrive\games\TwoFly.exe` en `W:\games\TwoFly.exe`, en controleren dat
+6. De exe uit de release naar `OneDrive\games\TwoFly.exe` en `W:\games\TwoFly.exe` brengen (de kopie voor vrienden maken zoals
+   `C:\DEV\GamesDev\AGENTS.md` 9.1 zegt, dus niet kaal kopiëren), en controleren dat
    OneDrive hem heeft gesynchroniseerd: `powershell -ExecutionPolicy Bypass -File tools\check-onedrive-sync.ps1 <pad>`
    (pollt tot 10 minuten; attribuut 0x420 bewijst na het overschrijven van een bestand niets, het script kijkt naar
    de IN_SYNC-bit van de placeholder-status).
