@@ -1,0 +1,102 @@
+#pragma once
+// Private downloads: with a link that someone gave the player, GAMES also shows what that link offers and is not on this
+// PC yet, and DOWNLOAD fetches it. Without a link nothing here does anything.
+//
+// A game goes to %USERPROFILE%\TwoFly\<its folder> (games::DownloadFolder; on a Mac to the Games folder). <its folder> is the
+// one that its paths on the list begin with, else its title.
+//
+// The link is https://<host>/#<code>. GET /list.json gives the list, GET /c/<sha256> one chunk of a file; both with
+// "Authorization: Bearer <code>". A wrong code is a 404. There are no ranges: a chunk (32 MB) is what is fetched again.
+//
+// - The link is kept in My Games\TwoFly\twofly.ini only. It is never logged (util::Hide), never sent to another host
+//   (redirects are not followed) and never part of the feedback.
+// - Every chunk is written to "<file>.twofly.tmp" next to where the file goes, and counts only when its SHA-256 is right.
+//   Which chunks count is kept in My Games\TwoFly\downloads\<id>-<key>.job, so a stop or a crash loses at most what was
+//   under way. At the end every file is read back and checked as a whole; then the files get their names, the exe last.
+// - A file that is already there is never overwritten.
+// - One game at a time, over four connections; the others wait.
+//
+// Tests (TWOFLY_TESTMODE=1): TWOFLY_TEST_LINK=<link> is used and not saved (http://127.0.0.1 is allowed),
+// TWOFLY_TEST_FREE=<bytes> and TWOFLY_TEST_FAT32=1 replace what the disk says. See tools\test-download.ps1.
+#include <windows.h>
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "games.h"
+
+namespace download {
+
+struct Link {
+    std::string base;  // "https://host" or "https://host:port"
+    std::string code;
+    bool ok() const { return !base.empty(); }
+};
+// Takes the link out of the text (also with words around it).
+bool ParseLink(const std::string& text, Link* out);
+
+struct File {
+    std::string path;  // relative, with '/'
+    uint64_t size = 0;
+    std::string sha;
+    std::vector<std::string> chunks;
+};
+struct Spec {
+    std::string id, title, version;
+    uint64_t size = 0, chunk = 0;
+    std::vector<File> files;
+};
+
+enum class Answer { Ok, Refused, Offline, Bad };
+// Blocking. Entries that are not right (unsafe path, wrong numbers) are left out and logged.
+Answer FetchList(const Link& link, std::vector<Spec>* out);
+
+enum class State {
+    Available,  // on the list, not asked for
+    Waiting,    // another game is being downloaded
+    Loading,
+    Offline,    // no connection (or the server is busy): goes on by itself
+    Paused,
+    Checking,   // reading the files back
+    Placed,     // the files are in place; the list of games has to pick it up
+    Failed,     // text says why
+};
+struct Item {
+    std::string id, version;
+    std::wstring name;
+    const games::Profile* profile = nullptr;
+    std::wstring exe;  // where the game's exe is or will be
+    uint64_t size = 0, done = 0;
+    State state = State::Available;
+    int percent = 0;       // of the download, or of the check (Checking)
+    int secondsLeft = -1;  // -1 = not known yet
+    std::string text;      // Failed: why. Waiting: the name of the game before it
+};
+
+// Before anything is logged: what is saved must not appear in the log.
+void HideSavedLink();
+
+// folder: the one that holds Games (used on a Mac). msg is posted to wnd when a state or the list changes. Reads the saved link, picks up
+// the unfinished downloads and asks for the list.
+void Start(HWND wnd, UINT msg, const std::wstring& folder);
+
+enum class ListState { None, Asking, Ok, Refused, Offline, Bad };  // None: there is no link
+ListState List();
+bool HasLink();
+void SetLink(const Link& link, const std::vector<Spec>& list);  // saves it
+void RemoveLink();                                              // also drops unfinished downloads
+void Refresh();                                                 // asks for the list again, on a thread
+
+std::vector<Item> Items();  // what is on the list and what is under way, by name
+bool Active();              // a download is running: the cards change all the time
+bool Unfinished();          // there are downloads that RemoveLink would drop
+
+bool Get(const std::string& id);  // DOWNLOAD, RESUME and TRY AGAIN. False: another TwoFly window is downloading
+void Pause(const std::string& id);
+void Cancel(const std::string& id);  // deletes what was downloaded
+void Forget(const std::string& id);  // a Placed game is on GAMES and its update has been tried
+
+void Stop();  // TwoFly closes: at most 1.5 seconds for what is under way. The next start goes on
+
+}  // namespace download

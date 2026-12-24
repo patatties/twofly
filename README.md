@@ -3,7 +3,7 @@
 *Two flies with one swat.* TwoFly is a tool for LAN parties, and an extension for good old multiplayer games. It finds
 games on LAN, Steam and the internet, hosts and joins without digging through menus, and keeps your games up to date.
 
-TwoFly does not contain, ship or download any games: you bring your own (see "Bring your own game"). It knows these
+TwoFly does not contain or ship any games: you bring your own (see "Bring your own game"). It knows these
 exes when they are in your games folder:
 [cod4-online](https://github.com/patatties/cod4-online), [cod2-online](https://github.com/patatties/cod2-online),
 [death-rally-online](https://github.com/patatties/death-rally-online),
@@ -44,6 +44,9 @@ The opening screen is a tribute to the TwoFly CD-ROM from the nineties. After "I
   (60 questions per hour for one internet connection, shared with the games' own updaters and every PC behind it) is used
   only once per game, for the releases older than the newest 10, and by UPDATE. The button works again after 10 seconds.
   Without a connection the last known versions stay on the cards.
+  **Add a private download link** (small, at the bottom of GAMES): for a private link that someone gave you. Paste it once;
+  what it offers and you do not have yet then stands behind your own games with a DOWNLOAD button. See "Private download
+  link" below.
 - **JOIN**: one list of Steam lobbies, LAN games and internet servers of all games, with a game filter and a
   source filter (ALL, STEAM, LAN, INTERNET, FAVORITES). Every game has its own columns and filters (table below);
   "All" shows the common ones. Menu filters offer the values in the list, a search box looks in names and maps. When
@@ -99,7 +102,7 @@ it by its files and shows one card for that folder:
 **INSTALL MOD** first shows what will happen: the version, size and address of every download, the files that are
 added, the files that are replaced, and where the backups go. Nothing changes until you agree.
 
-- TwoFly downloads mod files only, never game files: the mod from its own GitHub release, and for GTA2 also
+- INSTALL MOD downloads mod files only, never game files: the mod from its own GitHub release, and for GTA2 also
   [dgVoodoo2](https://github.com/dege-diosg/dgVoodoo2) from its maker Dege. The SHA-256 of each download must be right.
 - It does the file steps itself. No downloaded script or program is run, and it never asks for administrator rights: a
   game in `Program Files` that Windows protects has to be copied to a folder of your own first.
@@ -118,6 +121,22 @@ added, the files that are replaced, and where the backups go. Nothing changes un
 The mod also looks for its own updates when the game starts. `steam_api.dll` in both mods is Valve's, dgVoodoo2 is
 Dege's, and the games are Remedy's and Rockstar's; none of them has anything to do with TwoFly.
 
+## Private download link
+
+A private link is something between you and the person who gave it to you; TwoFly comes without one and works the same
+without it. With a link:
+
+- A download goes to `C:\Users\<you>\TwoFly\<game>`. TwoFly treats that folder as a second `Games` folder, so you need no
+  `Games` folder for it. Saved games and settings stay where each game keeps them. (On a Mac: the `Games` folder.)
+- PAUSE, RESUME and CANCEL are on the card. One download at a time, the others wait. A lost connection, closing TwoFly or
+  a crash costs little: it goes on by itself, also at the next start.
+- Every piece is checked (SHA-256) before it counts, and every file once more as a whole. Files get their real name only
+  after that, the exe last, so a half download never looks like a game. A file that is there already is never overwritten.
+- When the files are in place the game's normal UPDATE runs once (the game is not started), then PLAY is ready. If that
+  update does not work, PLAY is there anyway, with UPDATE next to it.
+- The link is kept in `twofly.ini` on your PC only. It is never in a log or in "send debug logs". Replace or remove it in
+  SETTINGS.
+
 ## Use
 
 Folder layout (as in `OneDrive\games`):
@@ -130,12 +149,13 @@ Games\CoD6 MW2 Online\Call of Duty Modern Warfare 2.exe and its .bin, .bin.001, 
 Games\Death Rally\dr.exe and the other files of your own copy
 ```
 
-TwoFly looks in `Games\` (two folder levels deep) and, for the old layout, next to itself (one level deep).
+TwoFly looks in `Games\` (two folder levels deep), in `%USERPROFILE%\TwoFly` (private downloads, the same) and, for the old
+layout, next to itself (one level deep).
 A game that is an exe with data parts next to it (`<name>.bin`, `<name>.bin.001` and on, `<name>.dat`) is one card,
 and its size counts all parts. While a part is still being copied the card waits; a part that is only online in
 OneDrive shows "Game data not downloaded from OneDrive yet".
 Everything TwoFly writes goes to `Documents\My Games\TwoFly`: logs (folder can be moved in SETTINGS,
-`twofly.ini`), cache, the extracted `steam_api.dll`, `favorites.txt`, `host.ini`, `mods` (backups and records of INSTALL MOD). The settings files hold language-neutral ids; those of the Dutch versions (up to 0.2.3) are
+`twofly.ini`), cache, the extracted `steam_api.dll`, `favorites.txt`, `host.ini`, `mods` (backups and records of INSTALL MOD), `downloads` (how far an unfinished private download is). The settings files hold language-neutral ids; those of the Dutch versions (up to 0.2.3) are
 read and renamed at start.
 
 TwoFly updates itself at start from the latest GitHub release of this repo (see `src/update.h`). Off with
@@ -162,6 +182,7 @@ is exactly a released TwoFly.exe that is not newer than the one running. Anythin
 | Self-update | `src/update.cpp` | Incremental: `twofly-manifest.txt` of the latest release lists every file with SHA-256 and size; only what differs is downloaded, the exe is swapped via `.new`/`.old` and TwoFly restarts |
 | Game updates | `src/gameupdate.cpp` | UPDATE per game, the same downloads, checks and result as its own updater: GTA2 / Death Rally (release zip, mod DLLs kept in `My Games\<game>\update\<v>`, archive in the exe rewritten), Generals (`zh-online-<v>.pak` kept in `update\`, exe pak rewritten), CoD4 (`mod-manifest.txt`: launcher, mod files appended to the `.dat`, CoD4x in My Games), CoD2 (`CoD2Online.exe --update-only --no-ui` hidden: the launcher updates itself, the mod package and the prelauncher in place without touching the `.bin` parts; the version comes from `My Games\CoD2-Online\mod-version.txt`, not from the exe's file properties, which hold the launcher version), FIFA 98 (`FIFA98.exe --update-only` hidden: patch build from 0.3.0, full build from 0.4.0; older patch builds get the exe from the release; an older full build must be replaced once by hand, the release exe is only the patch build and never overwrites it), SWAT 4 (`mod-manifest.txt`: launcher with the game's icon into the first 4 MB of the exe, mod files appended to the archive behind it, or both next to each other as exe and `.bin`), FlatOut 2 (`FlatOut2Online-update.txt` and `.bin`: the new online part into a free slot and the new starter over the first 2 MB, all inside the first 4 MB of the exe, which 0.1.0 and 0.1.1 have too although they cannot update themselves; the game files behind it are not copied or touched, and a copy of the old bytes in `cache\flatout2-*.undo` puts them back when it fails or the PC stops halfway), Velvet Table (`checksums.txt` and `VelvetTable-<v>-windows-x64.zip` from release `v<v>`: SHA-256 checked against `checksums.txt`, `Velvet Table.exe` taken out of the zip by name, written in `My Games\TwoFly\cache`, then swapped in via `.old` with rollback), and the other self-updaters through their own headless switches (`updateArgs` in `src/games.cpp`, run hidden by `UpdateOnly`): Left 4 Dead 2 `--update-only`, UT2004 / R6 Vegas 2 / Half-Life `--test --extract-only`, MW2 `--test --dry-run --no-input-capture`; exit 0 is updated or up to date, exit 2 means updates are off, anything else failed. All or nothing; a running game is never touched |
 | Own game folders | `src/modfolder.cpp` | Table of the original games (exe, size, SHA-256, files that must be there, helper programs that get no card), and INSTALL MOD, UPDATE and REMOVE MOD on a plain Death Rally or GTA2 folder: staging folder, SHA-256 and file name checks, backups and `manifest.txt` with the old and new hash per file in `My Games\TwoFly\mods\<game>-<id>`, `.twofly-new`/`.twofly-old` swap with a journal for roll back |
+| Private downloads | `src/download.cpp` | Only with a private link: reads its list (strict checks on names, sizes and hashes), fetches 32 MB pieces over four https connections straight into `<file>.twofly.tmp` next to the final place, keeps in `My Games\TwoFly\downloads` which pieces are checked, reads everything back at the end and renames. `src/net.cpp` (HTTP and SHA-256) is shared with the game updates |
 | Feedback | `src/feedback.cpp` | Message plus all logs (last 1 MB per file) in one `logs.zip` written by TwoFly itself (no tar.exe, so it also works under Wine); on a Mac the launcher log is in the same zip |
 
 JOIN columns and filters per game (`src/join.cpp`, only what the game really sends):
@@ -264,6 +285,15 @@ TwoFly ask it. A port where nothing listens is a PC without a connection. UPDATE
 `TWOFLY_TEST_CHECKONE=<game id>` presses Check on that card. `TWOFLY_TEST_NOTES=<part of a path|twofly>` opens What's new of that card (or of TwoFly itself), and the screenshot then
 also saves the dialog (`<file.bmp>.dialog.bmp`) and its text (`.dialog.txt`). `TWOFLY_TEST_SIZE=<width>x<height>` sets the
 window size (not below the minimum).
+
+Tests of the private downloads: `tools\test-download.ps1 [-Case <part of a name>] [-Big]` runs its own small server with made-up
+files (`-Big`: also one of 5 GB). Switches, only with `TWOFLY_TESTMODE=1`: `TWOFLY_TEST_LINK=<link>` uses a link without
+saving it (`http://127.0.0.1:<port>/#<code>` is allowed then), `TWOFLY_TEST_DOWNLOAD=<step>;...` presses the buttons on the
+cards (`get:<id>`, `pause:<id>@<percent>`, `resume:<id>`, `cancel:<id>@<percent>`, `removelink`),
+`TWOFLY_TEST_LINKDIALOG=<link>|open` opens the link dialog, `TWOFLY_TEST_USERPROFILE=<folder>` replaces `%USERPROFILE%` (with only
+`TWOFLY_TEST_DATA` it is a folder in there), and `TWOFLY_TEST_FREE=<bytes>` and `TWOFLY_TEST_FAT32=1` replace what the
+disk says. With a link, a screenshot of GAMES also writes the cards as text (`<file.bmp>.txt`). `tools\cod2-test-stub.c` stands
+in for a game that updates itself (`TWOFLY_TEST_STUBSLEEP=<ms>`, `TWOFLY_TEST_STUBEXIT=<code>`).
 
 Tests of UPDATE for FlatOut 2 (on an exe with made-up game files, packed as `spike\pack.ps1` of that repo does it):
 `--mod-test update` with `TWOFLY_TEST_MODSOURCE=<folder>` that holds `flatout-2-online-releases.json` and the two files of the

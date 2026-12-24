@@ -9,6 +9,8 @@
 
 namespace cloud {
 
+bool IsWine();
+
 // The file lies in a synced folder: a cloud files placeholder (Files On-Demand), or a path under %OneDrive%,
 // %OneDriveConsumer% or %OneDriveCommercial%.
 bool Synced(const std::wstring& path);

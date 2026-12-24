@@ -131,6 +131,7 @@ bool Zip(const std::vector<LogFile>& files, const std::wstring& zipPath) {
     for (const auto& f : files) {
         std::string data;
         if (!ReadTail(f.path, &data)) continue;
+        data = util::Scrub(data);
         std::string name = util::N(f.shown.empty() ? f.path : f.shown);
         for (auto& c : name)
             if (c == '\\') c = '/';
@@ -192,7 +193,8 @@ bool Zip(const std::vector<LogFile>& files, const std::wstring& zipPath) {
 bool Send(const std::string& text, const std::wstring& zipPath, std::string* err) {
     std::wstring url = util::W(update::FeedbackUrl());
     if (url.empty()) url = kWebhook;
-    std::string content = text.size() > 1800 ? text.substr(0, 1800) + "..." : text;
+    const std::string clean = util::Scrub(text);
+    std::string content = clean.size() > 1800 ? clean.substr(0, 1800) + "..." : clean;
     const std::string boundary = "----twofly5e2b8c41";
     std::string body;
     body += "--" + boundary +

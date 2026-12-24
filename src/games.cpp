@@ -1,5 +1,6 @@
 #include "games.h"
 
+#include <shlobj.h>
 #include <shlwapi.h>
 #include <tlhelp32.h>
 
@@ -9,8 +10,11 @@
 #include <cstring>
 #include <cwctype>
 #include <map>
+#include <set>
 
+#include "cloud.h"
 #include "gameupdate.h"
+#include "mac.h"
 #include "modfolder.h"
 #include "util.h"
 
@@ -398,10 +402,39 @@ std::vector<Game> Scan(const std::wstring& folder, std::vector<std::wstring>* bu
     // The old layout (games next to TwoFly.exe, or one folder down) keeps working.
     bool games = ScanDir(out, folder + L"\\Games", 2, false, busy);
     bool top = ScanDir(out, folder, 1, true, busy);
+    std::vector<std::wstring> tops = {folder, folder + L"\\Games"};
+    const std::wstring downloads = DownloadFolder();
+    if (!downloads.empty()) {
+        games = ScanDir(out, downloads, 2, false, busy) && games;
+        tops.push_back(downloads);
+        // TwoFly.exe may be in that folder, or next to it: one card per exe.
+        std::set<std::wstring> seen;
+        out.erase(std::remove_if(out.begin(), out.end(), [&seen](const Game& g) {
+            std::wstring key = g.exe;
+            CharLowerBuffW(&key[0], (DWORD)key.size());
+            return !seen.insert(key).second;
+        }), out.end());
+    }
     if (ok) *ok = games && top;
-    modfolder::Recognize(&out, *busy, {folder, folder + L"\\Games"});
+    modfolder::Recognize(&out, *busy, tops);
     std::stable_sort(out.begin(), out.end(), CardOrder);
     return out;
+}
+
+std::wstring DownloadFolder() {
+    if (cloud::IsWine() || mac::Enabled()) return {};
+    wchar_t test[MAX_PATH];
+    DWORD n = GetEnvironmentVariableW(L"TWOFLY_TEST_USERPROFILE", test, MAX_PATH);
+    if (n && n < MAX_PATH) return std::wstring(test, n) + L"\\TwoFly";
+    if (GetEnvironmentVariableW(L"TWOFLY_TEST_DATA", nullptr, 0)) return util::DataDir() + L"\\profile\\TwoFly";
+    static const std::wstring dir = [] {
+        PWSTR profile = nullptr;
+        std::wstring d;
+        if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Profile, 0, nullptr, &profile)) && profile) d = profile;
+        if (profile) CoTaskMemFree(profile);
+        return d.empty() ? d : d + L"\\TwoFly";
+    }();
+    return dir;
 }
 
 std::wstring MyGames() {

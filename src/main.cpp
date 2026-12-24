@@ -28,6 +28,7 @@
 
 #include "feedback.h"
 #include "cloud.h"
+#include "download.h"
 #include "fps.h"
 #include "gameupdate.h"
 #include "games.h"
@@ -73,7 +74,8 @@ enum Action {
     kRow, kJoinBtn, kRefresh, kFavBtn, kAddrBtn, kHostPick, kHostGo, kCheckUpdate, kDoUpdate, kLogPick, kLogDefault,
     kLogOpen, kSend, kSortCol, kFilterMenu, kToggle, kClearFilters, kModInstall, kModRemove, kHideRun, kOpenGames,
     kCheckGames, kNotes, kOwnNotes, kCheckOne, kFpsToggle, kGamesView,
-    kTabMac, kMacInstall, kMacUndo, kMacRefresh
+    kTabMac, kMacInstall, kMacUndo, kMacRefresh,
+    kDlGet, kDlPause, kDlCancel, kLinkEdit, kLinkRemove
 };
 
 constexpr UINT WM_STEAMLINE = WM_APP + 1;    // LPARAM std::string*
@@ -92,9 +94,13 @@ constexpr UINT WM_MODPLAN = WM_APP + 13;     // LPARAM ModPlan*
 constexpr UINT WM_MACDONE = WM_APP + 14;     // LPARAM MacDone* (the macOS helper answered a request)
 constexpr UINT WM_MACRUN = WM_APP + 15;      // LPARAM gamesmac::Update* (a game started through GamesMac)
 
+constexpr UINT WM_DOWNLOAD = WM_APP + 16;    // a private download or its list changed (download.h)
+constexpr UINT WM_LINKTRIED = WM_APP + 17;   // to the link dialog: WPARAM download::Answer
+
 // Timers: 1 screenshot, 2 the running time, 3 repaint after a burst of rows, and for the games folder:
 constexpr UINT_PTR kTimerHourly = 4, kTimerFolder = 5, kTimerApply = 6, kTimerPlan = 7, kTimerTestPlay = 8,
-    kTimerCheck = 9, kTimerTestNotes = 10, kTimerFps = 11, kTimerMac = 12, kTimerMacTest = 13;
+    kTimerCheck = 9, kTimerTestNotes = 10, kTimerFps = 11, kTimerMac = 12, kTimerMacTest = 13,
+    kTimerDownload = 14, kTimerList = 15, kTimerTestDownload = 16;
 
 enum ControlId {
     IDC_H_NAME = 200, IDC_H_MAP, IDC_H_TYPE, IDC_H_MAX, IDC_H_PASS, IDC_H_WHO, IDC_H_NET,
@@ -135,7 +141,7 @@ double g_scale = 1.0;
 Screen g_screen = kSplash;
 HBITMAP g_head;
 HFONT g_fTitle, g_fTab, g_fCard, g_fBody, g_fSmall, g_fButton, g_fBig, g_fSerif, g_fSerifBold, g_fCourier,
-    g_fSerifU, g_fLink;
+    g_fSerifU, g_fLink, g_fSmallU;
 HBRUSH g_brEdit, g_brBg;
 
 // The MAC tab (macOS only, TWOFLY_MAC=1; mac.h): the last status.txt, and the request that is running.
@@ -168,6 +174,23 @@ rescan::Memory g_scanMemory;
 std::unique_ptr<Scanned> g_scanned;  // a result that waits for an open dialog or menu
 bool g_rescanning = false, g_rescanAgain = false, g_rescanFull = false, g_rescanCheck = false, g_folderTimer = false;
 ULONGLONG g_lastRescan = 0;
+// Private downloads (download.h): the cards behind the installed games.
+std::vector<download::Item> g_offers;
+std::vector<std::string> g_offerIds;  // Hit::arg of their buttons; only grows, so an old hit never means another game
+// A game that was just downloaded gets its normal UPDATE first (what the link holds may be older than the newest
+// release), and PLAY after that. By exe path (Key).
+struct Settling {
+    std::string id;         // download::Item
+    bool updating = false;  // UPDATE runs
+};
+std::map<std::wstring, Settling> g_settling;
+std::set<std::wstring> g_notUpdated;  // that update did not work: PLAY, and UPDATE to try again
+std::wstring Key(std::wstring exe) {
+    if (!exe.empty()) CharLowerBuffW(&exe[0], (DWORD)exe.size());
+    return exe;
+}
+bool IsSettling(const games::Game& g) { return !g_settling.empty() && g_settling.count(Key(g.exe)) > 0; }
+
 // CHECK FOR UPDATES on GAMES, and the same line for the checks that TwoFly does by itself.
 struct Check {
     bool pressed = false;          // the button was pressed and that check is not over yet
@@ -730,14 +753,20 @@ void LogMacs() {
 void LoadGames() {
     std::vector<std::wstring> busy;
     g_games = games::Scan(g_folder, &busy);
-    if (g_games.empty() && busy.empty() && Env(L"TWOFLY_GAMES_DIR").empty()) {
+    // Not the ones in the folder for downloads, which every scan has.
+    auto none = [](const std::vector<games::Game>& list, const std::wstring& folder) {
+        return std::none_of(list.begin(), list.end(), [&](const games::Game& g) {
+            return _wcsnicmp(g.exe.c_str(), (folder + L"\\").c_str(), folder.size() + 1) == 0;
+        });
+    };
+    if (none(g_games, g_folder) && busy.empty() && Env(L"TWOFLY_GAMES_DIR").empty()) {
         // Started from somewhere else (a build folder): fall back to OneDrive\games.
         wchar_t buf[MAX_PATH];
         DWORD n = GetEnvironmentVariableW(L"OneDrive", buf, MAX_PATH);
         if (n) {
             std::wstring alt = std::wstring(buf, n) + L"\\games";
             auto altGames = games::Scan(alt);
-            if (!altGames.empty()) {
+            if (!none(altGames, alt)) {
                 g_folder = alt;
                 g_games = altGames;
             }
@@ -767,6 +796,7 @@ void Rescan(bool full, bool check = false) {
     check = g_rescanCheck;
     g_rescanFull = g_rescanCheck = false;
     g_lastRescan = GetTickCount64();
+    if (full) download::Refresh();
     std::wstring folder = g_folder;
     HWND wnd = g_wnd;
     std::thread([folder, wnd, full, check] {
@@ -887,6 +917,10 @@ bool StartGame(int index, const std::wstring& args, const games::Env& env, const
     if (!exe.empty()) g.exe = exe;
     if (g.plain != games::Plain::No && g_gameUpdating.count(index)) {
         g_status = util::N(g.name) + ": TwoFly is still working on its files";
+        return false;
+    }
+    if (IsSettling(g)) {
+        g_status = util::N(g.name) + " is still being updated, a moment please";
         return false;
     }
     const std::string steam = games::SteamProblem(g);  // MW2, L4D2, R6 Vegas 2: on their own Steam app
@@ -1093,7 +1127,7 @@ HFONT Font(const wchar_t* face, int px, int weight, bool underline = false) {
 
 void MakeFonts() {
     for (HFONT f : {g_fTitle, g_fTab, g_fCard, g_fBody, g_fSmall, g_fButton, g_fBig, g_fSerif, g_fSerifBold,
-                    g_fCourier, g_fSerifU, g_fLink})
+                    g_fCourier, g_fSerifU, g_fLink, g_fSmallU})
         if (f) DeleteObject(f);
     g_fTitle = Font(L"Bahnschrift", 22, FW_BOLD);
     g_fTab = Font(L"Bahnschrift", 15, FW_BOLD);
@@ -1107,6 +1141,7 @@ void MakeFonts() {
     g_fCourier = Font(L"Courier New", 18, FW_NORMAL);
     g_fSerifU = Font(L"Times New Roman", 20, FW_NORMAL, true);
     g_fLink = Font(L"Times New Roman", 24, FW_NORMAL, true);
+    g_fSmallU = Font(L"Segoe UI", 12, FW_NORMAL, true);
     for (HWND h : {g_hName, g_hMap, g_hType, g_hMax, g_hPass, g_hWho, g_hNet, g_hSearch, g_sGame, g_sMsg, g_sLogs,
                    g_jSearch})
         if (h) SendMessageW(h, WM_SETFONT, (WPARAM)g_fBody, TRUE);
@@ -1348,7 +1383,8 @@ void VersionLine(HDC dc, int i, const std::wstring& ver, int x, int y, int right
         Button(dc, Rc(right - w, y - S(2), right, y + S(19)), label, false, kNotes, i, g_fSmall);
         right -= w + S(6);
     }
-    if (g_games[i].profile && UpdateReady(g_games[i])) {  // the same update the button at the bottom starts
+    if (IsSettling(g_games[i])) {  // its first update runs: nothing to press yet
+    } else if (g_games[i].profile && UpdateReady(g_games[i])) {  // the same update the button at the bottom starts
         const std::wstring label = L"UPDATE";
         const int w = TextWidth(dc, label, g_fSmall) + S(16);
         Button(dc, Rc(right - w, y - S(2), right, y + S(19)), label, false, kUpdateGame, i, g_fSmall,
@@ -1506,7 +1542,7 @@ CheckText Summary() {
         const games::Game& g = g_games[i];
         if (!g.profile || (!games::CanPlayOnline(g) && g.plain != games::Plain::Online)) continue;
         if (g.asked && (!asked || g.asked < asked)) asked = g.asked;
-        if (g_gameUpdating.count((int)i)) ++updating;
+        if (g_gameUpdating.count((int)i) || IsSettling(g)) ++updating;
         else if (g.cloudOnly || g.plain == games::Plain::Online) ++cloud;
         else if (g.noRelease) continue;
         else if (g.latestVersion.empty()) ++unasked;
@@ -1579,7 +1615,10 @@ std::wstring GameStatus(int i, COLORREF& sc, HFONT& stFont) {
     bool updating = g_gameUpdating.count(i) > 0;
     auto failed = g_gameUpdErr.find(i);
     stFont = g_fBody;
-    if (g.cloudOnly) {
+    if (IsSettling(g) && !updating) {
+        st = L"Updating...";
+        sc = kAmber;
+    } else if (g.cloudOnly) {
         st = L"Not downloaded from OneDrive yet";
     } else if (g.partsOnline && !updating) {
         st = L"Game data not downloaded from OneDrive yet";
@@ -1603,12 +1642,20 @@ std::wstring GameStatus(int i, COLORREF& sc, HFONT& stFont) {
     } else if (!g.localVersion.empty() && !g.latestVersion.empty()) {
         st = L"Up to date";
         sc = kGreen;
+    } else if (g_notUpdated.count(Key(g.exe))) {
+        st = L"Not updated yet: press UPDATE";
+        sc = kAmber;
     } else if (!g.profile) {
         st = L"Unknown game: start only";
     } else {
         st = g.noRelease ? L"No release to compare with yet" : g.localVersion.empty() ? L"Installed version unknown" : L"Newest version unknown";
     }
     return st;
+}
+
+// The UPDATE button of a card: an update is ready, or the one right after a download did not work.
+bool WantsUpdate(const games::Game& g) {
+    return UpdateReady(g) || (g_notUpdated.count(Key(g.exe)) && (g.localVersion.empty() || g.latestVersion.empty()));
 }
 
 // Compact list row: one game per line, with the same actions as its card. Used when the Tiles/List switch is on List.
@@ -1618,7 +1665,7 @@ void PaintGameRow(HDC dc, int i, const RECT& r) {
     const int pad = S(14);
     const int x = r.left + pad, right = r.right - pad;
     const bool updating = g_gameUpdating.count(i) > 0;
-    const bool news = games::Outdated(g) && !updating;
+    const bool news = games::Outdated(g) && !updating && !IsSettling(g);
     Round(dc, r, news ? kAmber : kPanel, news ? kAmber : kPanel, 10);
     if (news) Round(dc, Rc(r.left + S(2), r.top + S(2), r.right - S(2), r.bottom - S(2)), kPanel, kPanel, 8);
     const int bh = S(34), by = r.top + ((r.bottom - r.top) - bh) / 2;
@@ -1705,27 +1752,170 @@ void PaintGameRow(HDC dc, int i, const RECT& r) {
          DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     auto failed = g_gameUpdErr.find(i);
     if (g.profile) {
+        const bool settling = IsSettling(g);
         bool retry = failed != g_gameUpdErr.end() && !updating && !g.cloudOnly;
-        bool upd = (UpdateReady(g) && !updating) || retry;
+        bool upd = ((WantsUpdate(g) && !updating) || retry) && !settling;
         const bool second = g.profile->secondLabel != nullptr;
         int wPlay = !upd ? (second ? btnW * 3 / 5 : btnW) : !second ? btnW * 3 / 5 : retry ? btnW / 3 : btnW * 2 / 5;
         int wUpd = !upd ? 0 : !second ? btnW - wPlay : retry ? btnW * 2 / 5 : btnW * 3 / 10;
         const wchar_t* play = g.profile->playLabel ? g.profile->playLabel : L"PLAY";
         if (g.profile->playShort && TextWidth(dc, play, g_fButton) > wPlay - S(12)) play = g.profile->playShort;
-        Button(dc, Rc(bx, by, bx + wPlay, by + bh), play, true, kPlay, i);
+        Button(dc, Rc(bx, by, bx + wPlay, by + bh), play, true, kPlay, i, nullptr, !settling);
         int x2 = bx + wPlay + S(6);
         if (upd) {
             Button(dc, Rc(x2, by, x2 + wUpd - S(6), by + bh), retry ? L"Try again" : L"UPDATE", false,
                    kUpdateGame, i, retry ? g_fBody : g_fButton);
             x2 += wUpd;
         }
-        if (second) Button(dc, Rc(x2, by, right, by + bh), g.profile->secondLabel, false, kSettingsGame, i, g_fBody);
+        if (second) Button(dc, Rc(x2, by, right, by + bh), g.profile->secondLabel, false, kSettingsGame, i, g_fBody, !settling);
     } else {
         Button(dc, Rc(bx, by, right, by + bh), L"START", true, kSettingsGame, i);
     }
 }
 
+// ---------------------------------------------------------------- private downloads on GAMES (download.h)
+
+// Behind the installed games: what the link offers and is not here, and what is under way. A game that is on GAMES
+// already, in whatever version, is never offered.
+void RefreshOffers() {
+    using download::State;
+    g_offers.clear();
+    for (auto& it : download::Items()) {
+        const std::wstring file = it.exe.substr(it.exe.find_last_of(L'\\') + 1);
+        if (it.state == State::Available || it.state == State::Placed) {
+            const bool here = std::any_of(g_games.begin(), g_games.end(), [&](const games::Game& g) {
+                return (it.profile && g.profile == it.profile) || _wcsicmp(g.file.c_str(), file.c_str()) == 0;
+            });
+            if (here || (it.state == State::Available && GetFileAttributesW(it.exe.c_str()) != INVALID_FILE_ATTRIBUTES)) continue;
+        }
+        g_offers.push_back(std::move(it));
+    }
+}
+
+int OfferArg(const std::string& id) {
+    auto at = std::find(g_offerIds.begin(), g_offerIds.end(), id);
+    if (at == g_offerIds.end()) at = g_offerIds.insert(at, id);
+    return (int)(at - g_offerIds.begin());
+}
+
+// "12 of 46 MB", "1.2 of 3.0 GB": both in the unit of the whole.
+std::wstring AmountText(uint64_t done, uint64_t size) {
+    wchar_t buf[48];
+    if (size >= (1ull << 30)) swprintf(buf, 48, L"%.1f of %.1f GB", done / 1073741824.0, size / 1073741824.0);
+    else swprintf(buf, 48, L"%u of %u MB", (unsigned)(done >> 20), (unsigned)(size >> 20));
+    return buf;
+}
+
+std::wstring TimeLeft(int seconds) {
+    if (seconds < 0) return {};
+    if (seconds < 50) return L"less than a minute left";
+    const int m = (seconds + 59) / 60;
+    if (m < 60) return std::to_wstring(m) + L" min left";
+    return std::to_wstring(m / 60) + L" h " + std::to_wstring(m % 60) + L" min left";
+}
+
+struct OfferLook {
+    std::wstring info, status;
+    COLORREF color = kMuted;
+    bool bar = false, small = false;
+};
+OfferLook LookOf(const download::Item& it) {
+    using download::State;
+    OfferLook l;
+    const std::wstring pct = std::to_wstring(it.percent) + L"%";
+    const bool begun = it.state != State::Available && it.state != State::Waiting && it.done;
+    l.info = begun ? AmountText(it.done, it.size) : SizeText(it.size);
+    l.bar = begun;
+    switch (it.state) {
+        case State::Available: break;  // the button says it
+        case State::Waiting: l.status = it.text.empty() ? L"Waiting" : L"Waiting for " + W(it.text); break;
+        case State::Loading: {
+            const std::wstring left = TimeLeft(it.secondsLeft);
+            l.status = pct + (left.empty() ? L"" : L"  \x00B7  " + left);
+            l.color = kAmber;
+            break;
+        }
+        case State::Offline: l.status = L"No connection: goes on by itself", l.color = kAmber; break;
+        case State::Paused: l.status = L"Paused at " + pct; break;
+        case State::Checking: l.status = L"Checking the files... " + pct, l.color = kAmber; break;
+        case State::Placed: l.status = L"Almost ready...", l.color = kAmber; break;
+        case State::Failed: l.status = W(it.text), l.color = kRed, l.small = true, l.bar = false; break;
+    }
+    return l;
+}
+
+void OfferButtons(HDC dc, const download::Item& it, const RECT& r) {
+    using download::State;
+    const int arg = OfferArg(it.id), w = (r.right - r.left) * 3 / 5;
+    const RECT left = Rc(r.left, r.top, r.left + w, r.bottom), rest = Rc(left.right + S(6), r.top, r.right, r.bottom);
+    switch (it.state) {
+        case State::Available: Button(dc, r, L"DOWNLOAD", false, kDlGet, arg); return;
+        case State::Placed: return;
+        case State::Waiting:
+        case State::Checking: Button(dc, r, L"CANCEL", false, kDlCancel, arg); return;
+        case State::Loading:
+        case State::Offline: Button(dc, left, L"PAUSE", false, kDlPause, arg); break;
+        case State::Paused: Button(dc, left, L"RESUME", true, kDlGet, arg); break;
+        case State::Failed: Button(dc, left, L"TRY AGAIN", false, kDlGet, arg); break;
+    }
+    Button(dc, rest, L"CANCEL", false, kDlCancel, arg);
+}
+
+void ProgressBar(HDC dc, const RECT& r, int percent) {
+    Fill(dc, r, kEdit);
+    Fill(dc, Rc(r.left, r.top, r.left + (int)((long long)(r.right - r.left) * std::min(100, percent) / 100), r.bottom), kAccent);
+}
+
+// The same card (or row in List) as an installed game has.
+void PaintOffer(HDC dc, const download::Item& it, const RECT& r) {
+    const OfferLook l = LookOf(it);
+    Round(dc, r, kPanel, kPanel, 10);
+    int x = r.left + S(14), right = r.right - S(14), y = r.top + S(12);
+    if (g_gamesList) {
+        const int btnW = std::min(right - x, S(300)), bh = S(34), by = r.top + ((r.bottom - r.top) - bh) / 2;
+        const int textRight = right - btnW - S(16);
+        Text(dc, it.name, Rc(x, r.top + S(8), textRight, r.top + S(32)), g_fCard, kText,
+             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        Text(dc, l.info, Rc(x, r.top + S(34), textRight, r.top + S(52)), g_fSmall, kMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        Text(dc, l.status, Rc(x, r.top + S(54), textRight, r.top + S(72)), g_fSmall, l.color, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        if (l.bar) ProgressBar(dc, Rc(x + S(220), r.top + S(61), std::max(x + S(220), textRight), r.top + S(65)), it.percent);
+        OfferButtons(dc, it, Rc(right - btnW, by, right, by + bh));
+        return;
+    }
+    Text(dc, it.name, Rc(x, y, right, y + S(24)), g_fCard, kText);
+    y += S(26);
+    Text(dc, l.info, Rc(x, y, right, y + S(18)), g_fSmall, kMuted);
+    y += S(24);
+    if (l.small) Text(dc, l.status, Rc(x, y, right, y + S(52)), g_fSmall, l.color, DT_LEFT | DT_WORDBREAK);
+    else Text(dc, l.status, Rc(x, y, right, y + S(20)), g_fBody, l.color);
+    if (l.bar) ProgressBar(dc, Rc(x, y + S(30), right, y + S(34)), it.percent);
+    const int by = r.bottom - S(12) - S(36);
+    OfferButtons(dc, it, Rc(x, by, right, by + S(36)));
+}
+
+// The one place on GAMES where a link is entered: a small text link. It goes once a link is saved (SETTINGS has it then),
+// and comes back when that link stops working. right: the text ends here (at the bottom), else it starts at x.
+int PaintLinkEntry(HDC dc, int x, int y, int right = 0) {
+    const download::ListState st = download::List();
+    std::wstring t;
+    COLORREF c = kMuted;
+    if (st == download::ListState::None) t = L"Add a private download link";
+    else if (st == download::ListState::Refused || st == download::ListState::Bad)
+        t = L"Your download link does not work any more: replace it", c = kAmber;
+    else if (st == download::ListState::Offline) t = L"Downloads: no connection";
+    else return right;
+    const bool action = st != download::ListState::Offline;
+    HFONT f = action ? g_fSmallU : g_fSmall;
+    const int w = TextWidth(dc, t, f);
+    if (right) x = right - w;
+    const RECT r = Rc(x, y, x + w + S(2), y + S(20));
+    Text(dc, t, r, f, c, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    if (action) AddHit(Rc(r.left - S(4), r.top - S(2), r.right + S(4), r.bottom + S(2)), kLinkEdit);
+    return x;
+}
+
 void PaintGames(HDC dc, const RECT& cr) {
+    const int count = (int)(g_games.size() + g_offers.size());
     int pad = S(20), gap = g_gamesList ? S(6) : S(14), ch = g_gamesList ? S(78) : S(176);
     const int first = Top() + S(36);  // below the CHECK FOR UPDATES row
     auto columnsFor = [&](int right, int* cols, int* cw) {
@@ -1741,16 +1931,16 @@ void PaintGames(HDC dc, const RECT& cr) {
     int cols = 1, cw = 0, rows = 0;
     int contentRight = cr.right - pad;
     columnsFor(contentRight, &cols, &cw);
-    rows = ((int)g_games.size() + cols - 1) / cols;
+    rows = (count + cols - 1) / cols;
     int maxScroll = std::max(0, first + rows * (ch + gap) + S(32) - (int)cr.bottom);
-    const bool bar = !g_games.empty() && maxScroll > 0;
+    const bool bar = count && maxScroll > 0;
     int sbLeft = 0, sbRight = 0;
     if (bar) {
         sbRight = cr.right - S(10);
         sbLeft = sbRight - S(12);
         contentRight = sbLeft - S(8);  // keep the cards clear of the bar
         columnsFor(contentRight, &cols, &cw);
-        rows = ((int)g_games.size() + cols - 1) / cols;
+        rows = (count + cols - 1) / cols;
         maxScroll = std::max(0, first + rows * (ch + gap) + S(32) - (int)cr.bottom);
     }
     g_gamesScrollMax = maxScroll;
@@ -1772,28 +1962,45 @@ void PaintGames(HDC dc, const RECT& cr) {
         Round(dc, g_gamesThumb, kAccent, kAccent, 6);
     }
     int top = first - g_scroll;
-    if (g_games.empty()) {
+    if (!count) {
         top = Top();
         g_gamesScrollMax = 0;
         g_scroll = 0;
+        if (download::HasLink()) {  // the games come from there: nothing to make or to open
+            const download::ListState st = download::List();
+            Text(dc, st == download::ListState::Asking    ? L"Looking for your games..."
+                     : st == download::ListState::Offline ? L"No connection: TwoFly tries again by itself."
+                     : st == download::ListState::Ok      ? L"There is nothing to download now."
+                                                          : L"No games yet.",
+                 Rc(pad, top, cr.right - pad, top + S(30)), g_fCard, kText);
+            if (st == download::ListState::Refused || st == download::ListState::Bad) PaintLinkEntry(dc, pad, top + S(36));
+            return;
+        }
         Text(dc, L"No games yet: put your own games in a Games folder next to TwoFly.",
              Rc(pad, top, cr.right - pad, top + S(30)), g_fCard, kText);
         Button(dc, Rc(pad, top + S(42), pad + S(260), top + S(82)), L"OPEN GAMES FOLDER", true, kOpenGames);
         Text(dc, g_folder + L"\\Games", Rc(pad, top + S(92), cr.right - pad, top + S(114)), g_fSmall, kMuted,
              DT_LEFT | DT_SINGLELINE | DT_PATH_ELLIPSIS);
+        PaintLinkEntry(dc, pad, top + S(124));
         return;
+    }
+    auto cell = [&](int i) {
+        const int l = pad + i % cols * (cw + gap), t = top + i / cols * (ch + gap);
+        return Rc(l, t, l + cw, t + ch);
+    };
+    for (size_t k = 0; k < g_offers.size(); ++k) {
+        const RECT r = cell((int)(g_games.size() + k));
+        if (r.bottom >= S(66) && r.top <= cr.bottom) PaintOffer(dc, g_offers[k], r);
     }
     for (size_t i = 0; i < g_games.size(); ++i) {
         const auto& g = g_games[i];
-        int col = (int)i % cols, row = (int)i / cols;
-        RECT r = Rc(pad + col * (cw + gap), top + row * (ch + gap), pad + col * (cw + gap) + cw,
-                    top + row * (ch + gap) + ch);
+        RECT r = cell((int)i);
         if (g_gamesList) {
             PaintGameRow(dc, (int)i, r);
             continue;
         }
         if (r.bottom < S(66) || r.top > cr.bottom) continue;
-        const bool news = games::Outdated(g) && !g_gameUpdating.count((int)i);  // stands out, but stays where it is
+        const bool news = games::Outdated(g) && !g_gameUpdating.count((int)i) && !IsSettling(g);  // stands out, but stays where it is
         Round(dc, r, news ? kAmber : kPanel, news ? kAmber : kPanel, 10);
         if (news) Round(dc, Rc(r.left + S(2), r.top + S(2), r.right - S(2), r.bottom - S(2)), kPanel, kPanel, 8);
         int x = r.left + S(14), y = r.top + S(12), right = r.right - S(14);
@@ -1812,41 +2019,11 @@ void PaintGames(HDC dc, const RECT& cr) {
         if (!g.latestVersion.empty()) ver += (ver.empty() ? L"" : L"  ·  ") + (L"newest v" + W(g.latestVersion));
         VersionLine(dc, (int)i, ver, x, y, right);
         y += S(20);
-        std::wstring st;
         COLORREF sc = kMuted;
-        bool pending = g.localVersion.empty() && g.latestVersion.empty() && !g.checked;
-        bool updating = g_gameUpdating.count((int)i) > 0;
-        auto failed = g_gameUpdErr.find((int)i);
         HFONT stFont = g_fBody;
-        if (g.cloudOnly) {
-            st = L"Not downloaded from OneDrive yet";
-        } else if (g.partsOnline && !updating) {
-            st = L"Game data not downloaded from OneDrive yet";
-        } else if (updating) {
-            st = L"Updating... " + std::to_wstring(g_gameUpdating[(int)i]) + L"%";
-            sc = kAmber;
-        } else if (failed != g_gameUpdErr.end()) {
-            st = L"Update failed: " + W(failed->second);
-            sc = kRed;
-            stFont = g_fSmall;
-        } else if (pending) {
-            st = L"Getting the version...";
-        } else if (games::Outdated(g) && !g.updateBlock.empty()) {
-            // a block that is a whole sentence (e.g. the full FIFA build) is shown as it is
-            st = isupper((unsigned char)g.updateBlock[0]) ? W(g.updateBlock) : L"Update: " + W(g.updateBlock);
-            sc = kAmber;
-            stFont = g_fSmall;
-        } else if (UpdateReady(g)) {
-            st = L"Update ready: press UPDATE";
-            sc = kAmber;
-        } else if (!g.localVersion.empty() && !g.latestVersion.empty()) {
-            st = L"Up to date";
-            sc = kGreen;
-        } else if (!g.profile) {
-            st = L"Unknown game: start only";
-        } else {
-            st = g.noRelease ? L"No release to compare with yet" : g.localVersion.empty() ? L"Installed version unknown" : L"Newest version unknown";
-        }
+        const std::wstring st = GameStatus((int)i, sc, stFont);
+        const bool updating = g_gameUpdating.count((int)i) > 0, settling = IsSettling(g);
+        auto failed = g_gameUpdErr.find((int)i);
         Text(dc, st, Rc(x, y, right, y + S(20)), stFont, sc);
         y += S(22);
         int open = 0;
@@ -1862,14 +2039,14 @@ void PaintGames(HDC dc, const RECT& cr) {
         int by = r.bottom - S(12) - S(36);
         if (g.profile) {
             bool retry = failed != g_gameUpdErr.end() && !updating && !g.cloudOnly;
-            bool upd = (UpdateReady(g) && !updating) || retry;
+            bool upd = ((WantsUpdate(g) && !updating) || retry) && !settling;
             int wAll = right - x;
             const bool second = g.profile->secondLabel != nullptr;
             int wPlay = !upd ? (second ? wAll * 3 / 5 : wAll) : !second ? wAll * 3 / 5 : retry ? wAll / 3 : wAll * 2 / 5;
             int wUpd = !upd ? 0 : !second ? wAll - wPlay : retry ? wAll * 2 / 5 : wAll * 3 / 10;  // no second button: up to the edge
             const wchar_t* play = g.profile->playLabel ? g.profile->playLabel : L"PLAY";
             if (g.profile->playShort && TextWidth(dc, play, g_fButton) > wPlay - S(12)) play = g.profile->playShort;
-            Button(dc, Rc(x, by, x + wPlay, by + S(36)), play, true, kPlay, (int)i);
+            Button(dc, Rc(x, by, x + wPlay, by + S(36)), play, true, kPlay, (int)i, nullptr, !settling);
             int bx = x + wPlay + S(6);
             if (upd) {
                 Button(dc, Rc(bx, by, bx + wUpd - S(6), by + S(36)), retry ? L"Try again" : L"UPDATE", false,
@@ -1877,7 +2054,7 @@ void PaintGames(HDC dc, const RECT& cr) {
                 bx += wUpd;
             }
             if (second)
-                Button(dc, Rc(bx, by, right, by + S(36)), g.profile->secondLabel, false, kSettingsGame, (int)i, g_fBody);
+                Button(dc, Rc(bx, by, right, by + S(36)), g.profile->secondLabel, false, kSettingsGame, (int)i, g_fBody, !settling);
         } else {
             Button(dc, Rc(x, by, right, by + S(36)), L"START", true, kSettingsGame, (int)i);
         }
@@ -2678,7 +2855,19 @@ void PaintSettings(HDC dc, const RECT& cr) {
     // Logs
     y += S(112);
     Text(dc, L"LOGS", Rc(pad, y, r, y + S(18)), g_fSmall, kAccent);
-    Text(dc, L"Log folder: " + util::LogDir(), Rc(pad, y + S(22), r, y + S(46)), g_fBody, kText, DT_LEFT | DT_SINGLELINE | DT_PATH_ELLIPSIS);
+    const bool link = download::HasLink();
+    const int lx = std::max(pad + S(440), (int)cr.right / 2);  // the private download link, only when there is one
+    Text(dc, L"Log folder: " + util::LogDir(), Rc(pad, y + S(22), link ? lx - S(20) : r, y + S(46)), g_fBody, kText,
+         DT_LEFT | DT_SINGLELINE | DT_PATH_ELLIPSIS);
+    if (link) {
+        const auto st = download::List();
+        const bool broken = st == download::ListState::Refused || st == download::ListState::Bad;
+        Text(dc, L"PRIVATE DOWNLOAD LINK", Rc(lx, y, r, y + S(18)), g_fSmall, kAccent);
+        Text(dc, broken ? L"The saved link does not work any more." : L"A link is saved on this PC.", Rc(lx, y + S(22), r, y + S(46)),
+             g_fBody, broken ? kAmber : kText);
+        Button(dc, Rc(lx, y + S(52), lx + S(130), y + S(88)), L"Replace...", false, kLinkEdit, 0, g_fBody);
+        Button(dc, Rc(lx + S(138), y + S(52), lx + S(268), y + S(88)), L"Remove", false, kLinkRemove, 0, g_fBody);
+    }
     Button(dc, Rc(pad, y + S(52), pad + S(130), y + S(88)), L"Change...", false, kLogPick, 0, g_fBody);
     Button(dc, Rc(pad + S(138), y + S(52), pad + S(268), y + S(88)), L"Default", false, kLogDefault, 0, g_fBody);
     Button(dc, Rc(pad + S(276), y + S(52), pad + S(406), y + S(88)), L"Open logs", false, kLogOpen, 0, g_fBody);
@@ -2969,6 +3158,108 @@ bool AskText(int mode, const std::wstring& title, const std::wstring& label, std
     return st.button != IDCANCEL;
 }
 
+// The link of a private download: one field to paste it in. It is tried first (on a thread) and saved only when it works.
+// Closes when it did. TWOFLY_TEST_LINKDIALOG=<link> pastes that and presses Add, "open" only opens it.
+HWND g_readDlg;  // the open ReadDialog or LinkDialog, for screenshots
+
+struct LinkTry {
+    download::Link link;
+    std::vector<download::Spec> list;
+};
+void LinkDialog() {
+    const bool test = Env(L"TWOFLY_TESTMODE") == L"1";
+    RegisterDlg();
+    DlgState st;
+    g_dlg = &st;
+    RECT wr, cr;
+    GetWindowRect(g_wnd, &wr);
+    const int w = S(480), hgt = S(196);
+    HWND d = CreateWindowExW(WS_EX_DLGMODALFRAME, L"TwoFlyDlg", L"Private download link", WS_POPUP | WS_CAPTION | WS_SYSMENU,
+                             (wr.left + wr.right - w) / 2, (wr.top + wr.bottom - hgt) / 2, w, hgt, g_wnd, nullptr, g_inst, nullptr);
+    GetClientRect(d, &cr);
+    auto make = [&](const wchar_t* cls, const wchar_t* t, DWORD style, int x, int y, int cw, int ch, int id) {
+        HWND c = CreateWindowExW(0, cls, t, WS_CHILD | WS_VISIBLE | style, x, y, cw, ch, d, (HMENU)(INT_PTR)id, g_inst, nullptr);
+        SendMessageW(c, WM_SETFONT, (WPARAM)g_fBody, TRUE);
+        return c;
+    };
+    const int pad = S(16), inner = cr.right - 2 * pad, bw = S(110), bh = S(30), by = cr.bottom - pad - bh;
+    make(L"STATIC", L"Paste the link you were given:", 0, pad, S(14), inner, S(20), -1);
+    st.edit = make(L"EDIT", L"", WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL, pad, S(38), inner, S(26), 11);
+    SendMessageW(st.edit, EM_LIMITTEXT, 1000, 0);
+    HWND say = make(L"STATIC", L"", 0, pad, S(74), inner, S(20), -1);
+    HWND add = make(L"BUTTON", L"Add", BS_DEFPUSHBUTTON | WS_TABSTOP, pad, by, bw, bh, IDOK);
+    make(L"BUTTON", L"Cancel", WS_TABSTOP, cr.right - pad - bw, by, bw, bh, IDCANCEL);
+    ShowWindow(d, test ? SW_SHOWNOACTIVATE : SW_SHOW);
+    if (test) SetWindowPos(d, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    else SetFocus(st.edit);
+    EnableWindow(g_wnd, FALSE);
+    g_readDlg = d;
+    if (test) {
+        const std::wstring paste = Env(L"TWOFLY_TEST_LINKDIALOG");
+        if (!paste.empty() && paste != L"open") {
+            SetWindowTextW(st.edit, paste.c_str());
+            PostMessageW(d, WM_COMMAND, IDOK, 0);
+        }
+    }
+    auto tries = std::make_shared<LinkTry>();
+    auto tell = [&](const wchar_t* text) {
+        SetWindowTextW(say, text);
+        if (test) util::Log("link dialog: " + util::N(text));
+    };
+    bool busy = false, quit = false;
+    MSG m;
+    for (;;) {
+        if (GetMessageW(&m, nullptr, 0, 0) <= 0) {  // TwoFly itself closes
+            quit = true;
+            break;
+        }
+        if (m.hwnd == d && m.message == WM_LINKTRIED) {
+            busy = false;
+            EnableWindow(add, TRUE);
+            SendMessageW(st.edit, EM_SETREADONLY, FALSE, 0);
+            const auto a = (download::Answer)m.wParam;
+            if (a == download::Answer::Ok) {
+                download::SetLink(tries->link, tries->list);
+                if (test) util::Log("link dialog: added");
+                break;
+            }
+            tell(a == download::Answer::Refused   ? L"This link does not work. Ask for a new one."
+                 : a == download::Answer::Offline ? L"No connection. Check your internet and try again."
+                                                  : L"This TwoFly cannot use that link.");
+            if (!test) SetFocus(st.edit);
+            continue;
+        }
+        if (!IsDialogMessageW(d, &m)) {  // Enter = Add, Esc = Cancel
+            TranslateMessage(&m);
+            DispatchMessageW(&m);
+        }
+        if (!st.done) continue;
+        if (st.button != IDOK) break;
+        st.done = false;
+        if (busy) continue;
+        if (!download::ParseLink(util::N(st.text), &tries->link)) {
+            tell(L"That is not a download link.");
+            continue;
+        }
+        busy = true;
+        EnableWindow(add, FALSE);
+        SendMessageW(st.edit, EM_SETREADONLY, TRUE, 0);
+        tell(L"Trying the link...");
+        std::thread([tries, d, link = tries->link] {  // the dialog may be gone when the answer comes: then nothing happens
+            std::vector<download::Spec> list;
+            const download::Answer a = download::FetchList(link, &list);
+            tries->list = std::move(list);
+            PostMessageW(d, WM_LINKTRIED, (WPARAM)a, 0);
+        }).detach();
+    }
+    g_readDlg = nullptr;
+    g_dlg = nullptr;
+    if (quit) return PostQuitMessage(0);
+    EnableWindow(g_wnd, TRUE);
+    DestroyWindow(d);
+    if (!test) SetForegroundWindow(g_wnd);
+}
+
 void AddressDialog() {
     std::string game;
     std::wstring text;
@@ -3087,6 +3378,7 @@ void UpdateGame(int index) {
     if (g_gameUpdating.count(index)) return;
     const auto& g = g_games[index];
     if (StillOpen(index)) return;
+    g_notUpdated.erase(Key(g.exe));
     g_gameUpdErr.erase(index);
     g_gameOp[index] = kUpdateGame;
     g_status = util::N(g.name) + ": updating";
@@ -3094,9 +3386,61 @@ void UpdateGame(int index) {
     RunOnCard(index, gameupdate::Run);
 }
 
-// ---------------------------------------------------------------- INSTALL MOD and REMOVE MOD (modfolder.cpp)
+// The update after a download is over: PLAY now. Without a connection or when it failed the game is as playable as it was
+// downloaded, so that is no error: UPDATE is on the card.
+void Settled(int index, bool ok, const std::string& how) {
+    const games::Game& g = g_games[index];
+    const std::wstring key = Key(g.exe);
+    const std::string name = util::N(g.name);
+    download::Forget(g_settling[key].id);
+    g_settling.erase(key);
+    if (!ok) g_notUpdated.insert(key);
+    g_status = name + (ok ? " is ready to play" : " is ready to play. Its update did not work yet: press UPDATE to try again");
+    util::Log("download: " + name + " is ready to play, " + how);
+}
 
-HWND g_readDlg;  // the open ReadDialog, for screenshots
+// The folder for downloads is watched like the games folder, from when it is there.
+void WatchDownloads() {
+    static bool watching = false;
+    const std::wstring dir = games::DownloadFolder();
+    if (watching || dir.empty() || Env(L"TWOFLY_NOWATCH") == L"1" || GetFileAttributesW(dir.c_str()) == INVALID_FILE_ATTRIBUTES) return;
+    watching = true;
+    rescan::Watch(dir, g_wnd, WM_FOLDER);
+}
+
+// Private downloads: a game whose files are in place gets into the list of games, then its versions are read, then its
+// own UPDATE runs (hidden, the game is not started), and then it is ready.
+void AfterDownloads() {
+    for (const auto& it : download::Items()) {
+        if (it.state != download::State::Placed) continue;
+        const std::wstring key = Key(it.exe);
+        if (!g_settling.count(key)) {
+            g_settling[key].id = it.id;
+            WatchDownloads();
+            Rescan(false);
+        }
+        const int i = IndexOfExe(it.exe);
+        if (i < 0) {
+            if (GetFileAttributesW(it.exe.c_str()) != INVALID_FILE_ATTRIBUTES) continue;  // the scan is on its way
+            g_settling.erase(key);  // it was taken away again
+            download::Forget(it.id);
+            continue;
+        }
+        const games::Game& g = g_games[i];
+        if (g_settling[key].updating || !g.checked) continue;
+        const bool current = !g.localVersion.empty() && !g.latestVersion.empty() && !games::Outdated(g);
+        if (current) Settled(i, true, "it is the newest version");
+        else if (!games::CanPlayOnline(g) || !g.updateBlock.empty() || g.noRelease) Settled(i, true, "TwoFly has no update for it");
+        else {
+            g_settling[key].updating = true;
+            UpdateGame(i);
+            if (!g_gameUpdating.count(i)) Settled(i, false, "its update could not start");
+        }
+        InvalidateRect(g_wnd, nullptr, FALSE);
+    }
+}
+
+// ---------------------------------------------------------------- INSTALL MOD and REMOVE MOD (modfolder.cpp)
 
 // A text to read before anything happens, perhaps with a checkbox. yes empty: only a Close button.
 // reader: there is nothing to decide, only to read: Close instead of Cancel, and the keys scroll the text.
@@ -3356,6 +3700,8 @@ void ApplyScan() {
     // Nothing tells TwoFly that a game it did not start has closed: look again while one runs.
     const bool running = std::any_of(g_games.begin(), g_games.end(), [](const games::Game& g) { return g.running; });
     if (r.again || running) SetTimer(g_wnd, kTimerFolder, r.again ? 3000 : 6000, nullptr);
+    RefreshOffers();
+    AfterDownloads();
     InvalidateRect(g_wnd, nullptr, FALSE);
 }
 
@@ -3379,7 +3725,10 @@ void Paint(HDC dc, const RECT& cr) {
         else if (!g_updateMsg.empty()) foot += L"  ·  " + W(g_updateMsg);
         if (!g_status.empty()) foot = W(g_status);
         if (g_screen == kGames) Fill(dc, Rc(0, cr.bottom - S(32), cr.right, cr.bottom), kBg);  // cards scroll under it
-        Text(dc, foot, Rc(S(20), cr.bottom - S(28), cr.right - S(20), cr.bottom - S(6)), g_fSmall, kMuted,
+        int right = cr.right - S(20);
+        if (g_screen == kGames && !(g_games.empty() && g_offers.empty()))
+            right = PaintLinkEntry(dc, 0, cr.bottom - S(27), right) - S(16);
+        Text(dc, foot, Rc(S(20), cr.bottom - S(28), right, cr.bottom - S(6)), g_fSmall, kMuted,
              DT_LEFT | DT_VCENTER | DT_SINGLELINE);
     }
     if (g_screen == kSettings || g_screen == kMac)
@@ -3601,6 +3950,33 @@ void DoAction(const Hit& h, bool dbl) {
             }
             break;
         case kSend: SendFeedback(); break;
+        case kDlGet:
+        case kDlPause:
+        case kDlCancel: {
+            const std::string id = g_offerIds[h.arg];
+            g_status.clear();
+            if (h.action == kDlGet && !download::Get(id)) g_status = "Another TwoFly window is downloading already";
+            if (h.action == kDlPause) download::Pause(id);
+            if (h.action == kDlCancel) {
+                auto it = std::find_if(g_offers.begin(), g_offers.end(), [&](const download::Item& x) { return x.id == id; });
+                const bool ask = it != g_offers.end() && it->done > 0 && Env(L"TWOFLY_TESTMODE") != L"1";
+                if (!ask || AskYesNo(L"Stop downloading " + it->name + L"?\n\nWhat is here already (" + SizeText(it->done) +
+                                         L") will be deleted.", L"TwoFly", MB_ICONQUESTION))
+                    download::Cancel(id);
+            }
+            RefreshOffers();
+            break;
+        }
+        case kLinkEdit:
+            LinkDialog();
+            RefreshOffers();
+            break;
+        case kLinkRemove:
+            if (!download::Unfinished() || Env(L"TWOFLY_TESTMODE") == L"1" ||
+                AskYesNo(L"Remove the download link?\n\nDownloads that are not finished will be deleted.", L"TwoFly", MB_ICONQUESTION))
+                download::RemoveLink();
+            RefreshOffers();
+            break;
         default: break;
     }
     InvalidateRect(g_wnd, nullptr, FALSE);
@@ -3665,6 +4041,20 @@ void SaveScreenshot(const std::wstring& path, HWND dialog = nullptr) {
         const std::string note = MacReminder();
         if (!note.empty()) list += "reminder|" + note + "\n";
         util::WriteFile(path + L".txt", list);
+    }
+    if (g_screen == kGames && !dialog && download::HasLink()) {  // the cards as text, for tools\\test-download.ps1
+        std::string dump;
+        for (size_t i = 0; i < g_games.size(); ++i) {
+            COLORREF c;
+            HFONT f;
+            dump += "game|" + util::N(g_games[i].name) + "|" + util::N(GameStatus((int)i, c, f)) + "|" +
+                    (IsSettling(g_games[i]) ? "wait" : "play") + (WantsUpdate(g_games[i]) && !IsSettling(g_games[i]) ? "+update" : "") + "\n";
+        }
+        for (const auto& it : g_offers) {
+            const OfferLook l = LookOf(it);
+            dump += "offer|" + it.id + "|" + util::N(it.name) + "|" + util::N(l.info) + "|" + util::N(l.status) + "\n";
+        }
+        util::WriteFile(path + L".txt", dump + "status|" + g_status + "\n");
     }
     if (g_macOn && !dialog && (g_screen == kHost || g_screen == kGames)) {  // CI on the Mac reads these
         const std::string note = g_screen == kHost ? MacReminder() : std::string();  // never on GAMES
@@ -3732,6 +4122,33 @@ void FillSettingsGames() {
             g_sGameIndex.push_back((int)i);
         }
     SendMessageW(g_sGame, CB_SETCURSEL, 0, 0);
+}
+
+// Background tests (TWOFLY_TESTMODE=1): TWOFLY_TEST_DOWNLOAD=<step>;<step>... presses the buttons of the download cards,
+// one after the other: get:<id> (once it is offered), pause:<id>@<percent>, resume:<id>, cancel:<id>@<percent>, and
+// removelink. TWOFLY_TEST_LINKDIALOG opens the link dialog (LinkDialog).
+void TestDownloads() {
+    static size_t next = 0;
+    static bool dialog = false;
+    if (!dialog) {
+        dialog = true;
+        if (!Env(L"TWOFLY_TEST_LINKDIALOG").empty()) return DoAction(Hit{{}, kLinkEdit, 0}, false);
+    }
+    const auto steps = Split(util::N(Env(L"TWOFLY_TEST_DOWNLOAD")), ';');
+    if (next >= steps.size() || steps[next].empty()) return (void)KillTimer(g_wnd, kTimerTestDownload);
+    const auto step = Split(steps[next], ':');
+    if (step[0] == "removelink") return ++next, DoAction(Hit{{}, kLinkRemove, 0}, false);
+    if (step.size() < 2) return;
+    const auto at = Split(step[1], '@');
+    for (const auto& it : g_offers) {
+        using download::State;
+        if (it.id != at[0] || (at.size() > 1 && it.percent < std::atoi(at[1].c_str()))) continue;
+        const bool loading = it.state == State::Loading || it.state == State::Offline;
+        if (step[0] == "get" ? it.state != State::Available : step[0] == "resume" ? it.state != State::Paused : !loading) continue;
+        ++next;
+        util::Log("test: " + steps[next - 1]);
+        return DoAction(Hit{{}, step[0] == "pause" ? kDlPause : step[0] == "cancel" ? kDlCancel : kDlGet, OfferArg(it.id)}, false);
+    }
 }
 
 LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
@@ -3997,6 +4414,7 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                                                            : std::string(", game folder: ") + games::PlainName(n.plain) +
                                                                  (n.note.empty() ? "" : " (" + n.note + ")")));
             }
+            AfterDownloads();
             if (g_checkingOne.erase(n.exe)) {
                 g_status = i >= 0 && !v->skipped ? CheckOneResult(g_games[i], v->answer)
                                                  : util::N(n.name) + " is busy: check again when it is done";
@@ -4024,6 +4442,15 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             InvalidateRect(h, nullptr, FALSE);
             return 0;
         }
+        case WM_DOWNLOAD:
+            RefreshOffers();
+            AfterDownloads();
+            if (download::Active()) SetTimer(h, kTimerDownload, 500, nullptr);
+            else KillTimer(h, kTimerDownload);
+            if (download::List() == download::ListState::Offline) SetTimer(h, kTimerList, 30000, nullptr);
+            else KillTimer(h, kTimerList);
+            InvalidateRect(h, nullptr, FALSE);
+            return 0;
         case WM_MACDONE:
             MacFinished((MacResult*)lp);
             return 0;
@@ -4090,9 +4517,13 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                     InvalidateRect(h, nullptr, FALSE);
                     return 0;
                 }
-                if (u->ok) g_gameUpdErr.erase(i);
-                else g_gameUpdErr[i] = u->msg;
-                g_status = util::N(g.name) + (u->ok ? ": " : ": update failed, ") + u->msg;
+                if (IsSettling(g)) {
+                    Settled(i, u->ok, (u->ok ? "update: " : "update failed: ") + u->msg);
+                } else {
+                    if (u->ok) g_gameUpdErr.erase(i);
+                    else g_gameUpdErr[i] = u->msg;
+                    g_status = util::N(g.name) + (u->ok ? ": " : ": update failed, ") + u->msg;
+                }
                 WIN32_FILE_ATTRIBUTE_DATA fa;
                 if (GetFileAttributesExW(g.exe.c_str(), GetFileExInfoStandard, &fa))
                     g.size = ((unsigned long long)fa.nFileSizeHigh << 32) | fa.nFileSizeLow;
@@ -4226,6 +4657,12 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             if (wp == kTimerFps && g_showFps) fps::Tick(RunRoots());
             if (wp == kTimerHourly) Rescan(true);
             if (wp == kTimerMac) MacTick();
+            if (wp == kTimerDownload) {
+                RefreshOffers();
+                if (g_screen == kGames) InvalidateRect(h, nullptr, FALSE);
+            }
+            if (wp == kTimerList) download::Refresh();
+            if (wp == kTimerTestDownload) TestDownloads();
             if (wp == kTimerMacTest) {  // TWOFLY_MAC_TEST_ACTION=[!]<install|undo|keep|refresh> [item], once
                 KillTimer(h, kTimerMacTest);
                 std::string a = util::N(Env(L"TWOFLY_MAC_TEST_ACTION"));
@@ -4350,7 +4787,8 @@ int ModTest(const std::string& what, const std::wstring& part) {
     for (games::Game& g : games::Scan(Env(L"TWOFLY_GAMES_DIR"))) {
         if (!part.empty() && StrStrIW(g.exe.c_str(), part.c_str()) == nullptr) continue;
         games::ReadVersions(g);
-        line(L"card\t" + g.name + L"\t" + W(games::PlainName(g.plain)) + L"\t" + g.exe.substr(Env(L"TWOFLY_GAMES_DIR").size()) +
+        const std::wstring dir = Env(L"TWOFLY_GAMES_DIR");  // the exe may be in the folder for downloads: then the whole path
+        line(L"card\t" + g.name + L"\t" + W(games::PlainName(g.plain)) + L"\t" + (g.exe.compare(0, dir.size(), dir) ? g.exe : g.exe.substr(dir.size())) +
              L"\tlocal=" + W(g.localVersion) + L"\tnewest=" + W(g.latestVersion) + L"\tblock=" + W(g.updateBlock) + L"\tnote=" +
              W(g.note) + (g.running ? L"\trunning" : L""));
         if (what == "scan") {
@@ -4425,6 +4863,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
         return ModTest(util::N(argv[2]), argc > 3 ? argv[3] : L"");
     // Test of the feedback request without UI and without sending: only with TWOFLY_FEEDBACK_DRYRUN=1.
     if (argc >= 2 && std::wstring(argv[1]) == L"--feedback-dryrun" && Env(L"TWOFLY_FEEDBACK_DRYRUN") == L"1") {
+        download::HideSavedLink();
         auto files = feedback::CollectLogs({util::LogDir()});
         std::wstring zip = util::DataDir() + L"\\cache\\feedback-logs.zip";
         std::string err;
@@ -4439,6 +4878,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
                   " synced=" + (cloud::Synced(exe) ? "1" : "0"));
         return 0;
     }
+    download::HideSavedLink();
     g_inst = inst;
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     util::Log(std::string("start, version ") + TWOFLY_VERSION);
@@ -4481,6 +4921,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
 
     LoadGames();
     FillSettingsGames();
+    download::Start(g_wnd, WM_DOWNLOAD, g_folder);
+    RefreshOffers();
+    AfterDownloads();
+    if (Env(L"TWOFLY_TESTMODE") == L"1" && !(Env(L"TWOFLY_TEST_DOWNLOAD") + Env(L"TWOFLY_TEST_LINKDIALOG")).empty())
+        SetTimer(g_wnd, kTimerTestDownload, 250, nullptr);
     g_macOn = mac::Enabled();
     if (g_macOn) {  // the MAC tab: look at the helper's status now and every 2 s (two small files)
         g_mac = mac::Load();
@@ -4496,6 +4941,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     if (Env(L"TWOFLY_NOWATCH") != L"1") {
         g_lastRescan = GetTickCount64();
         rescan::Watch(g_folder, g_wnd, WM_FOLDER);
+        WatchDownloads();
     }
     StartSteam();
     StartUpdate(false);  // on a thread: the splash shows at once
@@ -4556,6 +5002,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
         TranslateMessage(&m);
         DispatchMessageW(&m);
     }
+    download::Stop();
     CoUninitialize();
     return 0;
 }

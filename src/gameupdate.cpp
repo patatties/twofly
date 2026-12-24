@@ -15,10 +15,8 @@
 #include "gameupdate.h"
 
 #include <windows.h>
-#include <bcrypt.h>
 #include <shlobj.h>
 #include <tlhelp32.h>
-#include <winhttp.h>
 
 #include <algorithm>
 #include <cstdint>
@@ -34,6 +32,7 @@
 #include "gamesmac.h"
 #include "json.h"
 #include "modfolder.h"
+#include "net.h"
 #include "running.h"
 #include "util.h"
 
@@ -238,42 +237,9 @@ bool CloudOnly(const std::wstring& path) {
 
 // ---------------------------------------------------------------- SHA-256
 
-struct Sha {
-    BCRYPT_ALG_HANDLE a = nullptr;
-    BCRYPT_HASH_HANDLE h = nullptr;
-    Sha() {
-        BCryptOpenAlgorithmProvider(&a, BCRYPT_SHA256_ALGORITHM, nullptr, 0);
-        if (a) BCryptCreateHash(a, &h, nullptr, 0, nullptr, 0, 0);
-    }
-    ~Sha() {
-        if (h) BCryptDestroyHash(h);
-        if (a) BCryptCloseAlgorithmProvider(a, 0);
-    }
-    void Update(const void* p, size_t n) {
-        auto* b = (const unsigned char*)p;
-        while (n) {
-            ULONG k = n > (1u << 24) ? (1u << 24) : (ULONG)n;
-            BCryptHashData(h, (PUCHAR)b, k, 0);
-            b += k;
-            n -= k;
-        }
-    }
-    void Final(unsigned char out[32]) { BCryptFinishHash(h, out, 32, 0); }
-    std::string Hex() {
-        unsigned char d[32];
-        Final(d);
-        char x[65];
-        for (int i = 0; i < 32; ++i) std::snprintf(x + i * 2, 3, "%02x", d[i]);
-        return std::string(x, 64);
-    }
-};
-
-std::string ShaHex(const void* p, size_t n) {
-    Sha s;
-    s.Update(p, n);
-    return s.Hex();
-}
-std::string ShaHex(const std::string& d) { return ShaHex(d.data(), d.size()); }
+using net::IsHex64;
+using net::Sha;
+using net::ShaHex;
 
 bool FileSha(const std::wstring& path, uint64_t* size, std::string* hex) {
     File f;
@@ -291,86 +257,24 @@ bool FileSha(const std::wstring& path, uint64_t* size, std::string* hex) {
     return true;
 }
 
-bool IsHex64(const std::string& s) {
-    if (s.size() != 64) return false;
-    for (char c : s)
-        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
-    return true;
-}
-
 // ---------------------------------------------------------------- HTTP
 
-// GET a full URL (redirects followed). headers: extra request headers or nullptr. progress(done, total).
+// GET a full https URL into memory (redirects followed). headers: extra request headers or nullptr. progress(done, total).
 bool HttpGet(const std::string& url8, std::string* body, size_t maxBytes, const wchar_t* headers,
              const std::function<void(uint64_t, uint64_t)>& progress = nullptr, DWORD* statusOut = nullptr) {
     body->clear();
-    std::wstring url = util::W(url8);
-    URL_COMPONENTS uc{};
-    uc.dwStructSize = sizeof uc;
-    wchar_t host[256], path[2048], extra[2048];
-    uc.lpszHostName = host;
-    uc.dwHostNameLength = 256;
-    uc.lpszUrlPath = path;
-    uc.dwUrlPathLength = 2048;
-    uc.lpszExtraInfo = extra;
-    uc.dwExtraInfoLength = 2048;
-    if (!WinHttpCrackUrl(url.c_str(), 0, 0, &uc) || uc.nScheme != INTERNET_SCHEME_HTTPS) return false;
-    std::wstring pq = std::wstring(path, uc.dwUrlPathLength) + std::wstring(extra, uc.dwExtraInfoLength);
-    HINTERNET s = WinHttpOpen(L"twofly-gameupdate", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME,
-                              WINHTTP_NO_PROXY_BYPASS, 0);
-    if (!s)
-        s = WinHttpOpen(L"twofly-gameupdate", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
-                        WINHTTP_NO_PROXY_BYPASS, 0);
-    if (!s) return false;
-    WinHttpSetTimeouts(s, 10000, 10000, 15000, 30000);
-    bool ok = false;
-    DWORD status = 0;
-    HINTERNET c = WinHttpConnect(s, std::wstring(host, uc.dwHostNameLength).c_str(), uc.nPort, 0);
-    HINTERNET r = c ? WinHttpOpenRequest(c, L"GET", pq.c_str(), nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
-                                         WINHTTP_FLAG_SECURE)
-                    : nullptr;
-    if (r && WinHttpSendRequest(r, headers ? headers : WINHTTP_NO_ADDITIONAL_HEADERS, headers ? (DWORD)-1L : 0,
-                                WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
-        WinHttpReceiveResponse(r, nullptr)) {
-        DWORD len = sizeof status;
-        WinHttpQueryHeaders(r, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX,
-                            &status, &len, WINHTTP_NO_HEADER_INDEX);
-        if (status == 200) {
-            DWORD total = 0, tl = sizeof total;
-            if (!WinHttpQueryHeaders(r, WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER,
-                                     WINHTTP_HEADER_NAME_BY_INDEX, &total, &tl, WINHTTP_NO_HEADER_INDEX))
-                total = 0;
-            ok = true;
-            for (;;) {
-                DWORD avail = 0;
-                if (!WinHttpQueryDataAvailable(r, &avail)) {
-                    ok = false;
-                    break;
-                }
-                if (!avail) break;
-                size_t old = body->size();
-                if (old + avail > maxBytes) {
-                    ok = false;
-                    break;
-                }
-                body->resize(old + avail);
-                DWORD got = 0;
-                if (!WinHttpReadData(r, &(*body)[old], avail, &got)) {
-                    ok = false;
-                    break;
-                }
-                body->resize(old + got);
-                if (progress) progress(body->size(), total);
-            }
-        }
-    }
-    if (r) WinHttpCloseHandle(r);
-    if (c) WinHttpCloseHandle(c);
-    WinHttpCloseHandle(s);
-    if (statusOut) *statusOut = status;
-    if (!ok) Log("GET " + url8 + " failed (http " + std::to_string(status) + ", " + std::to_string(body->size()) +
-                 " bytes)");
-    return ok;
+    net::Client client(L"twofly-gameupdate", 10000, 15000, 30000);
+    const net::Answer a = client.Get(util::W(url8), headers ? headers : L"", true, false,
+                                     [&](const char* p, size_t n, uint64_t total) {
+        if (body->size() + n > maxBytes) return false;
+        body->append(p, n);
+        if (progress) progress(body->size(), total);
+        return true;
+    });
+    if (statusOut) *statusOut = a.status;
+    if (!a.whole) Log("GET " + url8 + " failed (http " + std::to_string(a.status) + ", " + std::to_string(body->size()) +
+                      " bytes)");
+    return a.whole;
 }
 
 const wchar_t kGithubJson[] = L"Accept: application/vnd.github+json\r\n";

@@ -2,8 +2,10 @@
 
 #include <shlobj.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <mutex>
+#include <vector>
 
 namespace util {
 
@@ -66,7 +68,25 @@ std::wstring ExeDir() {
 namespace {
 std::mutex g_logLock;
 std::wstring g_logDir;
+std::mutex g_hideLock;
+std::vector<std::string>& Hidden() {
+    static auto* v = new std::vector<std::string>;  // never freed: threads may still log when TwoFly ends
+    return *v;
+}
 }  // namespace
+
+void Hide(const std::string& secret) {
+    if (secret.size() < 4) return;
+    std::lock_guard<std::mutex> lock(g_hideLock);
+    if (std::find(Hidden().begin(), Hidden().end(), secret) == Hidden().end()) Hidden().push_back(secret);
+}
+
+std::string Scrub(std::string text) {
+    std::lock_guard<std::mutex> lock(g_hideLock);
+    for (const auto& s : Hidden())
+        for (size_t p = 0; (p = text.find(s, p)) != std::string::npos; p += 3) text.replace(p, s.size(), "***");
+    return text;
+}
 
 std::wstring IniGet(const wchar_t* file, const std::wstring& section, const wchar_t* key, const wchar_t* def) {
     wchar_t buf[2048];
@@ -118,7 +138,7 @@ void Log(const std::string& line) {
     HANDLE h = CreateFileW(path.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS,
                            FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) return;
-    std::string s = stamp + line + "\r\n";
+    std::string s = stamp + Scrub(line) + "\r\n";
     DWORD w;
     ::WriteFile(h, s.data(), (DWORD)s.size(), &w, nullptr);
     CloseHandle(h);

@@ -27,6 +27,8 @@ bool Under(const std::wstring& path, std::wstring root) {
     return p.compare(0, r.size(), r) == 0;
 }
 
+}  // namespace
+
 bool IsWine() {
     // Wine's cldapi.dll exports CfGetPlaceholderStateFromFindData as an unimplemented stub: calling it ends TwoFly
     // with "unimplemented function cldapi.dll.CfGetPlaceholderStateFromFindData". Wine has no Cloud Files
@@ -37,8 +39,6 @@ bool IsWine() {
     }();
     return wine;
 }
-
-}  // namespace
 
 long PlaceholderState(const std::wstring& path) {
     if (IsWine()) return -1;
