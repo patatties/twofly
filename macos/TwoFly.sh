@@ -213,17 +213,17 @@ else
         done
     fi
     # OneDrive (or a share) synced to a custom place: let Spotlight find the TwoFly.exe of Windows and use its Games.
+    # (No case inside $( ): macOS /bin/bash 3.2 ends the $( ) at the ")" of its pattern, and this script stopped here.)
     if [ -z "$games_shared" ] && command -v mdfind >/dev/null 2>&1; then
-        shared="$(mdfind -name 'TwoFly.exe' 2>/dev/null | while IFS= read -r exe; do
+        while IFS= read -r exe; do
             dir="$(dirname "$exe")"
             case "$dir" in *"/Library/Application Support/TwoFly"*) continue ;; esac
-            if [ -d "$dir/Games" ]; then printf '%s\n' "$dir"; break; fi
-        done)"
-        if [ -n "$shared" ]; then
-            games="$shared/Games"
-            games_shared="$shared"
-            games_where="the shared OneDrive/Windows games folder in $shared"
-        fi
+            [ -d "$dir/Games" ] || continue
+            games="$dir/Games"
+            games_shared="$dir"
+            games_where="the shared OneDrive/Windows games folder in $dir"
+            break
+        done < <(mdfind -name 'TwoFly.exe' 2>/dev/null)
     fi
     if [ -z "$games_shared" ]; then
         games="$HOME/Games/TwoFly"

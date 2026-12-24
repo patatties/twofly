@@ -91,6 +91,13 @@ code=$?
 check "launcher dry run with a stub Wine: exit code 0" test "$code" = 0
 check "the Wine process inherits TWOFLY_COD2_SETTINGS=r_fullscreen=0 com_maxfps=0" \
     eval '[ "$(cat "$t/cod2-settings/wine-env.txt" 2>/dev/null)" = "r_fullscreen=0 com_maxfps=0" ]'
+# A Mac with only TwoFly.app: no Games next to it, no shared games folder.
+rm -f "$t/cod2-settings/wine-env.txt"
+mkdir -p "$t/cod2-settings/home"
+HOME="$t/cod2-settings/home" TWOFLY_MAC_SUPPORT="$t/cod2-settings/support" TWOFLY_MAC_LOGS="$t/cod2-settings/logs" \
+    TWOFLY_TESTMODE=1 limit 60 "$cod2app/Contents/MacOS/TwoFly" >>"$ev/commands.log" 2>&1
+check "no Games folder anywhere: TwoFly.exe starts, its games folder is ~/Games/TwoFly" eval '[ -f "$t/cod2-settings/wine-env.txt" ] &&
+    [ "$(readlink "$t/cod2-settings/support/prefix/drive_c/TwoFly/Games")" = "$t/cod2-settings/home/Games/TwoFly" ]'
 
 # --- Rosetta on Apple Silicon -------------------------------------------------------------------------------------
 if [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ]; then
@@ -651,17 +658,21 @@ EOF
         check "Intel Mac: nothing is asked, nothing is placed" eval '[ ! -e "$gm/app-real/Games/GamesMac" ] && ! grep -q "mac app" "$gm/app-real/logs/gamesmac.log"'
     fi
 
-    # 6 In TwoFly itself: a release that is not right, then the next start with a good one
+    # 6 In TwoFly itself: a release that is not right, then the next start with a good one. gm_gone: the helper of the start
+    # before has ended (it takes a second; a start that finds it still there goes on with it, and with what it tried).
+    gm_gone() { for _ in $(seq 1 30); do [ -f "$t/support/gamesmac/helper.pid" ] || return 0; sleep 0.5; done; }
     gmgames="$gm/start/Games/TwoFly"
     gmdata="$gm/start/data"
     mkdir -p "$gmgames" "$gmdata"
     cp -R "$gmgame" "$gmgames/"
     gm_run gamesmac-app-bad 14 TWOFLY_TEST_GAMESMAC_URL="$gm/rel/sum"
     check "a release that is not right: TwoFly shows the CoD2 card on the Windows route" eval 'grep -q "^card|Call of Duty 2 Online|windows" "$ev/gamesmac-app-bad.bmp.txt" && [ ! -e "$gm/start/Games/GamesMac" ]'
+    gm_gone
     gm_run gamesmac-app-start 16 TWOFLY_TEST_GAMESMAC_URL="$gm/rel/good"
     check "the next start: the app is placed and its card on the GamesMac route, in the same session" eval 'gm_placed "$gm/start/Games" && grep -q "^card|Call of Duty 2 Online|mac" "$ev/gamesmac-app-start.bmp.txt"'
 
     # 7 Right after a download in TwoFly, from a small server with made-up files (the exe is Wine's hostname)
+    gm_gone
     gmgames="$gm/dl/Games/TwoFly"
     gmdata="$gm/dl/data"
     mkdir -p "$gmgames" "$gmdata"
