@@ -22,6 +22,8 @@
 - Alles wat de gebruiker ziet is Engels, ook README en release notes (Peter, 2026-12-12).
 - TwoFly is een tool voor LAN-party's en een uitbreiding voor oude multiplayer games. Zeg nergens dat TwoFly games
   bevat of levert (Peter, 2026-12-12).
+- Werkafspraken over levering buiten GitHub om staan in `C:\DEV\GamesDev\AGENTS.md` 9.1, niet hier: dit repo is publiek.
+  Zet hier nooit een adres, code of sleutel in, ook niet in de broncode, tests of release notes.
 - Versie zichtbaar: onderaan elk scherm staat `twofly vX.Y.Z`.
 - Auto-update bij starten: `src/update.cpp`, incrementeel via `twofly-manifest.txt` in de laatste release (zie Releasen).
 - Mappen bij Peter: `OneDrive\games\TwoFly.exe` bovenaan, de games in `OneDrive\games\Games\` (CoD4 in
@@ -114,7 +116,7 @@
   Testen: `tools\test-github.ps1` met `TWOFLY_TEST_API=http://127.0.0.1:<poort>` (zie README).
 - Eigen games van spelers (Peter, 2026-12-12): `Signatures()` in `src/modfolder.cpp` herkent originele mappen (naam en
   grootte bij de scan, SHA-256 op een thread, gecachet in `cache\hashes.txt`); een map is een kaart. INSTALL MOD kan nu
-  bij Death Rally en GTA2. TwoFly downloadt alleen modbestanden, nooit gamebestanden, en voert nooit een gedownload
+  bij Death Rally en GTA2. INSTALL MOD downloadt alleen modbestanden, nooit gamebestanden, en voert nooit een gedownload
   script uit: verandert `install.ps1` of `uninstall.ps1` van die mods, neem de stappen dan hier over (ook het
   dgVoodoo2-adres met zijn hash). Altijd eerst de dialoog, alles of niets met journaal, geen adminrechten, een bestand
   dat een ander wijzigde blijft staan, savegames en instellingen nooit aanraken. Alleen paden uit `ModFiles` en
@@ -145,9 +147,9 @@ Alleen de release-agent doet dit (nooit iets starten of testen vanaf `W:`).
    de IN_SYNC-bit van de placeholder-status).
    Kopieer ook `dist-extra\README.html` (de uitleg voor spelers, Nederlands met een Engels deel; door de coordinator als
    `uitleg.html` aangeleverd, in `OneDrive\games` nu `README.html` genoemd) naar `OneDrive\games\README.html` en
-   `W:\games\README.html`, en controleer ook die met het sync-script. Houd daarin de lijst met games en hun groottes en
-   het totaal ("ongeveer 20 GB", ook in het Engelse deel) gelijk met wat er in `Games\` staat als er games bijkomen of
-   weggaan; verander verder niets aan de tekst.
+   `W:\games\README.html`, en controleer ook die met het sync-script. Het is bewust een uitleg op hoofdlijnen (Peter,
+   2026-12-24): geen namen van games, groottes of versies, dus er hoeft niets bij als er games bijkomen of weggaan. Pas
+   `dist-extra\README.html` direct aan, en alleen als de stappen voor de speler veranderen.
 
 Hoe de update werkt: bij elke start (op een thread, splash meteen zichtbaar, 3 s time-outs, offline = gewoon
 doorgaan) vergelijkt TwoFly elk bestand uit het manifest op grootte en SHA-256 en downloadt alleen wat verschilt
