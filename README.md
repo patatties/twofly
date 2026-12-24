@@ -134,8 +134,8 @@ without it. With a link:
   after that, the exe last, so a half download never looks like a game. A file that is there already is never overwritten.
 - When the files are in place the game's normal UPDATE runs once (the game is not started), then PLAY is ready. If that
   update does not work, PLAY is there anyway, with UPDATE next to it.
-- The link is kept in `twofly.ini` on your PC only. It is never in a log or in "send debug logs". Replace or remove it in
-  SETTINGS.
+- The link is kept in `twofly.ini` on your PC only, or in the TwoFly.exe that someone made for you: then there is nothing to
+  paste, and it stays after an update. It is never in a log or in "send debug logs". Replace or remove it in SETTINGS.
 
 ## Use
 
