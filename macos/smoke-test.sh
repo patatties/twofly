@@ -211,13 +211,14 @@ if [ "$expect" = on ]; then
     check "first start: d3d9.dll in syswow64 (32-bit) and system32 (64-bit) are DXVK's" dxvk_in_prefix
     check "DXVK draws the right pictures" d3d9 d3d9-dxvk
     check "it really is DXVK on the newer MoltenVK" eval 'grep -aq "DXVK: v1.10.3" "$ev/d3d9-dxvk.txt" && grep -aq "MoltenVK version 1.4.2" "$ev/d3d9-dxvk.txt"'
-    # A dummy game: TwoFly.exe -> d3d9test.exe (as prelauncher) -> d3d9test.exe (as the game).
-    mkdir -p "$t/games/D3D9 Dummy"
-    cp "$dx/d3d9test.exe" "$t/games/D3D9 Dummy/d3d9test.exe"
+    # A dummy game: TwoFly.exe -> d3d9test.exe (as prelauncher) -> d3d9test.exe (as the game). Under the name of a game that has
+    # a Mac app: GAMES on a Mac may show only those.
+    mkdir -p "$t/games/CoD2 Online"
+    cp "$dx/d3d9test.exe" "$t/games/CoD2 Online/CoD2Online.exe"
     # MoltenVK writes its version to launcher.log here: Wine hides VK_* from Windows programs, so the game cannot tell.
     mvk_lines() { grep -a 'MoltenVK version' "$ev/logs/launcher.log" | tr -d '\r'; }
     before="$(mvk_lines | wc -l | tr -d ' ')"
-    MVK_CONFIG_LOG_LEVEL=3 TWOFLY_TAB=games TWOFLY_TEST_PLAY=d3d9test TWOFLY_D3D9TEST_CHILD=1 TWOFLY_D3D9TEST_LOG="$ev/d3d9-from-twofly.txt" \
+    MVK_CONFIG_LOG_LEVEL=3 TWOFLY_TAB=games TWOFLY_TEST_PLAY=CoD2Online TWOFLY_D3D9TEST_CHILD=1 TWOFLY_D3D9TEST_LOG="$ev/d3d9-from-twofly.txt" \
         TWOFLY_SCREENSHOT="$ev/twofly-dummy.bmp" TWOFLY_SCREENSHOT_SECONDS=30 \
         limit 120 "$app/Contents/MacOS/TwoFly" >>"$ev/commands.log" 2>&1
     grep -aE '^env|^d3d9|^adapter|^D3D9TEST' "$ev/d3d9-from-twofly.txt" 2>/dev/null | tr -d '\r' | sed 's/^/      /' | tee -a "$report"
@@ -228,8 +229,8 @@ if [ "$expect" = on ]; then
         '[ "$(mvk_lines | tail -n +"$((before + 1))" | grep -o "MoltenVK version [0-9.]*" | sort -u)" = "MoltenVK version 1.4.2" ]'
     check "TwoFly.exe -> prelauncher -> game: DXVK draws the right pictures" grep -q '^D3D9TEST: DONE' "$ev/d3d9-from-twofly.txt"
     check "shader cache in C:\\TwoFly\\dxvk-cache, not in the game folder" eval \
-        'ls "$t/support/prefix/drive_c/TwoFly/dxvk-cache/"*.dxvk-cache >/dev/null && [ "$(ls "$t/games/D3D9 Dummy")" = d3d9test.exe ]'
-    rm -rf "$t/games/D3D9 Dummy"
+        'ls "$t/support/prefix/drive_c/TwoFly/dxvk-cache/"*.dxvk-cache >/dev/null && [ "$(ls "$t/games/CoD2 Online")" = CoD2Online.exe ]'
+    rm -rf "$t/games/CoD2 Online"
     check "UNDO" /bin/bash "$helper" undo dxvk
     check "UNDO: Wine's own d3d9.dll is back, byte for byte" wine_in_prefix
     d3d9 d3d9-wine
