@@ -145,7 +145,7 @@ Alleen de release-agent doet dit (nooit iets starten of testen vanaf `W:`).
    OneDrive hem heeft gesynchroniseerd: `powershell -ExecutionPolicy Bypass -File tools\check-onedrive-sync.ps1 <pad>`
    (pollt tot 10 minuten; attribuut 0x420 bewijst na het overschrijven van een bestand niets, het script kijkt naar
    de IN_SYNC-bit van de placeholder-status).
-   Kopieer ook `dist-extra\README.html` (de uitleg voor spelers, Nederlands met een Engels deel; door de coordinator als
+   Kopieer ook, op dezelfde manier als de exe, `dist-extra\README.html` (de uitleg voor spelers, Nederlands met een Engels deel; door de coordinator als
    `uitleg.html` aangeleverd, in `OneDrive\games` nu `README.html` genoemd) naar `OneDrive\games\README.html` en
    `W:\games\README.html`, en controleer ook die met het sync-script. Het is bewust een uitleg op hoofdlijnen (Peter,
    2026-12-24): geen namen van games, groottes of versies, dus er hoeft niets bij als er games bijkomen of weggaan. Pas

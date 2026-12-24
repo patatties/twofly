@@ -10,6 +10,7 @@
   - Use the names people see on their screen (TwoFly.exe, I accept, ADD DOWNLOAD LINK, PLAY), never numbers or codes for them.
   - One action per step, with a picture of the screen it is about. Green = this is what you need or click.
   - Windows and Mac are never mixed: class "w" is Windows only, "m" is Mac only.
+  - This source is public: the link stays "https://..." here and is filled in only in the copy for friends.
   - Dutch first; every text has an English twin (lang="nl" / lang="en"). Works without JavaScript.
 -->
 <style>
@@ -78,6 +79,8 @@ p + p { margin-top: 12px }
 .add { display: inline-block; background: #1FC15C; color: #06210F; font-weight: 700; font-size: 15px; border-radius: 6px; padding: 10px 18px }
 .paste { background: #F0F0F0; border-radius: 6px; margin: 16px 0 4px; padding: 14px 16px 16px; font-size: 15px; color: #222 }
 .paste div { background: #fff; border: 1px solid #777; padding: 5px 9px; margin: 7px 0 13px; color: #888 } .paste b { background: var(--green); color: #fff; border-radius: 4px; padding: 5px 24px }
+.copy { display: flex; gap: 8px; margin: 12px 0 } .copy input { flex: 1; min-width: 0; font: 16px/1.4 Consolas, Menlo, monospace; padding: 9px 11px; border: 2px solid var(--line); border-radius: 8px; color: var(--ink) }
+.copy button { font-family: inherit; font-size: 16px; font-weight: 600; color: #fff; background: var(--green); border: 0; border-radius: 8px; padding: 0 18px; cursor: pointer }
 .two { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin: 22px 0 }
 .two div { border: 2px solid var(--line); border-radius: 12px; padding: 20px 22px }
 .two b { display: inline-block; margin-top: 10px; background: #0D1F1E; color: var(--teal); border-radius: 6px; padding: 5px 18px; font-size: 22px }
@@ -126,7 +129,7 @@ details p { padding: 8px 0 4px 21px }
   <div class="need">
     <div><span class="ico"></span><b><span class="w">TwoFly.exe</span><span class="m">TwoFly.dmg</span></b><span lang="nl">Het programma</span><span lang="en">The program</span></div>
     <div class="plus m">+</div>
-    <div class="m"><svg aria-hidden="true"><use href="#link"/></svg><b><span lang="nl">Jouw link</span><span lang="en">Your link</span></b><span lang="nl">Heb je er geen? Vraag degene van wie je TwoFly kreeg.</span><span lang="en">Don't have one? Ask the person who gave you TwoFly.</span></div>
+    <div class="m"><svg aria-hidden="true"><use href="#link"/></svg><b><span lang="nl">Jouw link</span><span lang="en">Your link</span></b><span lang="nl">Die staat hieronder, bij stap 3.</span><span lang="en">It is below, at step 3.</span></div>
   </div>
 </section>
 
@@ -162,7 +165,9 @@ details p { padding: 8px 0 4px 21px }
 <section class="step m">
   <div>
     <h2><span class="n"><span lang="nl">Stap 3</span><span lang="en">Step 3</span></span><span lang="nl">Plak je link</span><span lang="en">Paste your link</span></h2>
-    <p><span lang="nl">Klik op <b>ADD DOWNLOAD LINK</b>. Plak je link in het vakje en klik op <b>Add</b>.</span><span lang="en">Click <b>ADD DOWNLOAD LINK</b>. Paste your link in the box and click <b>Add</b>.</span></p>
+    <p><span lang="nl">Kopieer deze link:</span><span lang="en">Copy this link:</span></p>
+    <span class="copy"><input readonly value="https://..." aria-label="Link"><button type="button"><span lang="nl">Kopieer</span><span lang="en">Copy</span></button></span>
+    <p><span lang="nl">Klik in TwoFly op <b>ADD DOWNLOAD LINK</b>. Plak de link in het vakje en klik op <b>Add</b>.</span><span lang="en">In TwoFly, click <b>ADD DOWNLOAD LINK</b>. Paste the link in the box and click <b>Add</b>.</span></p>
     <p class="small"><span lang="nl">Dit doe je maar één keer. Hou de link voor jezelf.</span><span lang="en">You only do this once. Keep the link to yourself.</span></p>
   </div>
   <div class="window"><div class="app">
@@ -196,7 +201,7 @@ details p { padding: 8px 0 4px 21px }
 
 <section>
   <h2><span lang="nl">Lukt het niet?</span><span lang="en">Not working?</span></h2>
-  <details class="w"><summary><span lang="nl">Ik zie geen DOWNLOAD</span><span lang="en">I do not see DOWNLOAD</span></summary><p><span lang="nl">Kijk of je internet werkt. Had je al een oudere TwoFly? Haal hem dan opnieuw van OneDrive.</span><span lang="en">Check your internet. Did you already have an older TwoFly? Then get it from OneDrive again.</span></p></details>
+  <details class="w"><summary><span lang="nl">Ik zie geen DOWNLOAD</span><span lang="en">I do not see DOWNLOAD</span></summary><p><span lang="nl">Kijk of je internet werkt. Had je TwoFly al? Klik dan op Add download link of Add a private download link, en plak deze link:</span><span lang="en">Check your internet. Did you already have TwoFly? Then click Add download link or Add a private download link, and paste this link:</span></p><span class="copy"><input readonly value="https://..." aria-label="Link"><button type="button"><span lang="nl">Kopieer</span><span lang="en">Copy</span></button></span></details>
   <details class="m"><summary><span lang="nl">Mijn link werkt niet</span><span lang="en">My link does not work</span></summary><p><span lang="nl">Kopieer de hele link, van begin tot eind. Werkt hij nog niet, vraag dan om een nieuwe. Je vervangt hem bij SETTINGS.</span><span lang="en">Copy the whole link, from start to end. Still not working? Ask for a new one. You replace it in SETTINGS.</span></p></details>
   <details><summary><span lang="nl">Het downloaden stopt</span><span lang="en">The download stops</span></summary><p><span lang="nl">Laat TwoFly open staan. Is je internet terug, dan gaat hij vanzelf verder.</span><span lang="en">Leave TwoFly open. When your internet is back, it goes on by itself.</span></p></details>
   <details><summary><span lang="nl">Er is te weinig ruimte</span><span lang="en">There is not enough space</span></summary><p><span lang="nl">Maak ruimte vrij op je computer en klik op TRY AGAIN.</span><span lang="en">Free up space on your computer and click TRY AGAIN.</span></p></details>
@@ -208,6 +213,8 @@ details p { padding: 8px 0 4px 21px }
 <div class="end"></div>
 </div>
 </main>
-<script>if (/Mac/.test(navigator.platform || "") && !navigator.maxTouchPoints) document.getElementById("mac").checked = true</script>
+<script>if (/Mac/.test(navigator.platform || "") && !navigator.maxTouchPoints) document.getElementById("mac").checked = true
+document.querySelectorAll(".copy button").forEach(b => b.onclick = () => {
+  b.previousElementSibling.select(); document.execCommand("copy"); b.style.background = "#10302C"; b.textContent = document.getElementById("nl").checked ? "Gekopieerd" : "Copied" })</script>
 </body>
 </html>
