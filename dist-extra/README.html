@@ -44,6 +44,7 @@ p + p { margin-top: 12px }
 .need b { display: block; font-size: 24px }
 .plus { font-size: 60px; font-weight: 300; line-height: 1; color: var(--soft); flex: none !important }
 
+.give { max-width: 640px; margin: 28px auto 0; text-align: center }
 .step { display: grid; grid-template-columns: 1fr 1.12fr; gap: 14px 46px; align-items: center; padding-top: 60px }
 .step h2 span.n { display: block; font-size: 19px; font-weight: 600; color: var(--green); margin-bottom: 4px }
 .tip { margin-top: 16px; padding: 12px 16px; background: #FFF5DB; border-radius: 8px; font-size: 17px }
@@ -125,11 +126,15 @@ details p { padding: 8px 0 4px 21px }
 <div class="wrap">
 
 <section>
-  <h2 style="text-align:center"><span class="w"><span lang="nl">Je hebt maar één ding nodig</span><span lang="en">You need only one thing</span></span><span class="m"><span lang="nl">Je hebt twee dingen nodig</span><span lang="en">You need two things</span></span></h2>
+  <h2 style="text-align:center"><span lang="nl">Dit heb je nodig</span><span lang="en">This is what you need</span></h2>
   <div class="need">
     <div><span class="ico"></span><b><span class="w">TwoFly.exe</span><span class="m">TwoFly.app.zip</span></b><span lang="nl">Het programma</span><span lang="en">The program</span></div>
-    <div class="plus m">+</div>
-    <div class="m"><svg aria-hidden="true"><use href="#link"/></svg><b><span lang="nl">Jouw link</span><span lang="en">Your link</span></b><span lang="nl">Die staat hieronder, bij stap 3.</span><span lang="en">It is below, at step 3.</span></div>
+    <div class="plus">+</div>
+    <div><svg aria-hidden="true"><use href="#link"/></svg><b><span lang="nl">De downloadlink</span><span lang="en">The download link</span></b><span class="w"><span lang="nl">Zit al in TwoFly.exe</span><span lang="en">Already inside TwoFly.exe</span></span><span class="m"><span lang="nl">Plak je bij stap 3 in TwoFly</span><span lang="en">Paste it in TwoFly at step 3</span></span></div>
+  </div>
+  <div class="give">
+    <p><span class="w"><span lang="nl">Vraagt TwoFly toch om een link? Gebruik dan deze:</span><span lang="en">Does TwoFly ask for a link anyway? Use this one:</span></span><span class="m"><span lang="nl">Dit is je link:</span><span lang="en">This is your link:</span></span></p>
+    <span class="copy"><input readonly value="https://..." aria-label="Link"><button type="button"><span lang="nl">Kopieer</span><span lang="en">Copy</span></button></span>
   </div>
 </section>
 
@@ -155,7 +160,7 @@ details p { padding: 8px 0 4px 21px }
     <p class="m"><span lang="nl">Ga naar je map Downloads. Staat daar nog TwoFly.app.zip? Dubbelklik erop, dan verschijnt TwoFly.</span><span lang="en">Go to your Downloads folder. Is TwoFly.app.zip still there? Double-click it and TwoFly appears.</span></p>
     <p><span lang="nl">Dubbelklik op TwoFly. Je ziet dit scherm. Klik op <b>I accept</b>.</span><span lang="en">Double-click TwoFly. You see this screen. Click <b>I accept</b>.</span></p>
     <p class="tip w"><span lang="nl"><b>Eerst een waarschuwing van Windows?</b> Dat is normaal. Klik op Meer informatie en dan op Toch uitvoeren.</span><span lang="en"><b>A warning from Windows first?</b> That is normal. Click More info, then Run anyway.</span></p>
-    <p class="tip m"><span lang="nl"><b>Houdt je Mac hem tegen?</b> Dat is normaal. Open Systeeminstellingen, dan Privacy en beveiliging, en klik op Toch openen.</span><span lang="en"><b>Does your Mac stop it?</b> That is normal. Open System Settings, then Privacy &amp; Security, and click Open Anyway.</span></p>
+    <p class="tip m"><span lang="nl"><b>Houdt je Mac hem tegen?</b> Dat is normaal. Open Systeeminstellingen, dan Privacy en beveiliging, en klik op Open toch.</span><span lang="en"><b>Does your Mac stop it?</b> That is normal. Open System Settings, then Privacy &amp; Security, and click Open Anyway.</span></p>
   </div>
   <div class="window"><div class="splash"><span class="logo"></span><div class="lines"></div><div class="lines" style="width:58%"></div><div class="lines" style="width:40%"></div><span class="accept">I accept</span></div></div>
 </section>
@@ -194,12 +199,12 @@ details p { padding: 8px 0 4px 21px }
     <div><span lang="nl">Eén iemand start het spel</span><span lang="en">One person starts the game</span><br><b>HOST</b></div>
     <div><span lang="nl">De rest doet mee</span><span lang="en">The others take part</span><br><b>JOIN</b></div>
   </div>
-  <p><span lang="nl">Zit je niet bij elkaar in huis? Dan gaat het meestal via Steam. Open Steam voordat je begint.</span><span lang="en">Not in the same house? Then it usually goes through Steam. Open Steam before you start.</span></p>
+  <p class="w"><span lang="nl">Zit je niet bij elkaar in huis? Dan gaat het meestal via Steam. Open Steam voordat je begint.</span><span lang="en">Not in the same house? Then it usually goes through Steam. Open Steam before you start.</span></p>
 </section>
 
 <section>
   <h2><span lang="nl">Lukt het niet?</span><span lang="en">Not working?</span></h2>
-  <details class="w"><summary><span lang="nl">Ik zie geen DOWNLOAD</span><span lang="en">I do not see DOWNLOAD</span></summary><p><span lang="nl">Kijk of je internet werkt. Had je TwoFly al? Klik dan op Add download link of Add a private download link, en plak deze link:</span><span lang="en">Check your internet. Did you already have TwoFly? Then click Add download link or Add a private download link, and paste this link:</span></p><span class="copy"><input readonly value="https://..." aria-label="Link"><button type="button"><span lang="nl">Kopieer</span><span lang="en">Copy</span></button></span></details>
+  <details class="w"><summary><span lang="nl">Ik zie geen DOWNLOAD</span><span lang="en">I do not see DOWNLOAD</span></summary><p><span lang="nl">Kijk of je internet werkt. Had je TwoFly al? Klik dan op Add download link of Add a private download link, en plak de link die bovenaan deze pagina staat.</span><span lang="en">Check your internet. Did you already have TwoFly? Then click Add download link or Add a private download link, and paste the link from the top of this page.</span></p></details>
   <details class="m"><summary><span lang="nl">Werkt TwoFly op mijn Mac?</span><span lang="en">Does TwoFly work on my Mac?</span></summary><p><span lang="nl">Je hebt een Mac met een M-chip nodig (M1 of nieuwer). Klik linksboven op het appeltje en dan op Over deze Mac: daar zie je welke chip je hebt.</span><span lang="en">You need a Mac with an M chip (M1 or newer). Click the apple in the top left corner, then About This Mac: it shows which chip you have.</span></p></details>
   <details class="m"><summary><span lang="nl">Ik zie minder spellen dan mijn vrienden</span><span lang="en">I see fewer games than my friends</span></summary><p><span lang="nl">Dat klopt. Op een Mac zie je alleen de spellen die ook een Mac-versie hebben.</span><span lang="en">That is right. On a Mac you only see the games that also have a Mac version.</span></p></details>
   <details class="m"><summary><span lang="nl">Mijn link werkt niet</span><span lang="en">My link does not work</span></summary><p><span lang="nl">Kopieer de hele link, van begin tot eind. Werkt hij nog niet, vraag dan om een nieuwe. Je vervangt hem bij SETTINGS.</span><span lang="en">Copy the whole link, from start to end. Still not working? Ask for a new one. You replace it in SETTINGS.</span></p></details>
