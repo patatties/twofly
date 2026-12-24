@@ -221,6 +221,8 @@ if [ "$expect" = on ]; then
     MVK_CONFIG_LOG_LEVEL=3 TWOFLY_TAB=games TWOFLY_TEST_PLAY=CoD2Online TWOFLY_D3D9TEST_CHILD=1 TWOFLY_D3D9TEST_LOG="$ev/d3d9-from-twofly.txt" \
         TWOFLY_SCREENSHOT="$ev/twofly-dummy.bmp" TWOFLY_SCREENSHOT_SECONDS=30 \
         limit 120 "$app/Contents/MacOS/TwoFly" >>"$ev/commands.log" 2>&1
+    # The game goes on when TwoFly closes, and a slow virtual Mac needs about those 30 s for it: wait for its last line.
+    for _ in $(seq 1 60); do grep -q '^D3D9TEST: DONE' "$ev/d3d9-from-twofly.txt" 2>/dev/null && break; sleep 1; done
     grep -aE '^env|^d3d9|^adapter|^D3D9TEST' "$ev/d3d9-from-twofly.txt" 2>/dev/null | tr -d '\r' | sed 's/^/      /' | tee -a "$report"
     mvk_lines | tail -n +"$((before + 1))" | cut -c1-120 | sed 's/^/      launcher.log: /' | tee -a "$report"
     check "TwoFly.exe -> prelauncher -> game: the overrides arrive" eval \
