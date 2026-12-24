@@ -3037,7 +3037,8 @@ void PaintSettings(HDC dc, const RECT& cr) {
     // Two cells per row: the games location, or on a Mac without it the logs; and the private link when there is one
     y += rows.pitch;
     const int lx = std::max(pad + S(440), (int)cr.right / 2);
-    const bool link = download::HasLink(), place = !g_macOn || location::MacOn();
+    // Not under Wine without the Mac side (an old Mac app does not set TWOFLY_MAC): the location is not used there.
+    const bool link = download::HasLink(), place = g_macOn ? location::MacOn() : !cloud::IsWine();
     if (place) PaintLocation(dc, pad, y, link ? lx - S(20) : r);
     if (link) {
         const auto st = download::List();
