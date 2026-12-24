@@ -274,6 +274,8 @@ if ($Scenario -eq 'ok') {
 } elseif ($Scenario -eq 'adopt') {
     $id = 'adopt-1'
     $steps = @(@('running', '', '', 0, 8), @('exited', '', '', 0, 0))
+} elseif ($Scenario -eq 'app') {  # the helper gets the Mac app of the game while TwoFly is open (moved in as one folder)
+    $app = Get-Date
 } elseif ($Scenario -eq 'denied') {  # macOS: the player chose Don't Allow when asked whether "wine" may read OneDrive
     $steps = @(@('preparing', 'Getting ready', '', 0, 0.5), @('starting', 'If macOS asks about OneDrive, choose Allow', '', 0, 2),
                @('running', '', '', 0, 1.5),
@@ -282,6 +284,11 @@ if ($Scenario -eq 'ok') {
 $end = (Get-Date).AddSeconds($Seconds)
 while ((Get-Date) -lt $end) {
     W "$Bridge\alive" "$(Now)"
+    if ($app -and ((Get-Date) - $app).TotalSeconds -ge 10) {
+        $app = $null
+        New-Item -ItemType Directory -Force "$Bridge\..\games\GamesMac" | Out-Null
+        Move-Item "$Bridge\..\later\Call of Duty 2.app" "$Bridge\..\games\GamesMac\Call of Duty 2.app"
+    }
     if ($Scenario -ne 'adopt') {
         $req = Get-ChildItem "$Bridge\requests\*.req" -ErrorAction SilentlyContinue | Select-Object -First 1
         if ($req) { $id = $req.BaseName; Copy-Item $req.FullName "$Bridge\seen-$id.req"; Remove-Item $req.FullName }
@@ -369,6 +376,17 @@ while ((Get-Date) -lt $end) {
     Check ($log -match 'still runs on this Mac \(run adopt-1, running\): back in the bar') 'a game that still runs is back in the bar at the start'
     $d = Dump "$shots\adopt-exited.bmp.txt"
     Check ($d -notmatch 'bar\|') "and leaves the bar when it ends: $d"
+
+    # The Mac app of a game comes while TwoFly is open (macos/gamesmac.sh gets it): the card takes the Mac route by itself
+    New-Item -ItemType Directory -Force "$root\later" | Out-Null
+    Move-Item "$appDir" "$root\later\Call of Duty 2.app"
+    Remove-Item "$top\GamesMac" -Recurse -Force
+    $from = (Get-Content "$data\logs\*.log" -Raw).Length
+    Ui 'app' 'app' 18
+    $log = (Get-Content "$data\logs\*.log" -Raw).Substring($from)
+    Check (([regex]::Matches($log, 'start, version')).Count -eq 1 -and ([regex]::Matches($log, 'route: the card of Call of Duty 2 Online starts it through GamesMac')).Count -eq 1) 'no GamesMac folder at the start, then the Mac app comes: the card is on the GamesMac route without a restart'
+    $d = Dump "$shots\app-end.bmp.txt"
+    Check ($d -match 'card\|Call of Duty 2 Online\|mac\|') "GAMES shows it: $d"
 }
 
 Write-Host ''

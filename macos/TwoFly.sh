@@ -11,13 +11,13 @@
 #   ~/Library/Logs/TwoFly/launcher.log               what this script and Wine said
 #   C:\TwoFly\dxvk-cache                             shader cache of DXVK (never in the game folders)
 #   ~/Library/Application Support/TwoFly/prereqs.state   what was on this Mac before TwoFly, and what TwoFly installed
-#   C:\TwoFly\GamesMac  ->  GamesMac next to the games folder   Mac packages of Windows games (a symlink, when there is one)
+#   C:\TwoFly\GamesMac  ->  GamesMac next to the games folder   Mac packages of Windows games (a symlink)
 # The MAC tab in TwoFly.exe (TWOFLY_MAC=1) shows the prerequisites; Resources/mac/macprereqs.sh does the work, through
 # a watcher this script runs next to TwoFly.exe (requests and status in <support>/prereqs, see macos/README.md).
 # GamesMac (macos/README.md): a package in GamesMac says on which Wine runtime a game in Games runs on this Mac (CoD2 Online
 # on Mach9: arm64 Wine, no Rosetta). TwoFly.exe sends PLAY for it to Resources/mac/gamesmac.sh, a helper this script runs
 # next to TwoFly.exe (requests and status in <support>/gamesmac): it gets the runtime once into <support>/runtimes and runs
-# the game in its own prefix, <support>/prefix-<runtime>.
+# the game in its own prefix, <support>/prefix-<runtime>. It also gets the Mac app of a game that has none in GamesMac yet.
 # Arguments given to the app go to TwoFly.exe. Any TWOFLY_* variable whose value starts with "/" is turned into the
 # matching Windows path (Z:\...), so the test switches from the README work with macOS paths too.
 # TWOFLY_COD2_SETTINGS (dvar=value pairs) is exported for TwoFly.exe and everything it starts: the CoD2 Online launcher
@@ -250,12 +250,12 @@ if [ -L "$dest/Games" ] || [ ! -e "$dest/Games" ]; then
     ln -sfn "$games" "$dest/Games"
 fi
 # GamesMac next to the games folder (OneDrive\games\GamesMac next to OneDrive\games\Games): C:\TwoFly\GamesMac, which
-# TwoFly.exe scans next to C:\TwoFly\Games. No GamesMac: no symlink (an old one goes).
+# TwoFly.exe scans next to C:\TwoFly\Games. The symlink is there before the folder: gamesmac.sh may make that later.
 gamesmac_dir="$(dirname "$games")/GamesMac"
+if [ -L "$dest/GamesMac" ] || [ ! -e "$dest/GamesMac" ]; then
+    ln -sfn "$gamesmac_dir" "$dest/GamesMac"
+fi
 if [ -d "$gamesmac_dir" ]; then
-    if [ -L "$dest/GamesMac" ] || [ ! -e "$dest/GamesMac" ]; then
-        ln -sfn "$gamesmac_dir" "$dest/GamesMac"
-    fi
     say "GamesMac: $gamesmac_dir"
     # A Mac app in GamesMac (cod2-online's Call of Duty 2.app) that came as cloud placeholders, or out of a zip that kept
     # no Unix modes, does not open on a double-click: read its few small files once (OneDrive downloads them) and make
@@ -271,8 +271,6 @@ if [ -d "$gamesmac_dir" ]; then
             done
         ) &
     done
-elif [ -L "$dest/GamesMac" ]; then
-    rm -f "$dest/GamesMac"
 fi
 if [ "$first_run" = 1 ] && [ "$quiet" = 0 ]; then
     /usr/bin/open "$games"
@@ -298,7 +296,8 @@ if [ -f "$gamesmac" ]; then
     mkdir -p "$TWOFLY_GAMESMAC_DIR/owners"
     helper_env=(HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin TMPDIR="${TMPDIR:-/tmp/}" LANG="${LANG:-en_US.UTF-8}"
                 USER="${USER:-$(id -un)}" LOGNAME="${LOGNAME:-$(id -un)}" TWOFLY_MAC_SUPPORT="$support" TWOFLY_MAC_LOGS="$logs"
-                TWOFLY_GAMESMAC_GAMES="$games" TWOFLY_TESTMODE="${TWOFLY_TESTMODE:-}")
+                TWOFLY_GAMESMAC_GAMES="$games" TWOFLY_TESTMODE="${TWOFLY_TESTMODE:-}"
+                TWOFLY_TEST_GAMESMAC_URL="${TWOFLY_TEST_GAMESMAC_URL:-}")
     [ -n "${__CF_USER_TEXT_ENCODING:-}" ] && helper_env+=(__CF_USER_TEXT_ENCODING="$__CF_USER_TEXT_ENCODING")
     env -i "${helper_env[@]}" /bin/bash "$gamesmac" serve "$$" </dev/null >/dev/null 2>&1 &
     # TwoFly.exe looks at it at its start: give the helper a moment for its first sign of life

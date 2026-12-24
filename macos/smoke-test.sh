@@ -496,7 +496,7 @@ EOF
         shift 2
         (
             for kv in "$@"; do export "$kv"; done
-            export TWOFLY_MAC_GAMES="$gm/games/Games" TWOFLY_TEST_DATA="$gm/data" TWOFLY_TEST_PROFILE_ROOT="$gm/profile" \
+            export TWOFLY_MAC_GAMES="${gmgames:-$gm/games/Games}" TWOFLY_TEST_DATA="${gmdata:-$gm/data}" TWOFLY_TEST_PROFILE_ROOT="$gm/profile" \
                 TWOFLY_TAB=games TWOFLY_SCREENSHOT="$ev/$name.bmp" TWOFLY_SCREENSHOT_SECONDS="$secs" TWOFLY_GAMESMAC_SHOTS="$ev/$name"
             limit 400 "$app/Contents/MacOS/TwoFly"
         ) >>"$ev/commands.log" 2>&1
@@ -553,6 +553,154 @@ EOF
     cp "$gmpkg/twofly.json" "$ev/gamesmac-package.json"
     cp "$rec" "$ev/gamesmac-wine-calls.txt"
     cp "$t/support/gamesmac/runs/"*.status "$ev/" 2>/dev/null
+
+    # 5 The Mac app that goes with a game comes by itself, from made-up releases: first the helper alone, as TwoFly.sh starts it
+    note ""
+    note "--- the Mac app that goes with a game ---"
+    python3 -I - "$gm/rel" "$gmpkg/twofly.json" "$gm" <<'EOF'
+import hashlib, json, os, sys, zipfile
+root, manifest, out = sys.argv[1], json.load(open(sys.argv[2])), sys.argv[3]
+APP, ASSET = 'Call of Duty 2.app', 'CoD2Online-mac-app.zip'
+PLIST = ('<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleExecutable</key>'
+         '<string>Call of Duty 2</string></dict></plist>')
+def release(name, extra=(), sums='{sha} *{asset}', keep=None, app=True, **changes):
+    m = json.loads(json.dumps(manifest))
+    m['runtime'].update({k: changes.pop(k) for k in list(changes) if k in m['runtime']})
+    m.update(changes)
+    entries = [(APP + '/Contents/Info.plist', PLIST, 0o100644), (APP + '/Contents/MacOS/Call of Duty 2', '#!/bin/bash\n', 0o100644),
+               (APP + '/Contents/Resources/twofly.json', json.dumps(m, indent=2), 0o100644)] if app else []
+    os.makedirs(os.path.join(root, name))
+    path = os.path.join(root, name, ASSET)
+    with zipfile.ZipFile(path, 'w', zipfile.ZIP_DEFLATED) as z:
+        for file, data, mode in entries + list(extra):
+            info = zipfile.ZipInfo(file, (2026, 1, 1, 0, 0, 0))
+            info.create_system, info.external_attr, info.compress_type = 3, mode << 16, zipfile.ZIP_DEFLATED
+            z.writestr(info, data)
+    data = open(path, 'rb').read()[:keep]
+    open(path, 'wb').write(data)
+    line = sums.format(sha=hashlib.sha256(data).hexdigest(), asset=ASSET)
+    open(os.path.join(root, name, 'checksums.txt'), 'wb').write(('0' * 64 + ' *manifest.json\r\n' + line + '\r\n').encode())
+release('good')
+release('macos', min_macos='99.0')
+release('cpu', arch='x86_64' if manifest['runtime']['arch'] == 'arm64' else 'arm64')
+release('id', id='another-game')
+release('sum', sums='1' * 64 + ' *{asset}')
+release('unlisted', sums='{sha} *another.zip')
+release('broken', keep=400)
+release('up', [('../evil.txt', 'x', 0o100644)])
+release('inside', [(APP + '/../../evil.txt', 'x', 0o100644)])
+release('absolute', [(out + '/evil.txt', 'x', 0o100644)])
+release('link', [(APP + '/Contents/out', out, 0o120777), (APP + '/Contents/out/evil.txt', 'x', 0o100644)])
+release('two', [('Other.app/Contents/Info.plist', PLIST, 0o100644)])
+release('none', [('readme.txt', 'x', 0o100644)], app=False)
+EOF
+    gm_app() {  # gm_app <name> <release folder or URL> [test mode, else 1]: the helper's loop for 2 s with CoD2 in <name>/Games/TwoFly
+        local g="$gm/app-$1" owner
+        mkdir -p "$g/Games/TwoFly/CoD2 Online"
+        : >"$g/Games/TwoFly/CoD2 Online/CoD2Online.exe"
+        sleep 2 &
+        owner=$!
+        limit 300 env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin TMPDIR="$t" LANG=en_US.UTF-8 TWOFLY_MAC_SUPPORT="$g/support" \
+            TWOFLY_MAC_LOGS="$g/logs" TWOFLY_GAMESMAC_GAMES="$g/Games/TwoFly" TWOFLY_TESTMODE="${3-1}" TWOFLY_TEST_GAMESMAC_URL="$2" \
+            /bin/bash "$app/Contents/Resources/mac/gamesmac.sh" serve "$owner"
+        grep 'mac app' "$g/logs/gamesmac.log" | tail -n 1 | sed "s/^/      $1: /" | tee -a "$report"
+        return 0
+    }
+    gm_placed() { [ -x "$1/GamesMac/Call of Duty 2.app/Contents/MacOS/Call of Duty 2" ] && [ "$(ls -A "$1/GamesMac")" = "Call of Duty 2.app" ]; }
+    gm_nothing() {  # gm_nothing <name> <reason in the log>
+        [ ! -e "$gm/app-$1/Games/GamesMac" ] && [ ! -e "$gm/app-$1/support/gamesmac/app-call-of-duty-2" ] &&
+            [ -z "$(find "$gm" -name evil.txt)" ] && grep -q "not placed: .*$2" "$gm/app-$1/logs/gamesmac.log"
+    }
+    gm_app good "$gm/rel/good"
+    check "the Mac app is next to the games folder (~/Games/TwoFly -> ~/Games/GamesMac), its launcher executable, nothing else" gm_placed "$gm/app-good/Games"
+    check "...the same files as in the release, without a quarantine flag" eval 'unzip -q "$gm/rel/good/CoD2Online-mac-app.zip" -d "$gm/unzipped" && diff -r "$gm/unzipped" "$gm/app-good/Games/GamesMac" && ! xattr -r "$gm/app-good/Games/GamesMac" | grep quarantine'
+    gm_app good "$gm/rel/good"
+    check "the next start does not get it again" test "$(grep -c 'without its Mac app' "$gm/app-good/logs/gamesmac.log")" = 1
+    while IFS='|' read -r c why what; do
+        gm_app "$c" "$gm/rel/$c"
+        check "nothing placed: $what" gm_nothing "$c" "$why"
+    done <<'EOF'
+macos|needs .* and macOS 99.0|this macOS is older than the manifest's
+cpu|needs .* this Mac is|a Mac with another processor
+id|is not the Mac app of|a manifest of another game
+sum|is not in checksums.txt|a wrong checksum
+unlisted|is not in checksums.txt|not listed in checksums.txt
+broken|is damaged|half a zip
+up|is damaged|a path to the folder above
+inside|is damaged|a path out of the app
+absolute|is damaged|an absolute path
+link|is damaged|a symlink
+two|is damaged|two apps
+none|is damaged|no app
+EOF
+    gm_app offline http://127.0.0.1:9
+    check "nothing placed: no connection" gm_nothing offline "the download failed"
+    gm_app offline "$gm/rel/good"
+    check "...and the next start gets it" gm_placed "$gm/app-offline/Games"
+    mkdir -p "$gm/app-own/Games/GamesMac/My CoD2.app/Contents/Resources" "$gm/app-name/Games/GamesMac/Call of Duty 2.app"
+    cp "$gmpkg/twofly.json" "$gm/app-own/Games/GamesMac/My CoD2.app/Contents/Resources/"
+    gm_app own "$gm/rel/good"
+    check "a package of the game that is there stays the only one, nothing is asked" eval '[ "$(ls -A "$gm/app-own/Games/GamesMac")" = "My CoD2.app" ] && ! grep -q "mac app" "$gm/app-own/logs/gamesmac.log"'
+    gm_app name "$gm/rel/good"
+    check "an app with that name but no manifest is not overwritten" eval '[ -z "$(ls -A "$gm/app-name/Games/GamesMac/Call of Duty 2.app")" ] && [ "$(ls -A "$gm/app-name/Games/GamesMac")" = "Call of Duty 2.app" ]'
+    # Not in test mode: an Intel Mac asks nothing; Apple Silicon asks the real release, and takes it when macOS is new enough
+    gm_app real "" ""
+    if [ "$gmarch" = arm64 ]; then
+        check "the real release: the whole app, or nothing and the reason" eval 'gm_placed "$gm/app-real/Games" || gm_nothing real ""'
+    else
+        check "Intel Mac: nothing is asked, nothing is placed" eval '[ ! -e "$gm/app-real/Games/GamesMac" ] && ! grep -q "mac app" "$gm/app-real/logs/gamesmac.log"'
+    fi
+
+    # 6 In TwoFly itself: a release that is not right, then the next start with a good one
+    gmgames="$gm/start/Games/TwoFly"
+    gmdata="$gm/start/data"
+    mkdir -p "$gmgames" "$gmdata"
+    cp -R "$gmgame" "$gmgames/"
+    gm_run gamesmac-app-bad 14 TWOFLY_TEST_GAMESMAC_URL="$gm/rel/sum"
+    check "a release that is not right: TwoFly shows the CoD2 card on the Windows route" eval 'grep -q "^card|Call of Duty 2 Online|windows" "$ev/gamesmac-app-bad.bmp.txt" && [ ! -e "$gm/start/Games/GamesMac" ]'
+    gm_run gamesmac-app-start 16 TWOFLY_TEST_GAMESMAC_URL="$gm/rel/good"
+    check "the next start: the app is placed and its card on the GamesMac route, in the same session" eval 'gm_placed "$gm/start/Games" && grep -q "^card|Call of Duty 2 Online|mac" "$ev/gamesmac-app-start.bmp.txt"'
+
+    # 7 Right after a download in TwoFly, from a small server with made-up files (the exe is Wine's hostname)
+    gmgames="$gm/dl/Games/TwoFly"
+    gmdata="$gm/dl/data"
+    mkdir -p "$gmgames" "$gmdata"
+    cat >"$gm/server.py" <<'EOF'
+import hashlib, json, sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+exe, port_file = sys.argv[1:]
+data = {'CoD2 Online/CoD2Online.exe': open(exe, 'rb').read(), 'CoD2 Online/CoD2Online.bin': b'made-up game data' * 99}
+sha = lambda b: hashlib.sha256(b).hexdigest()
+files = [{'path': p, 'size': len(b), 'sha256': sha(b), 'chunks': [sha(b)]} for p, b in data.items()]
+game = {'id': 'call-of-duty-2', 'title': 'Call of Duty 2', 'version': '0.2.5', 'published': '2026-01-01T00:00:00Z',
+        'files': files, 'size': sum(f['size'] for f in files)}
+answers = {'/c/' + sha(b): b for b in data.values()}
+answers['/list.json'] = json.dumps({'format': 1, 'chunk': 32 * 1048576, 'games': [game]}).encode()
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = answers.get(self.path) if self.headers.get('Authorization') == 'Bearer Test-0123456789abcdef' else None
+        self.send_response(200 if body else 404)
+        self.send_header('Content-Length', str(len(body or b'')))
+        self.end_headers()
+        self.wfile.write(body or b'')
+server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+open(port_file, 'w').write(str(server.server_port))
+server.serve_forever()
+EOF
+    python3 -I "$gm/server.py" "$app/Contents/Resources/wine/lib/wine/i386-windows/hostname.exe" "$gm/port.txt" >>"$ev/commands.log" 2>&1 &
+    gmserver=$!
+    for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$gm/port.txt" ] && break; sleep 0.5; done
+    gm_run gamesmac-app-download 45 TWOFLY_TEST_GAMESMAC_URL="$gm/rel/good" TWOFLY_TEST_API=http://127.0.0.1:9 \
+        TWOFLY_TEST_LINK="http://127.0.0.1:$(cat "$gm/port.txt")/#Test-0123456789abcdef" TWOFLY_TEST_DOWNLOAD=get:call-of-duty-2
+    kill "$gmserver" 2>/dev/null
+    grep -aE 'start, version|download: |gamesmac: ' "$gmdata/logs/twofly.log" | tr -d '\r' | sed 's/^/      /' | tee -a "$report"
+    check "download in TwoFly: the game is in the games folder, its Mac app next to it" eval 'cmp "$gmgames/CoD2 Online/CoD2Online.exe" "$app/Contents/Resources/wine/lib/wine/i386-windows/hostname.exe" && gm_placed "$gm/dl/Games"'
+    check "...TwoFly's log: downloaded, then the card on the GamesMac route, without a restart" eval '
+        [ "$(grep -c "start, version" "$gmdata/logs/twofly.log")" = 1 ] &&
+        awk "/download: call-of-duty-2 .*in place/ { d = 1 } d && /route: the card of Call of Duty 2 Online starts it through GamesMac/ { r = 1 } END { exit !r }" "$gmdata/logs/twofly.log"'
+    check "...and its card on GAMES" grep -q '^card|Call of Duty 2 Online|mac' "$ev/gamesmac-app-download.bmp.txt"
+    cp "$gmdata/logs/twofly.log" "$ev/gamesmac-app-download.log" 2>/dev/null
+    gmgames="" gmdata=""
 fi
 
 # --- Without a window: Wine itself in the same prefix -------------------------------------------------------------

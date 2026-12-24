@@ -144,11 +144,18 @@ prefix and the CD key copy below, so it does not matter which one starts the gam
   that first start ("If macOS asks about OneDrive, choose Allow"). After Don't Allow, PLAY ends with the reason and
   where to change it (System Settings > Privacy & Security > Files & Folders > wine) instead of failing silently.
 - LAN games with Windows players are unchanged: the same game, protocol and ports.
+- **The Mac app comes by itself.** When such a game is in the games folder (also right after a download in TwoFly) and no
+  package of it is in `GamesMac`, TwoFly gets its Mac app from the latest public release of that game (CoD2 Online:
+  `CoD2Online-mac-app.zip` of [cod2-online](https://github.com/patatties/cod2-online/releases), about 14 KB) and puts it in
+  `GamesMac` next to the games folder: `~/Games/GamesMac` for the usual `~/Games/TwoFly`. The card then changes to
+  `Apple Silicon` without a restart, and the app also works with a double-click. This happens only on Apple Silicon with at
+  least the macOS the app names; a package that is already there is never replaced (it updates itself). Without internet, or
+  when a check fails, nothing is placed, the game keeps the usual route, and TwoFly tries again at its next start.
 - A newer package comes with the game's own releases (an asset `twofly-mac.json`, listed with its SHA-256 in
   `checksums.txt`), so a new runtime or other settings need neither a new TwoFly.dmg nor a change in the shared folder.
 
 How it works: `TwoFly.exe` runs in the bundled (Rosetta) Wine and cannot start a native Wine itself. The launcher
-links `C:\TwoFly\GamesMac` to the `GamesMac` folder and runs `Resources/mac/gamesmac.sh` next to `TwoFly.exe`, a helper
+links `C:\TwoFly\GamesMac` to the `GamesMac` folder (also when that is not there yet) and runs `Resources/mac/gamesmac.sh` next to `TwoFly.exe`, a helper
 that does it in a clean environment. They talk through files in `~/Library/Application Support/TwoFly/gamesmac`:
 
 | File | Who writes it | What |
@@ -164,6 +171,14 @@ The helper checks a request again as TwoFly checks the manifest (known runtime a
 over to the real game). The game's own output is in `~/Library/Logs/TwoFly/gamesmac-<package>.log`, the helper's in
 `gamesmac.log`. TwoFly shows the game in the bar while its status is fresh, refuses UPDATE meanwhile, and puts a game
 that still runs back in the bar when TwoFly is opened again.
+
+Getting a Mac app is the helper's work too, not `TwoFly.exe`'s: it knows the real folders, and `curl`, `unzip` and `ditto`
+keep the launcher executable and set no quarantine flag. `mac_apps` in `gamesmac.sh` has one line per game: the id in the
+manifest, the repo, the release asset and the game's exe in the games folder. Every second the helper looks whether that exe is
+there; one try per game and start of TwoFly, in the background. The zip must be listed with its SHA-256 in the release's
+`checksums.txt` and hold exactly one app (no other files, no symlinks, no paths out of it) with a manifest of that game that
+fits this Mac. It is unpacked in the helper's own folder and moved into `GamesMac` in one step. `TwoFly.exe` looks every 2 s
+whether `GamesMac` changed and then reads it again. What happened is in `gamesmac.log` (`mac app ...`).
 
 ## Where your games go
 
