@@ -92,7 +92,7 @@ check "launcher dry run with a stub Wine: exit code 0" test "$code" = 0
 check "the Wine process inherits TWOFLY_COD2_SETTINGS=r_fullscreen=0 com_maxfps=0" \
     eval '[ "$(cat "$t/cod2-settings/wine-env.txt" 2>/dev/null)" = "r_fullscreen=0 com_maxfps=0" ]'
 # A Mac with only TwoFly.app: no Games next to it, no shared games folder.
-rm -f "$t/cod2-settings/wine-env.txt"
+rm -rf "$t/cod2-settings/wine-env.txt" "$t/cod2-settings/games"  # to macOS "games" is a Games folder next to the app
 mkdir -p "$t/cod2-settings/home"
 HOME="$t/cod2-settings/home" TWOFLY_MAC_SUPPORT="$t/cod2-settings/support" TWOFLY_MAC_LOGS="$t/cod2-settings/logs" \
     TWOFLY_TESTMODE=1 limit 60 "$cod2app/Contents/MacOS/TwoFly" >>"$ev/commands.log" 2>&1
@@ -678,7 +678,8 @@ EOF
     mkdir -p "$gmgames" "$gmdata"
     cat >"$gm/server.py" <<'EOF'
 import hashlib, json, sys
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
+from socketserver import ThreadingTCPServer  # not http.server's: that asks DNS for this Mac's name first, which can take long
 exe, port_file = sys.argv[1:]
 data = {'CoD2 Online/CoD2Online.exe': open(exe, 'rb').read(), 'CoD2 Online/CoD2Online.bin': b'made-up game data' * 99}
 sha = lambda b: hashlib.sha256(b).hexdigest()
@@ -694,13 +695,13 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Content-Length', str(len(body or b'')))
         self.end_headers()
         self.wfile.write(body or b'')
-server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
-open(port_file, 'w').write(str(server.server_port))
+server = ThreadingTCPServer(('127.0.0.1', 0), Handler)
+open(port_file, 'w').write(str(server.server_address[1]))
 server.serve_forever()
 EOF
     python3 -I "$gm/server.py" "$app/Contents/Resources/wine/lib/wine/i386-windows/hostname.exe" "$gm/port.txt" >>"$ev/commands.log" 2>&1 &
     gmserver=$!
-    for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$gm/port.txt" ] && break; sleep 0.5; done
+    for _ in $(seq 1 60); do [ -s "$gm/port.txt" ] && break; sleep 0.5; done
     gm_run gamesmac-app-download 45 TWOFLY_TEST_GAMESMAC_URL="$gm/rel/good" TWOFLY_TEST_API=http://127.0.0.1:9 \
         TWOFLY_TEST_LINK="http://127.0.0.1:$(cat "$gm/port.txt")/#Test-0123456789abcdef" TWOFLY_TEST_DOWNLOAD=get:call-of-duty-2
     kill "$gmserver" 2>/dev/null
