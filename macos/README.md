@@ -96,6 +96,12 @@ Direct3D 8, 10, 11 or OpenGL are not affected.
   next to a game), `DXVK_LOG_PATH=none` and `DXVK_LOG_LEVEL=error`. Every game started by TwoFly inherits them.
   After a failed check none of these are set, so games run as they did before TwoFly had DXVK.
   `DXVK_HUD=fps` set before starting the app shows DXVK's own counter, a quick way to see that a game uses it.
+- DXVK's options for every game come from `Resources/dxvk/dxvk.conf` (source: `macos/dxvk/dxvk.conf`): the launcher copies
+  it to `C:\TwoFly\dxvk.conf` when it changed and sets `DXVK_CONFIG_FILE` to it (one set before starting the app wins).
+  It has one option, `d3d9.numBackBuffers = 3`: three swap chain images when vsync is off, like DXVK already uses with
+  vsync on. With two, a game waits more often for MoltenVK to give an image back; with three its slowest frames get
+  shorter (Call of Duty 2 Online on a MacBook Air M4, 3440x1440, vsync off: same average fps and the same share of
+  frames over 10 ms, 1% low 49 instead of 45 fps, p99 16.3 instead of 17.2 ms; details in the comment of that file).
 
 **Why a patched DXVK 1.10.3.** Released DXVK does not run on a Mac: 1.10.3, 2.7.1 and 3.2.1 all demand Vulkan features Metal
 does not have (`geometryShader`, `shaderCullDistance`), and a Direct3D 9 game then stops at its start. Gcenx's macOS build of

@@ -184,6 +184,7 @@ sed 's/^/      /' "$dx/SHA256SUMS" | tee -a "$report"
 ls -l "$dx" | sed 's/^/      /' | tee -a "$report"
 note "      GPU: $(system_profiler SPDisplaysDataType 2>/dev/null | grep -E 'Chipset|Metal|Vendor' | tr -s ' \n' ' ' | grep . || echo 'system_profiler names none')"
 check "DXVK files in the app match SHA256SUMS" eval '( cd "$dx" && shasum -a 256 -c SHA256SUMS )'
+check "the app has DXVK's options for every game (dxvk.conf: d3d9.numBackBuffers = 3)" grep -q '^d3d9.numBackBuffers = 3$' "$dx/dxvk.conf"
 grep -a 'prereqs: dxvk\|prereqs: result: DXVK\|prereqs: Checking Direct3D' "$ev/logs/launcher.log" | sed 's/^/      /' | tee -a "$report"
 hget() { /bin/bash "$helper" get "$1"; }
 d3d9() {  # d3d9 <name> [arguments]: d3d9test.exe with the variables the launcher sets; output in <name>.txt
@@ -191,7 +192,7 @@ d3d9() {  # d3d9 <name> [arguments]: d3d9test.exe with the variables the launche
     shift
     ( cd "$dx" && WINEPREFIX="$t/support/prefix" WINEDEBUG=-all WINEDLLOVERRIDES="winemenubuilder.exe=d;d3d9=n,b" \
         VK_ICD_FILENAMES="$icd" VK_DRIVER_FILES="$icd" MVK_CONFIG_LOG_LEVEL=3 DXVK_LOG_LEVEL=info DXVK_LOG_PATH=none \
-        DXVK_STATE_CACHE=0 limit 45 "$app/Contents/Resources/wine/bin/wine" d3d9test.exe --seconds 5 "$@" ) >"$ev/$name.txt" 2>&1
+        DXVK_CONFIG_FILE='C:\TwoFly\dxvk.conf' DXVK_STATE_CACHE=0 limit 45 "$app/Contents/Resources/wine/bin/wine" d3d9test.exe --seconds 5 "$@" ) >"$ev/$name.txt" 2>&1
     c=$?
     grep -aE '^D3D9TEST|^adapter:|MoltenVK version|^info:  DXVK:|^err:' "$ev/$name.txt" | tr -d '\r' | sed 's/^/      /' | tee -a "$report"
     return "$c"
@@ -200,10 +201,14 @@ dxvk_in_prefix() { cmp -s "$dx/x32/d3d9.dll" "$sysdir/syswow64/d3d9.dll" && cmp 
 wine_in_prefix() { cmp -s "$wlib/i386-windows/d3d9.dll" "$sysdir/syswow64/d3d9.dll" && cmp -s "$wlib/x86_64-windows/d3d9.dll" "$sysdir/system32/d3d9.dll"; }
 if [ "$expect" = on ]; then
     check "launcher log names the overrides and the Vulkan driver" grep -q 'dxvk: installed_by_us=.*d3d9=n,b.*Resources/dxvk/MoltenVK_icd.json' "$ev/logs/launcher.log"
+    check "launcher put dxvk.conf in C:\\TwoFly and gives games DXVK_CONFIG_FILE" eval \
+        'cmp -s "$dx/dxvk.conf" "$t/support/prefix/drive_c/TwoFly/dxvk.conf" && grep -q "dxvk: installed_by_us=.*config C:.TwoFly.dxvk.conf" "$ev/logs/launcher.log"'
     check "first start: DXVK is on without any action" test "$(hget dxvk.installed_by_us)" = yes
     check "first start: d3d9.dll in syswow64 (32-bit) and system32 (64-bit) are DXVK's" dxvk_in_prefix
     check "DXVK draws the right pictures" d3d9 d3d9-dxvk
     check "it really is DXVK on the newer MoltenVK" eval 'grep -aq "DXVK: v1.10.3" "$ev/d3d9-dxvk.txt" && grep -aq "MoltenVK version 1.4.2" "$ev/d3d9-dxvk.txt"'
+    check "DXVK reads C:\\TwoFly\\dxvk.conf (d3d9.numBackBuffers = 3)" eval \
+        'grep -aq "Found config file: C:.TwoFly.dxvk.conf" "$ev/d3d9-dxvk.txt" && grep -aq "d3d9.numBackBuffers = 3" "$ev/d3d9-dxvk.txt"'
     # A dummy game: TwoFly.exe -> d3d9test.exe (as prelauncher) -> d3d9test.exe (as the game).
     mkdir -p "$t/games/D3D9 Dummy"
     cp "$dx/d3d9test.exe" "$t/games/D3D9 Dummy/d3d9test.exe"
