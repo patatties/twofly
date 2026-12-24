@@ -14,7 +14,7 @@
 #   macprereqs.sh get <key>           one value from prereqs.state (for TwoFly.sh)
 #   macprereqs.sh fetch-steam <dir>   download Valve's installer to <dir> and check its pinned SHA-256 (never runs it)
 #
-# Items: rosetta (Rosetta 2, Apple Silicon only), prefix (TwoFly's Wine prefix), steam (Windows Steam in that prefix),
+# Items: rosetta (Rosetta 2), prefix (TwoFly's Wine prefix), steam (Windows Steam in that prefix),
 # dxvk (Direct3D 9 through DXVK and MoltenVK, from TwoFly.app, in that prefix), bundled (what TwoFly.app brings: Wine and TwoFly.exe; information only).
 #
 # prereqs.state (key=value) remembers per item whether it was there before TwoFly (existed_before) and whether TwoFly
@@ -87,12 +87,6 @@ state_set() {
 }
 
 # --- What is on this Mac ------------------------------------------------------------------------------------------
-apple_silicon() {
-    local a
-    a="$(tv TWOFLY_PREREQ_FAKE_ARCH)"
-    if [ -n "$a" ]; then [ "$a" = arm64 ]; return; fi
-    [ "$(/usr/sbin/sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ]
-}
 rosetta_present() {
     local f
     f="$(tv TWOFLY_PREREQ_FAKE_ROSETTA)"
@@ -131,8 +125,6 @@ dxvk_foreign() {
     return 1
 }
 dxvk_on() { [ "$(state_get dxvk.installed_by_us)" = yes ] && dxvk_ours x32 && dxvk_ours x64; }
-# Apple Silicon only: MoltenVK 1.4.2 hangs on the Intel Mac it was tried on. The switch is for testing that hang.
-dxvk_not_here() { ! apple_silicon && [ "$(tv TWOFLY_PREREQ_DXVK_ON_INTEL)" != 1 ]; }
 dxvk_payload() { [ -f "$dxvk_dir/SHA256SUMS" ] && [ -f "$dxvk_dir/x32/d3d9.dll" ] && [ -f "$dxvk_dir/x64/d3d9.dll" ]; }
 prefix_size() {
     local k
@@ -153,9 +145,7 @@ cmd_init() {
         say "init: no $state yet, but a prefix from an older TwoFly.dmg: what is there counts as already here"
     fi
     if [ -z "$(state_get rosetta.existed_before)" ]; then
-        if apple_silicon; then rec+=(rosetta.existed_before "$(yn rosetta_present)")
-        else rec+=(rosetta.existed_before no); fi
-        rec+=(rosetta.installed_by_us no)
+        rec+=(rosetta.existed_before "$(yn rosetta_present)" rosetta.installed_by_us no)
     fi
     if [ -z "$(state_get steam.existed_before)" ]; then
         rec+=(steam.existed_before "$(yn steam_present)" steam.installed_by_us no)
@@ -197,10 +187,7 @@ status_rosetta() {
     local eb by title="Rosetta 2" detail="Apple's translator that lets the Intel build of Wine in TwoFly run on Apple Silicon."
     eb="$(state_get rosetta.existed_before)"; by="$(state_get rosetta.installed_by_us)"
     eb="${eb:-unknown}"; by="${by:-no}"
-    if ! apple_silicon; then
-        item rosetta "$title" "$detail" not_needed "Not needed on an Intel Mac" "$eb" "$by" no no no \
-            "Only Apple Silicon Macs need Rosetta 2."
-    elif rosetta_present; then
+    if rosetta_present; then
         local text="Installed"
         if [ "$by" = yes ]; then text="Installed by TwoFly; managed by macOS"
         elif [ "$eb" = yes ]; then text="Installed (already on this Mac)"; fi
@@ -268,9 +255,7 @@ status_dxvk() {
     local detail="Direct3D 9 games run on Metal (DXVK and MoltenVK) instead of Wine's slower OpenGL. Comes with TwoFly.app."
     eb="$(state_get dxvk.existed_before)"; by="$(state_get dxvk.installed_by_us)"; err="$(state_get dxvk.last_error)"
     eb="${eb:-unknown}"; by="${by:-no}"
-    if dxvk_not_here && ! dxvk_foreign; then
-        item dxvk "$title" "$detail" not_needed "Not used on Intel Macs" "$eb" "$by" no no no "Games use Wine's own Direct3D 9 here."
-    elif dxvk_on; then
+    if dxvk_on; then
         item dxvk "$title" "$detail" installed "On, set up by TwoFly" "$eb" "$by" no yes no ""
     elif dxvk_foreign; then
         item dxvk "$title" "$detail" installed "Another d3d9.dll is in use" "$eb" "$by" no no no \
@@ -320,7 +305,6 @@ cmd_status() {
 
 # --- Rosetta 2 ----------------------------------------------------------------------------------------------------
 install_rosetta() {
-    if ! apple_silicon; then result "Rosetta 2 is not needed on an Intel Mac."; return 0; fi
     if rosetta_present; then result "Rosetta 2 is already installed."; return 0; fi
     info "Installing Rosetta 2 (macOS asks for your password)"
     local f
@@ -488,7 +472,6 @@ install_dxvk() {
         result "The DXVK files in TwoFly.app are damaged. Download TwoFly.dmg again."
         return 3
     fi
-    if dxvk_not_here; then result "DXVK is not used on Intel Macs: games use Wine's own Direct3D 9."; return 2; fi
     version="$(head -n 1 "$dxvk_dir/version.txt" 2>/dev/null)"
     info "Setting up ${version:-DXVK}"
     info "Checking Direct3D 9 on this Mac"
@@ -539,14 +522,6 @@ undo_dxvk() {
 cmd_ensure_dxvk() {
     local checking
     dxvk_payload && prefix_ready || return 0
-    if dxvk_not_here; then
-        say "dxvk: not used on Intel Macs"
-        if [ "$(state_get dxvk.installed_by_us)" = yes ]; then  # a prefix moved here from an Apple Silicon Mac
-            dxvk_restore
-            state_set dxvk.installed_by_us no dxvk.installed_at ""
-        fi
-        return 0
-    fi
     checking="$(state_get dxvk.checking)"
     if [ -n "$checking" ] && kill -0 "${checking%% *}" 2>/dev/null; then
         say "dxvk: another start of TwoFly is checking it now"

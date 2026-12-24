@@ -45,16 +45,8 @@ concurrency:
 
 jobs:
   prereqs-helper:
-    # Unit test of macos/macprereqs.sh with fakes (never installs Rosetta or Steam), on both kinds of Mac.
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: macos-15
-            name: apple-silicon
-          - runner: macos-15-intel
-            name: intel
-    runs-on: ${{ matrix.runner }}
+    # Unit test of macos/macprereqs.sh with fakes (never installs Rosetta or Steam).
+    runs-on: macos-15
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -63,7 +55,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: prereqs-helper-${{ matrix.name }}
+          name: prereqs-helper
           path: evidence
           if-no-files-found: warn
 
@@ -171,17 +163,7 @@ jobs:
 
   smoke-test:
     needs: build
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: macos-15        # Apple Silicon: Wine through Rosetta 2
-            name: apple-silicon
-            dxvk: "on"
-          - runner: macos-15-intel  # Intel: Wine natively, without DXVK. MoltenVK 1.4.2 hangs on the GPU of this
-            name: intel             # virtual Mac, so the smoke test also proves that such a hang cannot stop TwoFly.
-            dxvk: "off"
-    runs-on: ${{ matrix.runner }}
+    runs-on: macos-15  # Apple Silicon: Wine through Rosetta 2
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
@@ -194,13 +176,12 @@ jobs:
       - name: Smoke test (TwoFly test mode, no focus, no update, no game started)
         env:
           # The released exe has no MAC tab yet; its checks run with an exe built from these sources.
-          DXVK_EXPECT: ${{ matrix.dxvk }}
           TWOFLY_SMOKE_PREREQS: ${{ needs.build.outputs.exe == 'source' && '1' || '' }}
         run: bash macos/smoke-test.sh dmg/TwoFly.dmg evidence
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: smoke-test-${{ matrix.name }}
+          name: smoke-test
           path: evidence
           if-no-files-found: warn

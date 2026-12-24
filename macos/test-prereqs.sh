@@ -33,12 +33,12 @@ fresh() {
     S="$C/support"; P="$S/prefix"; L="$C/logs/launcher.log"
     mkdir -p "$C/logs"
     export TWOFLY_MAC_SUPPORT="$S" TWOFLY_MAC_LOGS="$C/logs" TWOFLY_PREREQ_TEST=1
-    export TWOFLY_PREREQ_FAKE_ARCH="${1:-arm64}" TWOFLY_PREREQ_FAKE_ROSETTA="$C/rosetta-installed"
+    export TWOFLY_PREREQ_FAKE_ROSETTA="$C/rosetta-installed"
     export TWOFLY_PREREQ_FAKE_STEAM_RUN=1 TWOFLY_PREREQ_FAKE_DXVK_CHECK=ok
     export TWOFLY_PREREQ_DXVK_DIR="$C/dxvk" TWOFLY_MAC_WINE="$C/wine"
     unset TWOFLY_DXVK_OFF TWOFLY_PREREQ_DXVK_CHECK_SECONDS TWOFLY_PREREQ_STEAM_URL TWOFLY_PREREQ_STEAM_SHA256 TWOFLY_PREREQ_FAKE_ROSETTA_FAIL
     note ""
-    note "--- case $case_no: $2"
+    note "--- case $case_no: $1"
 }
 h() { "$sh_" "$helper" "$@"; }
 hq() { "$sh_" "$helper" "$@" >>"$C/out.txt" 2>&1; }
@@ -82,7 +82,7 @@ ok "bash 3.2 syntax: macprereqs.sh" "$sh_" -n "$helper"
 for f in "$here"/*.sh; do ok "syntax: $(basename "$f")" "$sh_" -n "$f"; done
 
 # 1 fresh Apple Silicon Mac with Rosetta, no prefix yet
-fresh arm64 "fresh Apple Silicon Mac with Rosetta, first start"
+fresh "fresh Apple Silicon Mac with Rosetta, first start"
 touch "$C/rosetta-installed"
 ok "init succeeds" hq init
 ok "rosetta.existed_before=yes" eq "$(g rosetta.existed_before)" yes
@@ -110,7 +110,7 @@ for it in rosetta prefix dxvk steam bundled; do
     done
     ok "$it has every contract field${missing:+ (missing:$missing)}" test -z "$missing"
     ok "$it.status is a contract value ($(sv "$it.status"))" eval \
-        'case "$(sv $it.status)" in installed|missing|not_needed|ready|remove_pending|included|working|error) true;; *) false;; esac'
+        'case "$(sv $it.status)" in installed|missing|ready|remove_pending|included|working|error) true;; *) false;; esac'
     for f in existed_before; do ok "$it.$f is yes|no|unknown" eval 'case "$(sv $it.$f)" in yes|no|unknown) true;; *) false;; esac'; done
     for f in installed_by_us can_install can_undo attention; do ok "$it.$f is yes|no" eval 'case "$(sv $it.$f)" in yes|no) true;; *) false;; esac'; done
 done
@@ -124,7 +124,7 @@ ok "bundled included, no buttons" eq "$(sv bundled.status)/$(sv bundled.can_inst
 ok "status prints status.txt too" eval '[ "$(h status | grep -c =)" -eq "$(grep -c = "$st")" ]'
 
 # 2 Rosetta missing, installed by TwoFly, never undone
-fresh arm64 "Apple Silicon without Rosetta: TwoFly installs it"
+fresh "Apple Silicon without Rosetta: TwoFly installs it"
 ok "init" hq init
 ok "rosetta.existed_before=no" eq "$(g rosetta.existed_before)" no
 hq status
@@ -142,15 +142,8 @@ ok "undo rosetta: state untouched" cmp -s "$S/prereqs.state" "$C/state.before"
 ok "undo rosetta: Rosetta still there" test -e "$C/rosetta-installed"
 ok "init after a restart keeps installed_by_us" eval 'hq init && [ "$(g rosetta.installed_by_us)" = yes ]'
 
-# 3 Intel Mac
-fresh x86_64 "Intel Mac"
-hq init; hq status
-ok "rosetta not_needed, no buttons" eq "$(sv rosetta.status)/$(sv rosetta.can_install)/$(sv rosetta.can_undo)/$(sv rosetta.attention)" not_needed/no/no/no
-hq install rosetta; code=$?
-ok "install rosetta on Intel does nothing (exit 0, fake file not created)" eval '[ $code = 0 ] && [ ! -e "$C/rosetta-installed" ]'
-
 # 4 Steam installed by TwoFly, then undone: only Steam goes
-fresh arm64 "Steam installed by TwoFly, then UNDO"
+fresh "Steam installed by TwoFly, then UNDO"
 touch "$C/rosetta-installed"; hq init; make_prefix
 echo mine >"$P/drive_c/users/me/mine.txt"
 fake_installer good
@@ -173,7 +166,7 @@ hq status
 ok "steam missing again, INSTALL offered" eq "$(sv steam.status)/$(sv steam.can_install)" missing/yes
 
 # 5 Steam already in the prefix before TwoFly's state: never claimed, never undone
-fresh arm64 "Steam already there (prefix from an older dmg, no state file)"
+fresh "Steam already there (prefix from an older dmg, no state file)"
 touch "$C/rosetta-installed"; make_prefix; put_steam
 ok "init (legacy prefix)" hq init
 ok "steam.existed_before=yes" eq "$(g steam.existed_before)" yes
@@ -192,14 +185,14 @@ hq install steam
 ok "install steam when it is there: nothing claimed" eq "$(g steam.installed_by_us)" no
 
 # 6 Steam installed by someone else after init: not TwoFly's either
-fresh arm64 "Steam appeared later, not through TwoFly"
+fresh "Steam appeared later, not through TwoFly"
 touch "$C/rosetta-installed"; hq init; make_prefix; put_steam; hq status
 ok "status: Installed (not by TwoFly), no UNDO" eq "$(sv steam.status_text)/$(sv steam.can_undo)" "Installed (not by TwoFly)/no"
 hq undo steam; code=$?
 ok "undo refused (exit 2), Steam stays" eval '[ $code = 2 ] && steam_exe'
 
 # 7 Valve's installer changed: hash mismatch
-fresh arm64 "the downloaded installer does not match the pinned SHA-256"
+fresh "the downloaded installer does not match the pinned SHA-256"
 touch "$C/rosetta-installed"; hq init; make_prefix
 fake_installer changed
 export TWOFLY_PREREQ_STEAM_SHA256=0000000000000000000000000000000000000000000000000000000000000000
@@ -225,7 +218,7 @@ else
 fi
 
 # 8 removing the prefix: pending, keep, finish
-fresh arm64 "REMOVE the Windows environment, KEEP, and the removal after TwoFly closed"
+fresh "REMOVE the Windows environment, KEEP, and the removal after TwoFly closed"
 touch "$C/rosetta-installed"; hq init; make_prefix
 mkdir -p "$C/games" "$C/settings" "$P/drive_c/TwoFly"
 echo game >"$C/games/game.exe"; echo ini >"$C/settings/twofly.ini"
@@ -258,7 +251,7 @@ hq undo prefix; hq finish-remove
 ok "a real C:\\TwoFly\\Games folder is kept" eval 'ls "$S"/Kept*/Games/"Old Game"/old.exe >/dev/null 2>&1'
 
 # 9 the watcher: requests from TwoFly.exe
-fresh arm64 "watcher round trip"
+fresh "watcher round trip"
 touch "$C/rosetta-installed"; hq init; make_prefix; hq status
 fake_installer good
 sleep 600 &
@@ -303,7 +296,7 @@ kill "$sleeper"; wait "$watcher" 2>/dev/null
 cp "$L" "$ev/launcher-watcher-case.log"
 
 # 11 DXVK: on by default, UNDO, declined, INSTALL again
-fresh arm64 "DXVK by default, UNDO, stays off, INSTALL again"
+fresh "DXVK by default, UNDO, stays off, INSTALL again"
 touch "$C/rosetta-installed"; hq init; make_dxvk one
 ok "ensure-dxvk without a prefix does nothing" eval 'hq ensure-dxvk && [ ! -e "$P" ]'
 make_prefix; make_wine_d3d9; hq init; hq status
@@ -344,7 +337,7 @@ hq undo dxvk
 ok "nor removed by UNDO" grep -q "somebody else" "$(sys32)"
 
 # 13 DXVK does not work on this Mac
-fresh arm64 "the check on this Mac fails"
+fresh "the check on this Mac fails"
 hq init; make_prefix; make_wine_d3d9; make_dxvk one
 TWOFLY_PREREQ_FAKE_DXVK_CHECK=fail hq ensure-dxvk; code=$?
 ok "exit 1, Wine's own files back, not claimed" eval '[ $code = 1 ] && wine_files && [ "$(g dxvk.installed_by_us)" = no ]'
@@ -356,7 +349,7 @@ ok "tried again with other files in a new TwoFly.app" eval 'hq ensure-dxvk && dx
 
 
 # 13b the check itself, with a fake Wine: one that leaves a process behind, one that hangs, one that was cut off
-fresh arm64 "the check on this Mac: a process stays behind, a hang, a check that never finished"
+fresh "the check on this Mac: a process stays behind, a hang, a check that never finished"
 hq init; make_prefix; make_wine_d3d9; make_dxvk one; mkdir -p "$C/wine/bin"
 unset TWOFLY_PREREQ_FAKE_DXVK_CHECK
 fake_wine() { printf '#!/bin/bash\n%s\n' "$1" >"$C/wine/bin/wine"; chmod +x "$C/wine/bin/wine"; }
@@ -380,19 +373,8 @@ ok "a check that never finished: off at the next start, not tried again" eval 'h
 sed -i.bak -e "s/^dxvk.checking=.*/dxvk.checking=$$ $sum/" -e 's/^dxvk.failed_payload=.*/dxvk.failed_payload=/' "$S/prereqs.state"
 ok "a check still running in another start is left alone" eval 'hq ensure-dxvk && wine_files && [ "$(g dxvk.checking)" = "$$ $sum" ]'
 
-# 13c Intel: never used
-fresh x86_64 "an Intel Mac"
-hq init; make_prefix; make_wine_d3d9; make_dxvk one; hq ensure-dxvk
-ok "ensure-dxvk changes nothing" eval 'wine_files && [ "$(g dxvk.installed_by_us)" = no ] && grep -q "not used on Intel Macs" "$L"'
-hq install dxvk
-ok "INSTALL refused (exit 2)" eq "$?" 2
-hq status
-ok "status: not needed, no buttons" eq "$(sv dxvk.status)/$(sv dxvk.status_text)/$(sv dxvk.can_install)/$(sv dxvk.can_undo)" "not_needed/Not used on Intel Macs/no/no"
-TWOFLY_PREREQ_FAKE_ARCH=arm64 hq ensure-dxvk
-ok "a prefix that comes from an Apple Silicon Mac gets Wine's own files back" eval 'dxvk_files && hq ensure-dxvk && wine_files && [ "$(g dxvk.installed_by_us)" = no ]'
-
 # 14 a native d3d9.dll that was there before TwoFly
-fresh arm64 "somebody's own d3d9.dll in an older prefix"
+fresh "somebody's own d3d9.dll in an older prefix"
 make_prefix; make_wine_d3d9; make_dxvk one; printf 'MZ their own\n' >"$(sys32)"
 hq init
 ok "dxvk.existed_before=yes" eq "$(g dxvk.existed_before)" yes
@@ -404,7 +386,7 @@ ok "INSTALL and UNDO refused (exit 2)" eq "$code" 2/2
 ok "still theirs" grep -q "their own" "$(sys32)"
 
 # 15 damaged files in the app, no files in the app, a pending removal, the state after a removal
-fresh arm64 "damaged TwoFly.app, app without DXVK, prefix removal"
+fresh "damaged TwoFly.app, app without DXVK, prefix removal"
 hq init; make_prefix; make_wine_d3d9; make_dxvk one; printf 'x' >>"$C/dxvk/x64/d3d9.dll"
 h install dxvk >"$C/out.txt" 2>&1
 ok "hash mismatch: refused with exit 3" eq "$?" 3

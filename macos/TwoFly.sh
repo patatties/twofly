@@ -24,7 +24,8 @@
 # applies it to the game at every start, so a Mac gets borderless fullscreen and no frame cap without My Games settings.
 #
 # For tests: TWOFLY_MAC_SUPPORT, TWOFLY_MAC_GAMES and TWOFLY_MAC_LOGS replace the three folders above;
-# TWOFLY_TESTMODE=1 also means: no dialogs and no Finder window from this script.
+# TWOFLY_TESTMODE=1 also means: no dialogs and no Finder window from this script, and TWOFLY_TEST_ARCH=x86_64 then stands in
+# for an Intel Mac (not supported: a message and exit code 7).
 
 set -u
 
@@ -38,10 +39,7 @@ app_dir="$(dirname "$bundle")"                # the folder TwoFly.app (or the mo
 quiet=0
 [ "${TWOFLY_TESTMODE:-}" = 1 ] && quiet=1
 
-mkdir -p "$support" "$logs" || exit 1
 log="$logs/launcher.log"
-# Keep the log small: start over when it passes 2 MB.
-if [ -f "$log" ] && [ "$(stat -f %z "$log" 2>/dev/null || echo 0)" -gt 2097152 ]; then mv -f "$log" "$log.old"; fi
 say() { printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >>"$log"; }
 
 # A message box; in test mode only the log.
@@ -54,6 +52,22 @@ on run argv
 end run
 EOF
 }
+
+# --- Apple Silicon only -------------------------------------------------------------------------------------------
+# Before anything is made or installed. hw.optional.arm64 is 1 on every M chip, also when this script itself runs under
+# Rosetta 2 (uname -m says x86_64 then); an Intel Mac does not have it.
+mac_arch=x86_64
+if [ "$(/usr/sbin/sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ] || [ "$(uname -m)" = arm64 ]; then mac_arch=arm64; fi
+[ "$quiet" = 1 ] && mac_arch="${TWOFLY_TEST_ARCH:-$mac_arch}"
+if [ "$mac_arch" != arm64 ]; then
+    [ "$quiet" = 1 ] && mkdir -p "$logs"
+    alert "TwoFly needs a Mac with Apple Silicon (M1 or newer)." 2>/dev/null  # no log folder yet: then only the message
+    exit 7
+fi
+
+mkdir -p "$support" "$logs" || exit 1
+# Keep the log small: start over when it passes 2 MB.
+if [ -f "$log" ] && [ "$(stat -f %z "$log" 2>/dev/null || echo 0)" -gt 2097152 ]; then mv -f "$log" "$log.old"; fi
 
 # The prerequisites helper. It gets the macOS paths (the TWOFLY_* conversion below is only for TwoFly.exe).
 prereqs="$res/mac/macprereqs.sh"
@@ -68,15 +82,13 @@ say "start: TwoFly.app $(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionS
 # install from an older TwoFly.dmg (a prefix, no state yet) counts as already here, so UNDO never claims it.
 prereq init || say "prereqs: init failed"
 
-# --- Wine for this CPU --------------------------------------------------------------------------------------------
-# Resources/wine is the x86_64 Wine (Intel Macs natively, Apple Silicon through Rosetta 2). A native arm64 Wine in
-# Resources/wine-arm64 would be preferred on Apple Silicon; this release does not ship one.
+# --- Wine and Rosetta 2 -------------------------------------------------------------------------------------------
+# Resources/wine is an x86_64 Wine: it runs through Rosetta 2. A native arm64 Wine in Resources/wine-arm64 would be
+# preferred; this release does not ship one.
 wine_dir="$res/wine"
-apple_silicon=0
-[ "$(/usr/sbin/sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ] && apple_silicon=1
-if [ "$apple_silicon" = 1 ] && [ -x "$res/wine-arm64/bin/wine" ]; then
+if [ -x "$res/wine-arm64/bin/wine" ]; then
     wine_dir="$res/wine-arm64"
-elif [ "$apple_silicon" = 1 ] && ! /usr/bin/arch -x86_64 /usr/bin/true 2>/dev/null; then
+elif ! /usr/bin/arch -x86_64 /usr/bin/true 2>/dev/null; then
     say "Rosetta 2 is not installed"
     if [ "$quiet" = 1 ]; then exit 3; fi
     answer="$(/usr/bin/osascript -e 'display dialog "TwoFly runs Windows programs with Wine, which needs Rosetta 2 on this Mac.\n\nInstall Rosetta 2 now? (Apple asks for your password.)" with title "TwoFly" buttons {"Cancel", "Install"} default button "Install" with icon caution' -e 'button returned of result' 2>/dev/null)"
@@ -143,7 +155,7 @@ prereq ensure-dxvk >/dev/null 2>&1
 if [ -n "$(prereq get dxvk.failed_payload)" ]; then
     export TWOFLY_DXVK_OFF=1
     say "dxvk: off after a failed check; games get Wine's own Direct3D 9 and Vulkan"
-elif [ "$apple_silicon" = 1 ] && [ -f "$res/dxvk/MoltenVK_icd.json" ] && [ "$(prereq get dxvk.existed_before)" != yes ]; then
+elif [ -f "$res/dxvk/MoltenVK_icd.json" ] && [ "$(prereq get dxvk.existed_before)" != yes ]; then
     export WINEDLLOVERRIDES="winemenubuilder.exe=d;d3d9=n,b${own_overrides:+;$own_overrides}"
     # The MoltenVK that comes with DXVK: the one in Wine is older and refuses the memory of 32-bit programs.
     export VK_ICD_FILENAMES="$res/dxvk/MoltenVK_icd.json" VK_DRIVER_FILES="$res/dxvk/MoltenVK_icd.json"
@@ -288,7 +300,7 @@ prereq status >/dev/null 2>&1 || say "prereqs: status failed"
 # when this Mac fits its runtime (TWOFLY_MAC_ARCH, TWOFLY_MAC_OS) and the helper is alive. The helper gets a clean
 # environment: nothing of this Wine (prefix, DXVK, MoltenVK) may reach the other runtime.
 export TWOFLY_GAMESMAC_DIR="$support/gamesmac"
-if [ "$apple_silicon" = 1 ]; then export TWOFLY_MAC_ARCH=arm64; else export TWOFLY_MAC_ARCH=x86_64; fi
+export TWOFLY_MAC_ARCH="$mac_arch"
 TWOFLY_MAC_OS="$(sw_vers -productVersion 2>/dev/null)"
 export TWOFLY_MAC_OS
 gamesmac="$res/mac/gamesmac.sh"

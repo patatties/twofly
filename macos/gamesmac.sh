@@ -475,8 +475,6 @@ mac_app() {
     if [ "${TWOFLY_TESTMODE:-}" = 1 ]; then
         from="${TWOFLY_TEST_GAMESMAC_URL:-}"
         case "$from" in '') return 0 ;; /*) from="file://$from" ;; esac
-    elif [ "$(this_arch)" != arm64 ]; then
-        return 0
     fi
     # A package of this game, whatever its name, stays as it is: it updates itself.
     grep -qs "\"id\"[[:space:]]*:[[:space:]]*\"$id\"" "$dir"/*/Contents/Resources/twofly.json "$dir"/*/twofly.json && return 0
