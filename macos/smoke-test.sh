@@ -157,6 +157,7 @@ cp "$app/Contents/Resources/TwoFly.exe" "$t/games/Wine Notepad/notepad.exe"
 wineroot="$t/support/runtimes/$rt/wine"
 shot="$ev/twofly-games.bmp"
 start=$(date +%s)
+others=" $(ps -axo pid= | tr -s ' \n' ' ') "  # another TwoFly that is open on this Mac is not ours
 TWOFLY_TAB=games TWOFLY_SCREENSHOT="$shot" TWOFLY_SCREENSHOT_SECONDS=20 \
     limit 600 "$app/Contents/MacOS/TwoFly" >>"$ev/commands.log" 2>&1 &
 pid=$!
@@ -166,7 +167,8 @@ for _ in $(seq 1 120); do
     kill -0 "$pid" 2>/dev/null || break
     if [ -f "$t/support/prefix-twofly/.twofly-ready" ] && [ ! -f "$ev/desktop.png" ]; then
         sleep 14
-        ps -axo flags=,pid=,command= | grep -E 'TwoFly\.exe|wineserver|services\.exe|explorer\.exe' | grep -v grep >"$ev/processes.txt"
+        ps -axo flags=,pid=,command= | grep -E 'TwoFly\.exe|wineserver|services\.exe|explorer\.exe' | grep -v grep |
+            while read -r flags p cmd; do case "$others" in *" $p "*) ;; *) printf '%8s %6s %s\n' "$flags" "$p" "$cmd" ;; esac; done >"$ev/processes.txt"
         screencapture -x "$ev/desktop.png" >>"$ev/commands.log" 2>&1 || note "INFO  screencapture failed"
     fi
 done
@@ -469,7 +471,7 @@ EOF
     note "      wine-calls.txt:"
     sed 's/^/        /' "$rec" | tee -a "$report" >/dev/null
     check "PLAY went through GamesMac (TwoFly log)" eval 'gmtwofly | grep -q "through GamesMac (test t1, package 1.0.0"'
-    check "helper: runtime downloaded, SHA-256 checked, unpacked" eval 'grep -q "SHA-256 ok ($gmsha)" "$gmlog" && grep -q "runtime test t1 ready" "$gmlog" && [ -f "$t/support/runtimes/test-t1/.twofly-runtime" ]'
+    check "helper: runtime downloaded, SHA-256 checked, unpacked" eval 'grep -q "SHA-256 ok ($gmsha)" "$gmlog" && grep -q "runtime test t1: ready" "$gmlog" && [ -f "$t/support/runtimes/test-t1/.twofly-runtime" ]'
     check "helper: its own prefix (prefix-test), with C:\\TwoFly\\Games -> the games folder" eval '[ -f "$t/support/prefix-test/.twofly-ready" ] && [ "$(readlink "$t/support/prefix-test/drive_c/TwoFly/Games")" = "$gm/games/Games" ]'
     check "the game was started as C:\\TwoFly\\Games\\... with the package's and TwoFly's arguments" grep -qF 'start: C:\TwoFly\Games\CoD2 Online\CoD2Online.exe --from-package' "$rec"
     check "...in the game's folder" grep -qF "cwd: $(cd "$gmgame" && pwd -P)" "$rec"

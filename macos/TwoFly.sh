@@ -525,8 +525,7 @@ if [ ! -f "$again" ] && [ "$(exe_now)" != "$exe_before" ]; then
     say "TwoFly.exe was updated and started again"
     "$wineserver" -w >>"$log" 2>&1
 fi
-kill "$watcher_pid" 2>/dev/null
-rm -f "$support/prereqs/watcher.alive"
+kill "$watcher_pid" 2>/dev/null  # (it takes its watcher.alive away itself, unless a new TwoFly is there already)
 # REMOVE on the MAC tab: once TwoFly.exe is closed and every Wine program of this prefix has ended, the prefix goes.
 if [ "$(prereq get prefix.remove_pending)" = yes ]; then
     say "removing the Windows environment as asked on the MAC tab"

@@ -457,6 +457,7 @@ cmd_watch() {
     # Whatever a previous session left behind is not run.
     rm -f "$reqdir"/* 2>/dev/null
     say "watcher: started (pid $$) for pid $pid"
+    printf '%s\n' "$$" >"$dir/watcher.pid"
     last_beat=0
     beat
     while kill -0 "$pid" 2>/dev/null; do
@@ -467,7 +468,8 @@ cmd_watch() {
         done
         sleep 0.5
     done
-    rm -f "$dir/watcher.alive"
+    # TwoFly closed and opened again at once: the watcher of the new one is there already, and the file is its sign of life.
+    [ "$(cat "$dir/watcher.pid" 2>/dev/null)" = "$$" ] && rm -f "$dir/watcher.alive" "$dir/watcher.pid"
     say "watcher: stopped (pid $pid has ended)"
 }
 

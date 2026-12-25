@@ -268,6 +268,15 @@ sleep 600 & sleeper=$!
 sleep 2
 ok "a stale request from an earlier session is dropped, not run" eval '[ ! -e "$R/old.req" ] && [ ! -e "$R/old.done" ] && steam_exe'
 kill "$sleeper"; wait "$watcher" 2>/dev/null
+# closed and opened again at once: the old watcher stops while the new one is there
+sleep 60 & s1=$!; sleep 60 & s2=$!
+"$sh_" "$helper" watch "$s1" >>"$C/watch.out" 2>&1 & w1=$!
+sleep 2
+"$sh_" "$helper" watch "$s2" >>"$C/watch.out" 2>&1 & w2=$!
+sleep 1; kill "$s1"; wait "$w1" 2>/dev/null
+ok "an old watcher that stops leaves the sign of life of the new one" test -f "$S/prereqs/watcher.alive"
+kill "$s2"; wait "$w2" 2>/dev/null
+ok "...and the new one takes it away" test ! -e "$S/prereqs/watcher.alive"
 cp "$L" "$ev/launcher-watcher-case.log"
 
 # 10 the real Valve installer still matches the pin (downloaded, never run)
