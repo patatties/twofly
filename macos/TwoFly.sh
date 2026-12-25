@@ -46,6 +46,8 @@ rt_sha=8919bf14223fe977c82be975122d651f3c5d4e9508d28d2f9ad1a7598b933a25
 rt_size=114815804
 rt_macos=27  # what it needs
 
+given=(--env "HOME=$HOME")  # for a new start of this app (after an update): what this one was started with
+while IFS= read -r name; do given+=(--env "$name=${!name}"); done < <(compgen -e | grep '^TWOFLY_')
 contents="$(cd "$(dirname "$0")/.." && pwd)"
 res="$contents/Resources"
 support="${TWOFLY_MAC_SUPPORT:-$HOME/Library/Application Support/TwoFly}"
@@ -74,16 +76,20 @@ EOF
 
 # The window of the first start: what is going on, a bar and one line below it. Closing it stops the start.
 # progress <text> [percent, -1 = just busy] [line below]: shows it (once) and says this in it; in test mode only with TWOFLY_TEST_WINDOW=1
+# macOS gives TwoFly's icon in the Dock and the front to the first program with a window that this script starts itself. That has
+# to be TwoFly.exe, so the window is started by a subshell that ends at once.
 window_file="$support/progress"
 window_pid=""
 progress() {
     [ "$quiet" = 1 ] && [ "${TWOFLY_TEST_WINDOW:-}" != 1 ] && return 0
     printf 'text=%s\nprogress=%s\ndetail=%s\n' "$1" "${2:--1}" "${3:-}" >"$window_file.tmp" && mv -f "$window_file.tmp" "$window_file"
     [ -n "$window_pid" ] && return 0
-    rm -f "$window_file.closed"
-    /usr/bin/osascript -l JavaScript - "$window_file" "$res/TwoFly.icns" >>"$log" 2>&1 <<'EOF' &
+    rm -f "$window_file.closed" "$window_file.pid"
+    (
+        /usr/bin/osascript -l JavaScript - "$window_file" "$res/TwoFly.icns" >>"$log" 2>&1 <<'EOF' &
 ObjC.import('Cocoa');
 ObjC.import('CoreGraphics');
+ObjC.bindFunction('kill', ['int', ['int', 'int']]);
 var file, win, label, detail, bar, busy = null, ticks = 0;
 function status() {
     var o = {}, s = $.NSString.stringWithContentsOfFileEncodingError(file, $.NSUTF8StringEncoding, null);
@@ -102,7 +108,7 @@ function tick() {
     var o = status();
     ticks++;
     if (!win.isVisible && !o.until && o.done !== '1') $.NSFileManager.defaultManager.createFileAtPathContentsAttributes(file + '.closed', $.NSData.data, null);
-    if (o.done === '1' || !win.isVisible || (o.until && (shows(parseInt(o.until, 10)) || ticks > 120))) { $.NSApplication.sharedApplication.terminate(null); return; }
+    if (o.done === '1' || !win.isVisible || (o.until && (shows(parseInt(o.until, 10)) || $.kill(parseInt(o.until, 10), 0) !== 0 || ticks > 120))) { $.NSApplication.sharedApplication.terminate(null); return; }
     if (o.until) return;
     ticks = 0;
     label.stringValue = o.text || '';
@@ -153,7 +159,10 @@ function run(argv) {
     app.run;
 }
 EOF
-    window_pid=$!
+        echo $! >"$window_file.pid"
+    )
+    window_pid="$(cat "$window_file.pid")"
+    rm -f "$window_file.pid"
 }
 progress_close() {
     [ -n "$window_pid" ] || return 0
@@ -211,6 +220,12 @@ fi
 mkdir -p "$support" "$logs" || exit 1
 # Keep the log small: start over when it passes 2 MB.
 if [ -f "$log" ] && [ "$(stat -f %z "$log" 2>/dev/null || echo 0)" -gt 2097152 ]; then mv -f "$log" "$log.old"; fi
+# Mach9 writes some 20 lines about itself for every program it starts: those of earlier starts go.
+if grep -aq '^compatdb: ' "$log" 2>/dev/null; then
+    grep -av '^compatdb: \|^msync: ' "$log" >"$log.tmp"
+    cat "$log.tmp" >"$log"
+    rm -f "$log.tmp"
+fi
 setup_lock=""
 trap 'progress_close; [ -n "$setup_lock" ] && rm -rf "$setup_lock"' EXIT
 
@@ -289,7 +304,7 @@ if [ -n "$setup_lock" ] && [ "$(cat "$ready" 2>/dev/null)" != "$rt_name $rt_tag"
         # what an unfinished first start left: nothing of the player is in it yet
         [ -e "$WINEPREFIX/drive_c/TwoFly" ] || rm -rf "$WINEPREFIX"
     fi
-    if [ "$(free_mb)" -lt 900 ]; then
+    if [ "$(free_mb)" -lt $((rt_size / 130000)) ]; then  # about 880 MB: a new prefix is 770
         alert "$no_room"
         exit 4
     fi
@@ -475,6 +490,12 @@ while IFS= read -r name; do
     esac
 done < <(compgen -e | grep '^TWOFLY_')
 
+# After an update of itself TwoFly.exe makes this file and ends, and this script starts it again (see the end). One that TwoFly.exe
+# starts itself would have no icon in the Dock and would stay behind other windows.
+again="$support/prereqs/restart"
+rm -f "$again"
+winenv+=("TWOFLY_MAC_RESTART=Z:$(printf '%s' "$again" | tr '/' '\\')")
+
 # --- Run ----------------------------------------------------------------------------------------------------------
 args=()
 for a in "$@"; do
@@ -498,8 +519,9 @@ watcher_pid=$!
 wait "$twofly_pid"
 code=$?
 say "TwoFly.exe ended with $code"
-# After an update TwoFly.exe has started itself again, as another process: this script and its two helpers stay for that one.
-if [ "$(exe_now)" != "$exe_before" ]; then
+# After an update by a TwoFly.exe that does not know $again, it has started itself again, as another process: this script and its two
+# helpers stay for that one.
+if [ ! -f "$again" ] && [ "$(exe_now)" != "$exe_before" ]; then
     say "TwoFly.exe was updated and started again"
     "$wineserver" -w >>"$log" 2>&1
 fi
@@ -510,5 +532,15 @@ if [ "$(prereq get prefix.remove_pending)" = yes ]; then
     say "removing the Windows environment as asked on the MAC tab"
     "$wineserver" -w >>"$log" 2>&1
     prereq finish-remove || say "prereqs: the prefix could not be removed"
+fi
+if [ -f "$again" ]; then
+    rm -f "$again"
+    say "TwoFly.exe was updated: starting it again"
+    # Opened by Finder or the Dock (launchd is the parent): once more in the same way, for the icon and the front.
+    given+=(--env TWOFLY_SELFUPDATED=1)
+    [ ${#args[@]} -gt 0 ] && given+=(--args "${args[@]}")
+    if [ "$PPID" = 1 ] && /usr/bin/open -n "$bundle" "${given[@]}" >>"$log" 2>&1; then exit 0; fi
+    trap - EXIT
+    TWOFLY_SELFUPDATED=1 exec /bin/bash "$0" ${args[@]+"${args[@]}"}
 fi
 exit "$code"

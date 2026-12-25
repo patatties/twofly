@@ -54,16 +54,16 @@ perl "$root/server.pl" "$root/rt.tar.xz" "$root" & server=$!
 for _ in $(seq 1 40); do [ -s "$root/port" ] && break; sleep 0.25; done
 base="http://127.0.0.1:$(cat "$root/port")"
 
-# fresh <name>: a Mac where TwoFly never ran. go <path or URL> [NAME=VALUE ...]: one start; sets CODE and SECS
+# fresh <name>: a Mac where TwoFly never ran. go <path or URL> [NAME=VALUE ...]: one start; sets CODE and SECS. start: becomes the launcher
 fresh() { S="$root/$1/support"; L="$root/$1/logs"; mkdir -p "$root/$1/home" "$L"; : >"$root/requests.txt"; note ""; note "--- $2"; }
 start() {
     local url="$1"; shift
     case "$url" in http*) ;; *) url="$base/$url" ;; esac
-    env -i HOME="$(dirname "$L")/home" PATH=/usr/bin:/bin:/usr/sbin:/sbin TMPDIR="${TMPDIR:-/tmp/}" USER="$(id -un)" LANG=en_US.UTF-8 \
+    exec env -i HOME="$(dirname "$L")/home" PATH=/usr/bin:/bin:/usr/sbin:/sbin TMPDIR="${TMPDIR:-/tmp/}" USER="$(id -un)" LANG=en_US.UTF-8 \
         TWOFLY_MAC_SUPPORT="$S" TWOFLY_MAC_LOGS="$L" TWOFLY_MAC_GAMES="$(dirname "$L")/games" TWOFLY_TESTMODE=1 TWOFLY_TEST_ARCH=arm64 \
         TWOFLY_TEST_MACOS=27.0 TWOFLY_TEST_RUNTIME="t1 $url ${RTSHA:-$sha} $size" "$@" /bin/bash "$app/Contents/MacOS/TwoFly"
 }
-go() { local t=$SECONDS; export -f start 2>/dev/null; start "$@" >>"$ev/commands.log" 2>&1; CODE=$?; SECS=$((SECONDS - t)); note "      exit code $CODE after $SECS s; $(grep 'message: ' "$L/launcher.log" | tail -1 | cut -d' ' -f3-)"; }
+go() { local t=$SECONDS; ( start "$@" ) >>"$ev/commands.log" 2>&1; CODE=$?; SECS=$((SECONDS - t)); note "      exit code $CODE after $SECS s; $(grep 'message: ' "$L/launcher.log" | tail -1 | cut -d' ' -f3-)"; }
 said() { grep 'message: ' "$L/launcher.log" | tail -1 | grep -q "$1"; }
 started() { grep -q 'C:\\TwoFly\\TwoFly.exe' "$S/wine-calls" 2>/dev/null; }
 whole() { [ -x "$S/runtimes/mach9-t1/wine/bin/wine" ] && cmp "$S/runtimes/mach9-t1/wine/data" "$root/rt/wine/data" && [ "$(ls -A "$S/runtimes")" = mach9-t1 ]; }
@@ -123,6 +123,15 @@ sleep 1; start slow >>"$ev/commands.log" 2>&1 & second=$!
 wait "$first"; c1=$?; wait "$second"; c2=$?
 ok "one download, one prefix, both start" eval '[ $c1/$c2 = 0/0 ] && whole && asked "slow 0," && [ "$(grep -c wineboot "$S/wine-calls")/$(grep -c "TwoFly.exe" "$S/wine-calls")" = 1/2 ]'
 
+fresh again "TwoFly.exe updates itself and asks for a new start"
+cat >"$root/again-wine" <<'EOF'
+[ "$1" = 'C:\TwoFly\TwoFly.exe' ] && [ -z "${TWOFLY_SELFUPDATED:-}" ] && { f="${TWOFLY_MAC_RESTART#Z:}"; echo 9.9.9 >"${f//\\//}"; echo new >TwoFly.exe; }
+echo "selfupdated=${TWOFLY_SELFUPDATED:-} tab=${TWOFLY_TAB:-} $*" >>"$WINEPREFIX/../starts"
+EOF
+go ok; cat "$root/again-wine" >>"$S/runtimes/mach9-t1/wine/bin/wine"; rm -f "$S/starts"
+go ok TWOFLY_TAB=host
+ok "the launcher starts it once more, with what it was started with, and not in a loop" eval '[ $CODE = 0 ] && [ "$(grep -c "TwoFly.exe" "$S/starts")" = 2 ] && [ "$(grep -c "selfupdated=1 tab=host" "$S/starts")" = 1 ] && [ ! -e "$S/prereqs/restart" ] && [ "$(cat "$S/prefix-twofly/drive_c/TwoFly/TwoFly.exe")" = new ]'
+
 # A small disk of its own for the two ways it can be full
 disk() { rm -f "$root/$1.dmg"; for _ in 1 2 3; do hdiutil create -quiet -size "$2" -fs HFS+ -volname "twofly-$1" "$root/$1.dmg" && break; sleep 2; done
     mkdir -p "$root/$1-disk"; hdiutil attach -quiet -nobrowse -mountpoint "$root/$1-disk" "$root/$1.dmg"; }
@@ -152,7 +161,7 @@ start slow TWOFLY_TEST_WINDOW=1 >>"$ev/commands.log" 2>&1 & first=$!
 sleep 4; screencapture -x "$ev/first-start.png" >>"$ev/commands.log" 2>&1
 wait "$first"; CODE=$?
 ok "with the window: the same start" eval '[ $CODE = 0 ] && whole && started'
-sleep 1
+sleep 3
 ok "the window is gone" eval '! pgrep -f "$S/progress"'
 
 kill "$server" 2>/dev/null

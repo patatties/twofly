@@ -709,7 +709,7 @@ mkdir -p "$ev/twofly-data"
 cp -R "$t/data/." "$ev/twofly-data/" 2>/dev/null
 note ""
 note "--- launcher.log ---"
-cat "$ev/logs/launcher.log" | tee -a "$report"
+grep -av "^compatdb: \|^msync: " "$ev/logs/launcher.log" | tee -a "$report"
 for f in $(find "$ev/twofly-data" -name '*.log' 2>/dev/null); do
     note "--- $f (last 40 lines) ---"
     tail -n 40 "$f" | tee -a "$report"

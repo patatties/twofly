@@ -324,7 +324,8 @@ a confirmation is answered by `TWOFLY_TEST_ANSWER=yes`). With `TWOFLY_MAC=1` a s
 `reminder|<text>` on JOIN and HOST while Steam is not set up.
 GamesMac (macOS only, [macos/README.md](macos/README.md) "GamesMac"): `TWOFLY_GAMESMAC_DIR=<folder>` is the helper's
 bridge folder (`alive`, `requests\`, `runs\`), `TWOFLY_MAC_ARCH=arm64|x86_64` and `TWOFLY_MAC_OS=<macOS version>`
-describe the Mac; the launcher sets all three. Tests: `TwoFly.exe --mod-test gamesmac` (with `TWOFLY_TESTMODE=1`,
+describe the Mac; the launcher sets all three. `TWOFLY_MAC_RESTART=<file>` (from the launcher): after an update of itself TwoFly
+makes that file and ends, and the launcher starts it again. Tests: `TwoFly.exe --mod-test gamesmac` (with `TWOFLY_TESTMODE=1`,
 `TWOFLY_GAMES_DIR`, `TWOFLY_TEST_OUT`) writes the packages, the route of each card and the requests its buttons would
 send; `TWOFLY_TEST_GAMESMAC_URL=<folder or URL>` replaces the games' release downloads for `twofly-mac.json`,
 the Mac app (`macos/gamesmac.sh`) and `checksums.txt`; `TWOFLY_GAMESMAC_SHOTS=<path prefix>` (test mode) saves `<prefix>-<state>.bmp` at every step of a run.
@@ -408,12 +409,13 @@ redistributable, as in the game repos.
 ## macOS
 
 `TwoFly.app.zip` (Safari unpacks it by itself into `TwoFly.app`) runs
-this same Windows `TwoFly.exe` on a Mac with Apple Silicon (M1 or newer; Intel Macs are not supported): `TwoFly.app` carries the released exe and a Wine to run it
-(and the Windows games it starts), in its own Wine prefix. It uses the `Games` folder next to `TwoFly.app`, like next to `TwoFly.exe` on Windows; without one it
+this same Windows `TwoFly.exe` on a Mac with Apple Silicon (M1 or newer; Intel Macs are not supported) and macOS 27 or newer. It is small:
+the first start downloads the Wine that TwoFly and the games run on ([Mach9](https://github.com/athei/mach9), for Apple Silicon, so without
+Rosetta 2), once, checked by size and SHA-256. It uses the `Games` folder next to `TwoFly.app`, like next to `TwoFly.exe` on Windows; without one it
 falls back to the shared OneDrive games folder, then `~/Games/TwoFly`. It is built and smoke-tested
 by GitHub Actions (`.github/workflows/macos-dmg.yml`); installing, the Gatekeeper step, limits and the build are in
-[macos/README.md](macos/README.md). On a Mac TwoFly has an extra **MAC** tab: what it needs there (Rosetta 2, its
-Windows environment, DXVK for Direct3D 9 games, Windows Steam) with INSTALL and UNDO, where UNDO only ever removes what TwoFly installed itself.
+[macos/README.md](macos/README.md). On a Mac TwoFly has an extra **MAC** tab: what it needs there (Mach9, its
+Windows environment, Windows Steam) with INSTALL and UNDO, where UNDO only ever removes what TwoFly installed itself.
 On a Mac TwoFly gives CoD2 Online its settings with `TWOFLY_COD2_SETTINGS` (`r_fullscreen=0` borderless fullscreen
 window, `com_maxfps=0` no limit); the game's launcher applies them at every start, so they do not depend on `My Games`,
 and the resolution stays the player's choice.
