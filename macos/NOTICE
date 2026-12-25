@@ -6,36 +6,17 @@ TwoFly.app contains:
 1. TwoFly.exe, the Windows build of TwoFly from https://github.com/patatties/twofly (the same file as in the
    GitHub release; its SHA-256 is in Contents/Resources/TwoFly.exe.sha256).
 
-2. Wine, as built for macOS by Gcenx (upstream Wine with the upstream merge requests listed in that release):
-     Wine Devel 11.23, x86_64 with WoW64
-     https://github.com/Gcenx/macOS_Wine_builds/releases/tag/11.23
-     wine-devel-11.23-macos-x64.tar.xz, SHA-256 65b8b5c9a3efce2c9048e3f1210d2e16800266fd641b4ed608a74332fad23a40
-   It is in Contents/Resources/wine, with one changed file: lib/wine/x86_64-windows/wow64cpu.dll is rebuilt from
-   this Wine 11.23 source with a Rosetta 2 workaround for 32<->64-bit transitions (CodeWeavers' CrossOver 26.3
-   "CW HACK 20760"; WineHQ bug 60034). The patch is macos/wine/wow64cpu-rosetta2.patch in
-   https://github.com/patatties/twofly and in Contents/Resources/wine-licenses/wow64cpu-rosetta2.patch; the file is
-   built by macos/build-wow64cpu.sh and its SHA-256 is in Contents/Resources/wow64cpu.sha256. All other files are
-   unchanged. That build also carries wine-mono and wine-gecko (in wine/share/wine) and GStreamer.framework.
+2. The launcher scripts of TwoFly for macOS (Contents/MacOS/TwoFly, Contents/Resources/mac), from the same repository.
 
-   Wine is free software, licensed under the GNU Lesser General Public License, version 2.1 or later.
-   Copyright (c) 1993-2026 the Wine project authors. The license, the copyright notice and the list of authors are
-   in Contents/Resources/wine-licenses (LICENSE, COPYING.LIB, AUTHORS), taken from the wine-11.23 tag of
-   https://gitlab.winehq.org/wine/wine.
+TwoFly.app contains no Wine. At its first start it downloads one, unchanged, from the release of its makers, to
+~/Library/Application Support/TwoFly/runtimes:
 
-   Source code: Wine 11.23 at https://gitlab.winehq.org/wine/wine/-/tree/wine-11.23 (also
-   https://dl.winehq.org/wine/source/11.x/), and the macOS build scripts at https://github.com/Gcenx/macOS_Wine_builds.
-   You may replace the Wine in Contents/Resources/wine with your own build of Wine.
+     Mach9 v0.8.1, https://github.com/athei/mach9
+     https://github.com/athei/mach9/releases/download/v0.8.1/wine-v0.8.1-macos-arm64.tar.xz
+     SHA-256 8919bf14223fe977c82be975122d651f3c5d4e9508d28d2f9ad1a7598b933a25
 
-   wine-mono (https://gitlab.winehq.org/mono/wine-mono), wine-gecko (https://gitlab.winehq.org/wine/wine-gecko) and
-   GStreamer (https://gstreamer.freedesktop.org, LGPL) come with their own licenses; see those projects.
-
-3. DXVK 1.10.3 (Contents/Resources/dxvk/x32/d3d9.dll and x64/d3d9.dll), built from the v1.10.3 tag of
-   https://github.com/doitsujin/dxvk and CHANGED for macOS: the patch is macos/dxvk/dxvk-1.10.3-macos.patch in
-   https://github.com/patatties/twofly. zlib/libpng license, in Contents/Resources/dxvk/LICENSE-dxvk.txt. Please do not
-   report problems with this build to the DXVK project.
-
-4. MoltenVK 1.4.2 (Contents/Resources/dxvk/libMoltenVK.dylib), the release of
-   https://github.com/KhronosGroup/MoltenVK, for DXVK. Apache License 2.0, in
-   Contents/Resources/dxvk/LICENSE-MoltenVK.txt.
+Mach9 is Wine (GNU Lesser General Public License, version 2.1 or later) with other free software. The licenses and where to
+get the source code are in that folder: wine/wine.app/Contents/SharedSupport/wine/share/licenses (SOURCES.md). TwoFly is not
+made by the Mach9 or Wine projects; please do not report problems with TwoFly to them.
 
 TwoFly does not contain, ship or download any games. You bring your own.

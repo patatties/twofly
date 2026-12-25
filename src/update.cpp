@@ -455,6 +455,13 @@ Result Run(const std::string& current, const std::function<bool()>& mayRestart, 
             *msg = "v" + m.launcherVersion + " is ready for the next start";
             return Result::FilesUpdated;
         }
+        // On a Mac the launcher starts it when it finds this file (macos/TwoFly.sh); older launchers do not set the variable.
+        const std::wstring mac = Env(L"TWOFLY_MAC_RESTART");
+        if (!mac.empty() && util::WriteFile(mac, m.launcherVersion + "\n")) {
+            util::Log("update: the Mac launcher starts v" + m.launcherVersion);
+            *msg = "restarting...";
+            return Result::Restarting;
+        }
         SetEnvironmentVariableW(L"TWOFLY_SELFUPDATED", L"1");
         std::wstring cmd = GetCommandLineW();
         STARTUPINFOW si{};

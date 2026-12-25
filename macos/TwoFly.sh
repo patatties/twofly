@@ -1,34 +1,53 @@
 #!/bin/bash
 # TwoFly for macOS: TwoFly.app/Contents/MacOS/TwoFly.
 #
-# Runs the Windows TwoFly.exe with the Wine that ships inside this app, in TwoFly's own Wine prefix:
-#   ~/Library/Application Support/TwoFly/prefix      the Wine prefix ("C:" is prefix/drive_c)
+# Runs the Windows TwoFly.exe on Mach9, a Wine for Apple Silicon (no Rosetta 2), in TwoFly's own Wine prefix. The app has no
+# Wine inside: the first start gets it once, the same one as the games use:
+#   ~/Library/Application Support/TwoFly/runtimes/mach9-<tag>    Mach9 as its makers released and signed it (gamesmac.sh gets
+#                       it: size and SHA-256 checked, nothing in it is changed)
+#   ~/Library/Application Support/TwoFly/prefix-twofly    the Wine prefix ("C:" is prefix-twofly/drive_c); the games have
+#                       their own, prefix-mach9
 #   C:\TwoFly\TwoFly.exe                             the exe; TwoFly updates it there itself
 #   C:\TwoFly\Games  ->  games folder of TwoFly.exe             your Windows game folders (a symlink, so Finder sees them)
 #                       (the shared OneDrive\games\Games folder when this Mac has it, else ~/Games/TwoFly:
 #                        no second games folder next to the Windows one)
 #   ~/Documents/My Games/TwoFly                      TwoFly's settings, logs and cache (Wine maps Documents)
 #   ~/Library/Logs/TwoFly/launcher.log               what this script and Wine said
-#   C:\TwoFly\dxvk-cache                             shader cache of DXVK (never in the game folders)
-#   ~/Library/Application Support/TwoFly/prereqs.state   what was on this Mac before TwoFly, and what TwoFly installed
+#   ~/Library/Application Support/TwoFly/prereqs-twofly.state   what was in the prefix before TwoFly, and what TwoFly installed
 #   C:\TwoFly\GamesMac  ->  GamesMac next to the games folder   Mac packages of Windows games (a symlink)
-# The MAC tab in TwoFly.exe (TWOFLY_MAC=1) shows the prerequisites; Resources/mac/macprereqs.sh does the work, through
+# TwoFly.app up to 0.6.3 brought an x86_64 Wine for Rosetta 2, with the prefix ~/Library/Application Support/TwoFly/prefix. That
+# one is not used, changed or deleted here (the MAC tab says how big it is); only its games folder is taken over.
+# The MAC tab in TwoFly.exe (TWOFLY_MAC=1) shows what is there; Resources/mac/macprereqs.sh does the work, through
 # a watcher this script runs next to TwoFly.exe (requests and status in <support>/prereqs, see macos/README.md).
-# GamesMac (macos/README.md): a package in GamesMac says on which Wine runtime a game in Games runs on this Mac (CoD2 Online
-# on Mach9: arm64 Wine, no Rosetta). TwoFly.exe sends PLAY for it to Resources/mac/gamesmac.sh, a helper this script runs
-# next to TwoFly.exe (requests and status in <support>/gamesmac): it gets the runtime once into <support>/runtimes and runs
-# the game in its own prefix, <support>/prefix-<runtime>. It also gets the Mac app of a game that has none in GamesMac yet.
+# GamesMac (macos/README.md): a package in GamesMac says on which Wine runtime a game in Games runs on this Mac. TwoFly.exe
+# sends PLAY for it to Resources/mac/gamesmac.sh, a helper this script runs next to TwoFly.exe (requests and status in
+# <support>/gamesmac): it runs the game in the prefix of the games. It also gets the Mac app of a game that has none in
+# GamesMac yet.
 # Arguments given to the app go to TwoFly.exe. Any TWOFLY_* variable whose value starts with "/" is turned into the
 # matching Windows path (Z:\...), so the test switches from the README work with macOS paths too.
 # TWOFLY_COD2_SETTINGS (dvar=value pairs) is exported for TwoFly.exe and everything it starts: the CoD2 Online launcher
 # applies it to the game at every start, so a Mac gets borderless fullscreen and no frame cap without My Games settings.
 #
 # For tests: TWOFLY_MAC_SUPPORT, TWOFLY_MAC_GAMES and TWOFLY_MAC_LOGS replace the three folders above;
-# TWOFLY_TESTMODE=1 also means: no dialogs and no Finder window from this script, and TWOFLY_TEST_ARCH=x86_64 then stands in
-# for an Intel Mac (not supported: a message and exit code 7).
+# TWOFLY_TESTMODE=1 also means: no dialogs, no progress window and no Finder window from this script. With it,
+# TWOFLY_TEST_ARCH=x86_64 and TWOFLY_TEST_MACOS=26.4 stand in for a Mac that TwoFly does not support, and
+# TWOFLY_TEST_RUNTIME="<tag> <URL> <SHA-256> <size>" for the runtime.
+# Exit codes: 2 the app is not complete, 3 no runtime, 4 no Wine prefix, 5 no TwoFly.exe, 7 not an Apple Silicon Mac, 8 macOS
+# is too old; 0 also when the player closed the progress window (the next start goes on).
 
 set -u
 
+# The Wine that TwoFly.exe runs on: a Mach9 release (https://github.com/athei/mach9). The one the games name in their own
+# packages is shared when it is the same; when a game asks for a newer one that comes next to it, and TwoFly stays on this.
+rt_name=mach9
+rt_tag=v0.8.1
+rt_url="https://github.com/athei/mach9/releases/download/$rt_tag/wine-$rt_tag-macos-arm64.tar.xz"
+rt_sha=8919bf14223fe977c82be975122d651f3c5d4e9508d28d2f9ad1a7598b933a25
+rt_size=114815804
+rt_macos=27  # what it needs
+
+given=(--env "HOME=$HOME")  # for a new start of this app (after an update): what this one was started with
+while IFS= read -r name; do given+=(--env "$name=${!name}"); done < <(compgen -e | grep '^TWOFLY_')
 contents="$(cd "$(dirname "$0")/.." && pwd)"
 res="$contents/Resources"
 support="${TWOFLY_MAC_SUPPORT:-$HOME/Library/Application Support/TwoFly}"
@@ -45,70 +64,215 @@ say() { printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >>"$log"; }
 # A message box; in test mode only the log.
 alert() {
     say "message: $1"
+    progress_close
     [ "$quiet" = 1 ] && return 0
     /usr/bin/osascript - "$1" >/dev/null 2>&1 <<'EOF'
 on run argv
+    activate
     display dialog (item 1 of argv) with title "TwoFly" buttons {"OK"} default button "OK" with icon caution
 end run
 EOF
 }
 
-# --- Apple Silicon only -------------------------------------------------------------------------------------------
-# Before anything is made or installed. hw.optional.arm64 is 1 on every M chip, also when this script itself runs under
-# Rosetta 2 (uname -m says x86_64 then); an Intel Mac does not have it.
+# The window of the first start: what is going on, a bar and one line below it. Closing it stops the start.
+# progress <text> [percent, -1 = just busy] [line below]: shows it (once) and says this in it; in test mode only with TWOFLY_TEST_WINDOW=1
+# macOS gives TwoFly's icon in the Dock and the front to the first program with a window that this script starts itself. That has
+# to be TwoFly.exe, so the window is started by a subshell that ends at once.
+window_file="$support/progress"
+window_pid=""
+progress() {
+    [ "$quiet" = 1 ] && [ "${TWOFLY_TEST_WINDOW:-}" != 1 ] && return 0
+    printf 'text=%s\nprogress=%s\ndetail=%s\n' "$1" "${2:--1}" "${3:-}" >"$window_file.tmp" && mv -f "$window_file.tmp" "$window_file"
+    [ -n "$window_pid" ] && return 0
+    rm -f "$window_file.closed" "$window_file.pid"
+    (
+        /usr/bin/osascript -l JavaScript - "$window_file" "$res/TwoFly.icns" >>"$log" 2>&1 <<'EOF' &
+ObjC.import('Cocoa');
+ObjC.import('CoreGraphics');
+ObjC.bindFunction('kill', ['int', ['int', 'int']]);
+var file, win, label, detail, bar, busy = null, ticks = 0;
+function status() {
+    var o = {}, s = $.NSString.stringWithContentsOfFileEncodingError(file, $.NSUTF8StringEncoding, null);
+    if (s && !s.isNil()) s.js.split('\n').forEach(function (l) { var i = l.indexOf('='); if (i > 0) o[l.slice(0, i)] = l.slice(i + 1); });
+    return o;
+}
+function shows(pid) {  // does this process have a window on the screen?
+    var list = ObjC.castRefToObject($.CGWindowListCopyWindowInfo(1 | 16, 0));
+    for (var i = 0; i < list.count; i++) {
+        var w = list.objectAtIndex(i), p = w.objectForKey('kCGWindowOwnerPID'), l = w.objectForKey('kCGWindowLayer');
+        if (p && !p.isNil() && p.intValue === pid && l && !l.isNil() && l.intValue === 0) return true;
+    }
+    return false;
+}
+function tick() {
+    var o = status();
+    ticks++;
+    if (!win.isVisible && !o.until && o.done !== '1') $.NSFileManager.defaultManager.createFileAtPathContentsAttributes(file + '.closed', $.NSData.data, null);
+    if (o.done === '1' || !win.isVisible || (o.until && (shows(parseInt(o.until, 10)) || $.kill(parseInt(o.until, 10), 0) !== 0 || ticks > 120))) { $.NSApplication.sharedApplication.terminate(null); return; }
+    if (o.until) return;
+    ticks = 0;
+    label.stringValue = o.text || '';
+    detail.stringValue = o.detail || '';
+    var p = parseInt(o.progress, 10);
+    if (isNaN(p) || p < 0) {
+        if (busy !== true) { bar.indeterminate = true; bar.startAnimation(null); busy = true; }
+    } else {
+        if (busy !== false) { bar.stopAnimation(null); bar.indeterminate = false; busy = false; }
+        bar.doubleValue = p;
+    }
+}
+ObjC.registerSubclass({ name: 'TwoFlyTicker', methods: { 'tick:': { types: ['void', ['id']], implementation: function (t) { try { tick(); } catch (e) {} } } } });
+function run(argv) {
+    file = argv[0];
+    var app = $.NSApplication.sharedApplication;
+    app.setActivationPolicy(1);  // no Dock icon of its own
+    win = $.NSWindow.alloc.initWithContentRectStyleMaskBackingDefer($.NSMakeRect(0, 0, 460, 112), 3, 2, false);
+    win.title = 'TwoFly';
+    win.releasedWhenClosed = false;
+    var v = win.contentView, img = $.NSImage.alloc.initWithContentsOfFile(argv[1]);
+    if (img && !img.isNil()) {
+        var iv = $.NSImageView.alloc.initWithFrame($.NSMakeRect(20, 24, 64, 64));
+        iv.image = img;
+        v.addSubview(iv);
+    }
+    function text(y, size) {
+        var t = $.NSTextField.labelWithString('');
+        t.frame = $.NSMakeRect(100, y, 345, 20);
+        t.font = $.NSFont.systemFontOfSize(size);
+        v.addSubview(t);
+        return t;
+    }
+    label = text(66, 13);
+    detail = text(17, 11);
+    detail.textColor = $.NSColor.secondaryLabelColor;
+    bar = $.NSProgressIndicator.alloc.initWithFrame($.NSMakeRect(100, 44, 340, 16));
+    bar.style = 0;
+    bar.minValue = 0;
+    bar.maxValue = 100;
+    v.addSubview(bar);
+    win.center;
+    win.makeKeyAndOrderFront(null);
+    win.orderFrontRegardless;
+    app.activateIgnoringOtherApps(true);
+    tick();
+    $.NSTimer.scheduledTimerWithTimeIntervalTargetSelectorUserInfoRepeats(0.25, $.TwoFlyTicker.alloc.init, 'tick:', null, true);
+    app.run;
+}
+EOF
+        echo $! >"$window_file.pid"
+    )
+    window_pid="$(cat "$window_file.pid")"
+    rm -f "$window_file.pid"
+}
+progress_close() {
+    [ -n "$window_pid" ] || return 0
+    printf 'done=1\n' >"$window_file.tmp" && mv -f "$window_file.tmp" "$window_file"
+    for _ in 1 2 3 4 5 6 7 8; do kill -0 "$window_pid" 2>/dev/null || break; sleep 0.25; done
+    kill "$window_pid" 2>/dev/null
+    window_pid=""
+    rm -f "$window_file" "$window_file.closed"
+}
+# step <pid> <command that stops it>: waits for a long step. When the player closes the window it is stopped, and TwoFly too.
+step() {
+    local pid="$1"
+    shift
+    while kill -0 "$pid" 2>/dev/null; do
+        if [ -f "$window_file.closed" ]; then
+            rm -f "$window_file.closed"
+            say "the window was closed: stopped, the next start goes on"
+            "$@" >>"$log" 2>&1
+            wait "$pid" 2>/dev/null
+            exit 0
+        fi
+        sleep 0.3
+    done
+    wait "$pid"
+}
+free_mb() { df -Pk "$support" 2>/dev/null | awk 'NR == 2 { print int($4 / 1024) }'; }
+no_room="There is not enough free space on this Mac. TwoFly needs about 2 GB the first time. Make some room, then open TwoFly again."
+
+# --- Apple Silicon and macOS 27 ---------------------------------------------------------------------------------------
+# Before anything is made or downloaded. hw.optional.arm64 is 1 on every M chip, also when this script itself runs under
+# Rosetta 2 (uname -m says x86_64 then); an Intel Mac does not have it. Opened with a double-click, a macOS older than
+# LSMinimumSystemVersion in Info.plist gives its own message instead of this one.
 mac_arch=x86_64
 if [ "$(/usr/sbin/sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ] || [ "$(uname -m)" = arm64 ]; then mac_arch=arm64; fi
-[ "$quiet" = 1 ] && mac_arch="${TWOFLY_TEST_ARCH:-$mac_arch}"
+TWOFLY_MAC_OS="$(sw_vers -productVersion 2>/dev/null)"
+if [ "$quiet" = 1 ]; then
+    mac_arch="${TWOFLY_TEST_ARCH:-$mac_arch}"
+    TWOFLY_MAC_OS="${TWOFLY_TEST_MACOS:-$TWOFLY_MAC_OS}"
+    [ -n "${TWOFLY_TEST_RUNTIME:-}" ] && read -r rt_tag rt_url rt_sha rt_size <<<"$TWOFLY_TEST_RUNTIME"
+fi
+sorry=""
 if [ "$mac_arch" != arm64 ]; then
+    sorry="TwoFly needs a Mac with Apple Silicon (M1 or newer)."
+    code=7
+elif [ "${TWOFLY_MAC_OS%%.*}" -lt "$rt_macos" ] 2>/dev/null; then
+    sorry="TwoFly needs macOS $rt_macos or newer; this Mac has macOS $TWOFLY_MAC_OS. You can update it in System Settings > General > Software Update. A TwoFly that already works on this Mac keeps working."
+    code=8
+fi
+if [ -n "$sorry" ]; then
     [ "$quiet" = 1 ] && mkdir -p "$logs"
-    alert "TwoFly needs a Mac with Apple Silicon (M1 or newer)." 2>/dev/null  # no log folder yet: then only the message
-    exit 7
+    alert "$sorry" 2>/dev/null  # no log folder yet: then only the message
+    exit "$code"
 fi
 
 mkdir -p "$support" "$logs" || exit 1
 # Keep the log small: start over when it passes 2 MB.
 if [ -f "$log" ] && [ "$(stat -f %z "$log" 2>/dev/null || echo 0)" -gt 2097152 ]; then mv -f "$log" "$log.old"; fi
+# Mach9 writes some 20 lines about itself for every program it starts: those of earlier starts go.
+if grep -aq '^compatdb: ' "$log" 2>/dev/null; then
+    grep -av '^compatdb: \|^msync: ' "$log" >"$log.tmp"
+    cat "$log.tmp" >"$log"
+    rm -f "$log.tmp"
+fi
+setup_lock=""
+trap 'progress_close; [ -n "$setup_lock" ] && rm -rf "$setup_lock"' EXIT
 
-# The prerequisites helper. It gets the macOS paths (the TWOFLY_* conversion below is only for TwoFly.exe).
+wine_dir="$support/runtimes/$rt_name-$rt_tag/wine"
+wine="$wine_dir/bin/wine"
+wineserver="$wine_dir/bin/wineserver"
+# The helper of the MAC tab. It gets the macOS paths (the TWOFLY_* conversion below is only for TwoFly.exe).
 prereqs="$res/mac/macprereqs.sh"
 prereq() {
     [ -f "$prereqs" ] || return 0
-    TWOFLY_MAC_SUPPORT="$support" TWOFLY_MAC_LOGS="$logs" TWOFLY_MAC_WINE="${wine_dir:-$res/wine}" /bin/bash "$prereqs" "$@"
+    TWOFLY_MAC_SUPPORT="$support" TWOFLY_MAC_LOGS="$logs" TWOFLY_MAC_WINE="$wine_dir" /bin/bash "$prereqs" "$@"
 }
 
-say "start: TwoFly.app $(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$contents/Info.plist" 2>/dev/null), macOS $(sw_vers -productVersion 2>/dev/null), $(uname -m)"
+say "start: TwoFly.app $(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$contents/Info.plist" 2>/dev/null), macOS $TWOFLY_MAC_OS, $(uname -m)"
+if [ ! -f "$res/mac/gamesmac.sh" ] || [ ! -f "$res/TwoFly.exe" ]; then
+    alert "This copy of TwoFly.app is not complete. Download TwoFly.app.zip again."
+    exit 2
+fi
 
-# Before anything changes: remember what is already on this Mac (Rosetta 2, the prefix, Steam in it). Once only; an
-# install from an older TwoFly (a prefix, no state yet) counts as already here, so UNDO never claims it.
+# Before anything changes: remember what is already there (the prefix, Steam in it). Once only.
 prereq init || say "prereqs: init failed"
 
-# --- Wine and Rosetta 2 -------------------------------------------------------------------------------------------
-# Resources/wine is an x86_64 Wine: it runs through Rosetta 2. A native arm64 Wine in Resources/wine-arm64 would be
-# preferred; this release does not ship one.
-wine_dir="$res/wine"
-if [ -x "$res/wine-arm64/bin/wine" ]; then
-    wine_dir="$res/wine-arm64"
-elif ! /usr/bin/arch -x86_64 /usr/bin/true 2>/dev/null; then
-    say "Rosetta 2 is not installed"
-    if [ "$quiet" = 1 ]; then exit 3; fi
-    answer="$(/usr/bin/osascript -e 'display dialog "TwoFly runs Windows programs with Wine, which needs Rosetta 2 on this Mac.\n\nInstall Rosetta 2 now? (Apple asks for your password.)" with title "TwoFly" buttons {"Cancel", "Install"} default button "Install" with icon caution' -e 'button returned of result' 2>/dev/null)"
-    [ "$answer" = Install ] || exit 3
-    # Through the helper, so prereqs.state remembers that TwoFly installed it (it is never undone: macOS manages it).
-    prereq install rosetta >/dev/null 2>&1
-    if ! /usr/bin/arch -x86_64 /usr/bin/true 2>/dev/null; then
-        alert "Rosetta 2 could not be installed. In Terminal: softwareupdate --install-rosetta"
+# --- The runtime, once ------------------------------------------------------------------------------------------------
+if [ ! -x "$wine" ] || [ "$(cat "$support/runtimes/$rt_name-$rt_tag/.twofly-runtime" 2>/dev/null)" != "$rt_name $rt_tag $rt_sha" ]; then
+    say "getting $rt_name $rt_tag (once)"
+    progress "Setting up TwoFly (only the first time)" -1 ""
+    /bin/bash "$res/mac/gamesmac.sh" runtime "$window_file" "$rt_name" "$rt_tag" "$rt_url" "$rt_sha" "$rt_size" wine/bin/wine >>"$log" 2>&1 &
+    rt_pid=$!
+    step "$rt_pid" kill "$rt_pid"
+    code=$?
+    if [ "$code" != 0 ]; then
+        case "$code" in
+            10) alert "TwoFly could not download what it needs. Check your internet connection, then open TwoFly again: it goes on where it stopped." ;;
+            11) alert "The download that TwoFly needs is not available right now. Open TwoFly again later." ;;
+            12) alert "$no_room" ;;
+            13) alert "The download arrived damaged, so TwoFly does not use it. Open TwoFly again to download it again." ;;
+            *) alert "TwoFly could not unpack its download. Open TwoFly again. If this happens again, look in $logs/gamesmac.log" ;;
+        esac
         exit 3
     fi
 fi
-wine="$wine_dir/bin/wine"
-wineserver="$wine_dir/bin/wineserver"
-if [ ! -x "$wine" ]; then
-    alert "This copy of TwoFly.app is incomplete (no Wine inside). Download TwoFly.app.zip again."
-    exit 2
-fi
 say "wine: $wine"
 
-export WINEPREFIX="$support/prefix"
+export WINEPREFIX="$support/prefix-twofly"
+export WINEDEBUG="${WINEDEBUG:--all}"
+# No Windows menu entries or file associations from Wine on the Mac.
+export WINEDLLOVERRIDES="winemenubuilder.exe=d${WINEDLLOVERRIDES:+;$WINEDLLOVERRIDES}"
 
 # A removal of the prefix asked on the MAC tab that did not happen (TwoFly did not close normally): do it now, after
 # every Wine program in it has ended.
@@ -116,54 +280,48 @@ if [ "$(prereq get prefix.remove_pending)" = yes ]; then
     "$wineserver" -w >>"$log" 2>&1
     prereq finish-remove || say "prereqs: the prefix could not be removed"
 fi
-export WINEDEBUG="${WINEDEBUG:--all}"
-export MVK_CONFIG_LOG_LEVEL="${MVK_CONFIG_LOG_LEVEL:-0}"  # MoltenVK (Vulkan on Metal) lists all its extensions otherwise
-# No Windows menu entries or file associations from Wine on the Mac.
-own_overrides="${WINEDLLOVERRIDES:-}"
-export WINEDLLOVERRIDES="winemenubuilder.exe=d${own_overrides:+;$own_overrides}"
 
 # --- First run: the Wine prefix -----------------------------------------------------------------------------------
-if [ ! -f "$WINEPREFIX/.twofly-ready" ]; then
-    say "creating Wine prefix in $WINEPREFIX"
-    note_pid=""
-    if [ "$quiet" = 0 ]; then
-        /usr/bin/osascript -e 'display dialog "Setting up TwoFly for the first time.\n\nThis takes about a minute. TwoFly opens by itself when it is ready." with title "TwoFly" buttons {"OK"} default button "OK" giving up after 600' >/dev/null 2>&1 &
-        note_pid=$!
+# Also when a newer TwoFly.app brings another runtime: Wine then brings its own files in the prefix up to date.
+ready="$WINEPREFIX/.twofly-ready"
+first_run=0
+if [ "$(cat "$ready" 2>/dev/null)" != "$rt_name $rt_tag" ]; then
+    # one start at a time (a second one waits for the first)
+    lock="$support/.prefix-twofly.lock"
+    until mkdir "$lock" 2>/dev/null; do
+        holder="$(cat "$lock/pid" 2>/dev/null)"
+        if { [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null; } || [ -n "$(find "$lock" -maxdepth 0 -mmin +10 2>/dev/null)" ]; then rm -rf "$lock"; fi
+        sleep 0.5
+    done
+    setup_lock="$lock"
+    printf '%s\n' "$$" >"$lock/pid"
+fi
+if [ -n "$setup_lock" ] && [ "$(cat "$ready" 2>/dev/null)" != "$rt_name $rt_tag" ]; then
+    how=--update
+    if [ ! -f "$ready" ]; then
+        how=--init
+        first_run=1
+        # what an unfinished first start left: nothing of the player is in it yet
+        [ -e "$WINEPREFIX/drive_c/TwoFly" ] || rm -rf "$WINEPREFIX"
     fi
-    started=$(date +%s)
-    "$wine" wineboot --init >>"$log" 2>&1
-    "$wineserver" -w >>"$log" 2>&1
-    if [ ! -f "$WINEPREFIX/system.reg" ]; then
-        [ -n "$note_pid" ] && kill "$note_pid" 2>/dev/null
-        alert "TwoFly could not set up Wine. See $log"
+    if [ "$(free_mb)" -lt $((rt_size / 130000)) ]; then  # about 880 MB: a new prefix is 770
+        alert "$no_room"
         exit 4
     fi
-    touch "$WINEPREFIX/.twofly-ready"
+    say "wineboot $how for $WINEPREFIX"
+    progress "Setting up TwoFly (only the first time)" -1 "Almost there: this takes about half a minute."
+    started=$(date +%s)
+    ( "$wine" wineboot "$how"; "$wineserver" -w ) >>"$log" 2>&1 &
+    step $! "$wineserver" -k
+    if [ ! -f "$WINEPREFIX/system.reg" ]; then
+        if [ "$(free_mb)" -lt 100 ]; then alert "$no_room"; else alert "TwoFly could not set up Wine. See $log"; fi
+        exit 4
+    fi
+    printf '%s\n' "$rt_name $rt_tag" >"$ready"
     say "prefix ready in $(( $(date +%s) - started )) s"
-    first_run=1
-else
-    first_run=0
 fi
-
-# --- Direct3D 9 on Metal: DXVK and MoltenVK (Resources/dxvk) ------------------------------------------------------
-# On by default, off after UNDO on the MAC tab or when the check on this Mac failed (macprereqs.sh). These variables
-# go to TwoFly.exe and from there to every game it starts. "n,b": DXVK's d3d9.dll when it is in the prefix, else
-# Wine's own, so INSTALL and UNDO work for the next game without restarting TwoFly. After a failed check games get none of
-# this: a MoltenVK that hangs on this Mac would take Wine's own Direct3D down with it.
-prereq ensure-dxvk >/dev/null 2>&1
-[ -n "${note_pid:-}" ] && kill "$note_pid" 2>/dev/null
-if [ -n "$(prereq get dxvk.failed_payload)" ]; then
-    export TWOFLY_DXVK_OFF=1
-    say "dxvk: off after a failed check; games get Wine's own Direct3D 9 and Vulkan"
-elif [ -f "$res/dxvk/MoltenVK_icd.json" ] && [ "$(prereq get dxvk.existed_before)" != yes ]; then
-    export WINEDLLOVERRIDES="winemenubuilder.exe=d;d3d9=n,b${own_overrides:+;$own_overrides}"
-    # The MoltenVK that comes with DXVK: the one in Wine is older and refuses the memory of 32-bit programs.
-    export VK_ICD_FILENAMES="$res/dxvk/MoltenVK_icd.json" VK_DRIVER_FILES="$res/dxvk/MoltenVK_icd.json"
-    mkdir -p "$WINEPREFIX/drive_c/TwoFly/dxvk-cache"
-    export DXVK_STATE_CACHE_PATH="${DXVK_STATE_CACHE_PATH:-C:\\TwoFly\\dxvk-cache}"
-    export DXVK_LOG_PATH="${DXVK_LOG_PATH:-none}" DXVK_LOG_LEVEL="${DXVK_LOG_LEVEL:-error}"
-    say "dxvk: installed_by_us=$(prereq get dxvk.installed_by_us), overrides $WINEDLLOVERRIDES, Vulkan $VK_ICD_FILENAMES"
-fi
+[ -n "$setup_lock" ] && rm -rf "$setup_lock"
+setup_lock=""
 
 # --- TwoFly.exe in a writable folder ------------------------------------------------------------------------------
 # Copied from the app only when the app brings a different exe than last time (a new TwoFly.app). In between,
@@ -171,14 +329,22 @@ fi
 dest="$WINEPREFIX/drive_c/TwoFly"
 mkdir -p "$dest"
 bundled_sha="$(cat "$res/TwoFly.exe.sha256" 2>/dev/null)"
-if [ ! -f "$dest/TwoFly.exe" ] || [ "$(cat "$support/bundled-exe.sha256" 2>/dev/null)" != "$bundled_sha" ]; then
+if [ ! -f "$dest/TwoFly.exe" ] || [ "$(cat "$WINEPREFIX/.twofly-exe" 2>/dev/null)" != "$bundled_sha" ]; then
     if cp "$res/TwoFly.exe" "$dest/TwoFly.exe.copy" && mv -f "$dest/TwoFly.exe.copy" "$dest/TwoFly.exe"; then
-        printf '%s\n' "$bundled_sha" >"$support/bundled-exe.sha256"
+        printf '%s\n' "$bundled_sha" >"$WINEPREFIX/.twofly-exe"
         say "installed TwoFly.exe from the app ($bundled_sha)"
     else
         alert "TwoFly could not copy TwoFly.exe to $dest"
         exit 5
     fi
+fi
+# The games folder of the TwoFly.app before this one (0.6.3 and older), as if it was the start before: where its link goes,
+# or that folder itself when the games are really in there.
+before="$support/prefix/drive_c/TwoFly/Games"
+if [ -d "$before" ] && [ ! -e "$dest/Games" ] && [ ! -L "$dest/Games" ]; then
+    [ -L "$before" ] && before="$(readlink "$before")"
+    ln -s "$before" "$dest/Games"
+    say "games folder of the older TwoFly.app: $before"
 fi
 
 # --- The games folder ---------------------------------------------------------------------------------------------
@@ -291,13 +457,13 @@ export TWOFLY_MAC=1 TWOFLY_MAC_DIR="$support/prereqs"
 export TWOFLY_COD2_SETTINGS="r_fullscreen=0 com_maxfps=0"
 prereq status >/dev/null 2>&1 || say "prereqs: status failed"
 
-# --- GamesMac: the helper that starts games on their own runtime (TwoFly.exe cannot: it runs in this Rosetta Wine) --
+# --- GamesMac: the helper that starts games in the prefix of the games ------------------------------------------------
 # TwoFly.exe writes requests into <support>/gamesmac and reads the state of each start there; it only uses a package
 # when this Mac fits its runtime (TWOFLY_MAC_ARCH, TWOFLY_MAC_OS) and the helper is alive. The helper gets a clean
-# environment: nothing of this Wine (prefix, DXVK, MoltenVK) may reach the other runtime.
+# environment: nothing of TwoFly's own Wine session may reach the game's. The games have a prefix of their own because the
+# helper waits until every program in it has ended, and TwoFly.exe stays open.
 export TWOFLY_GAMESMAC_DIR="$support/gamesmac"
 export TWOFLY_MAC_ARCH="$mac_arch"
-TWOFLY_MAC_OS="$(sw_vers -productVersion 2>/dev/null)"
 export TWOFLY_MAC_OS
 # A copy of it runs, not the one in the app: the helper stays as long as a game runs, and the app may have another path at
 # the next start (see the games folder above). mv: a helper that still runs keeps its own file.
@@ -324,6 +490,12 @@ while IFS= read -r name; do
     esac
 done < <(compgen -e | grep '^TWOFLY_')
 
+# After an update of itself TwoFly.exe makes this file and ends, and this script starts it again (see the end). One that TwoFly.exe
+# starts itself would have no icon in the Dock and would stay behind other windows.
+again="$support/prereqs/restart"
+rm -f "$again"
+winenv+=("TWOFLY_MAC_RESTART=Z:$(printf '%s' "$again" | tr '/' '\\')")
+
 # --- Run ----------------------------------------------------------------------------------------------------------
 args=()
 for a in "$@"; do
@@ -331,28 +503,43 @@ for a in "$@"; do
 done
 say "run: C:\\TwoFly\\TwoFly.exe ${args[*]:-}"
 cd "$dest" || exit 1
+exe_now() { stat -f '%i %m %z' "$dest/TwoFly.exe" 2>/dev/null; }
+exe_before="$(exe_now)"
 env ${winenv[@]+"${winenv[@]}"} "$wine" 'C:\TwoFly\TwoFly.exe' ${args[@]+"${args[@]}"} >>"$log" 2>&1 &
 twofly_pid=$!
+# The window of the first start goes when TwoFly's own is there (after 30 s in any case).
+if [ -n "$window_pid" ]; then
+    printf 'until=%s\n' "$twofly_pid" >"$window_file.tmp" && mv -f "$window_file.tmp" "$window_file"
+    window_pid=""
+fi
 # GamesMac: the helper also serves this TwoFly.exe (when this script is stopped, TwoFly.exe still needs it)
 [ -d "$TWOFLY_GAMESMAC_DIR/owners" ] && : >"$TWOFLY_GAMESMAC_DIR/owners/$twofly_pid"
-watcher_pid=""
-if [ -f "$prereqs" ]; then
-    prereq watch "$twofly_pid" >/dev/null 2>&1 &
-    watcher_pid=$!
-fi
+prereq watch "$$" >/dev/null 2>&1 &
+watcher_pid=$!
 wait "$twofly_pid"
 code=$?
 say "TwoFly.exe ended with $code"
-if [ -n "$watcher_pid" ]; then
-    # The watcher stops by itself when TwoFly.exe has ended; give a running request a moment, then stop it.
-    for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$watcher_pid" 2>/dev/null || break; sleep 0.5; done
-    kill "$watcher_pid" 2>/dev/null
+# After an update by a TwoFly.exe that does not know $again, it has started itself again, as another process: this script and its two
+# helpers stay for that one.
+if [ ! -f "$again" ] && [ "$(exe_now)" != "$exe_before" ]; then
+    say "TwoFly.exe was updated and started again"
+    "$wineserver" -w >>"$log" 2>&1
 fi
-# REMOVE on the MAC tab: the prefix goes now that TwoFly.exe is closed, after the Wine programs in it (a game started
-# from TwoFly) have ended.
+kill "$watcher_pid" 2>/dev/null  # (it takes its watcher.alive away itself, unless a new TwoFly is there already)
+# REMOVE on the MAC tab: once TwoFly.exe is closed and every Wine program of this prefix has ended, the prefix goes.
 if [ "$(prereq get prefix.remove_pending)" = yes ]; then
-    say "removing the Windows environment as asked on the MAC tab; waiting for Wine programs in it to end"
+    say "removing the Windows environment as asked on the MAC tab"
     "$wineserver" -w >>"$log" 2>&1
     prereq finish-remove || say "prereqs: the prefix could not be removed"
+fi
+if [ -f "$again" ]; then
+    rm -f "$again"
+    say "TwoFly.exe was updated: starting it again"
+    # Opened by Finder or the Dock (launchd is the parent): once more in the same way, for the icon and the front.
+    given+=(--env TWOFLY_SELFUPDATED=1)
+    [ ${#args[@]} -gt 0 ] && given+=(--args "${args[@]}")
+    if [ "$PPID" = 1 ] && /usr/bin/open -n "$bundle" "${given[@]}" >>"$log" 2>&1; then exit 0; fi
+    trap - EXIT
+    TWOFLY_SELFUPDATED=1 exec /bin/bash "$0" ${args[@]+"${args[@]}"}
 fi
 exit "$code"
