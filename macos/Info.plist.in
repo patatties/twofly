@@ -24,11 +24,15 @@
 	<string>@VERSION@</string>
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.games</string>
+	<key>LSArchitecturePriority</key>
+	<array>
+		<string>arm64</string>
+	</array>
 	<key>LSMinimumSystemVersion</key>
-	<string>10.15</string>
+	<string>27.0</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSHumanReadableCopyright</key>
-	<string>TwoFly by patatties. Includes Wine @WINE_VERSION@ (LGPL 2.1 or later).</string>
+	<string>TwoFly by patatties.</string>
 </dict>
 </plist>

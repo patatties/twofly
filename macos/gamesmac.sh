@@ -3,13 +3,14 @@
 #
 # A GamesMac package (GamesMac/<name>/twofly.json next to the Games folder, "type": "mac") says on which runtime one of the
 # Windows games in Games runs on a Mac: CoD2 Online on Mach9 (arm64 Wine + FEX + mtld3d, no Rosetta). TwoFly.exe runs in
-# the Rosetta Wine of this app and cannot start a native Wine itself, so it writes a launch request into the bridge folder
-# and this helper, started by TwoFly.sh next to TwoFly.exe, does the rest:
+# a Wine prefix of its own and stays open there, so it writes a launch request into the bridge folder and this helper,
+# started by TwoFly.sh next to TwoFly.exe, does the rest:
 #   - the runtime: downloaded once into <support>/runtimes/<name>-<tag>/ (size and SHA-256 checked, unpacked with tar,
-#     which keeps the permissions and the runtime's own code signature; nothing in it is changed);
-#   - its own Wine prefix <support>/prefix-<name>, made on first use, with C:\TwoFly\Games -> the games folder, so the game
-#     has the same Windows path as on the Rosetta route; Documents is the Mac's own (Wine maps it), so My Games, the
-#     settings, the saves and the logs are the same as on the Rosetta route;
+#     which keeps the permissions and the runtime's own code signature; nothing in it is changed). TwoFly.exe runs on one of
+#     these too: TwoFly.sh gets it with the same steps (get_runtime), so the same version is there only once;
+#   - the Wine prefix of the games, <support>/prefix-<name>, made on first use, with C:\TwoFly\Games -> the games folder, so
+#     a game has the same Windows path as in TwoFly.exe; Documents is the Mac's own (Wine maps it), so My Games, the
+#     settings, the saves and the logs are the same in both;
 #   - the game: started with the package's environment and TwoFly's arguments, followed until the runtime's wineserver of
 #     that prefix has ended (a stub may hand over to the real game), and the state written to runs/<id>.status.
 #
@@ -18,6 +19,9 @@
 #   gamesmac.sh serve <owner pid>     the loop TwoFly.sh starts; it ends when no owner is left and no game runs
 #   gamesmac.sh handle <id>           one request (the loop runs this in the background)
 #   gamesmac.sh app <line>            one line of mac_apps (the same)
+#   gamesmac.sh runtime <file> <name> <tag> <URL> <SHA-256> <size> <its wine>    for TwoFly.sh: get_runtime, with what is going on
+#                                     in <file> (text=, progress=, detail=). Exit code: 0 it is there, 10 no internet, 11 the
+#                                     server does not have it, 12 no room, 13 damaged, 14 it cannot be unpacked
 #
 # Environment: TWOFLY_MAC_SUPPORT (support folder), TWOFLY_MAC_LOGS (log folder), TWOFLY_GAMESMAC_GAMES (the games folder,
 # C:\TwoFly\Games of TwoFly.exe), TWOFLY_TESTMODE=1 (allows the "test" runtime: a file:/// archive, for the smoke test; the
@@ -121,7 +125,7 @@ this_arch() { if [ "$(/usr/sbin/sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ];
 # managed by "OneDrive") before that program may read there. Prints "OneDrive" (or another cloud folder in
 # ~/Library/CloudStorage), "iCloud Drive", "the Downloads folder", ... or nothing.
 # The CD key of a game (CoD2: "codkey" under Activision\Call of Duty 2, HKLM and the prelauncher's VirtualStore copy in HKCU) from
-# TwoFly's own prefix into the runtime's prefix, when that has none: the player is not asked again. reg.exe imports it from a
+# the prefix of TwoFly.app up to 0.6.3, where the game ran before, into the runtime's prefix, when that has none: the player is not asked again. reg.exe imports it from a
 # private .reg file in the prefix's C:\TwoFly that is deleted right after: never on a command line, in a log or on screen.
 # Uses the caller's pfx, wine, wineserver and base (the same steps as Call of Duty 2.app of cod2-online).
 key_into_prefix() {
@@ -168,6 +172,142 @@ privacy_place() {
         "$HOME"/Desktop | "$HOME"/Desktop/*) printf 'the Desktop folder' ;;
         "$HOME"/Documents | "$HOME"/Documents/*) printf 'the Documents folder' ;;
     esac
+}
+
+# --- A runtime, once ------------------------------------------------------------------------------------------------
+# get_runtime <name> <tag> <URL> <SHA-256> <size> <its wine>: <support>/runtimes/<name>-<tag>, for a game or for TwoFly.exe. Another
+# start (or a game's own Mac app) may be getting the same one: the lock and the names are the same there. A download that was cut
+# off goes on where it stopped. The caller has rt_step <waiting|downloading|unpacking> [percent] [bytes], called at least every
+# 2 s. When it fails: rt_fail = offline, server, space, damaged or unpack, and rt_why for the log.
+rt_lock=""
+rt_curl=""
+get_runtime() {
+    local name="$1" tag="$2" url="$3" want="$4" size="$5" inner="$6" root="$support/runtimes" dir tmp part
+    local holder waited=0 free need got code sha pct pid tries=0 begun=""
+    dir="$root/$name-$tag"
+    tmp="$root/.$name-$tag.download"
+    part="$dir.partial"
+    rt_fail=""
+    rt_why=""
+    rt_no() { rt_fail="$1"; rt_why="$2"; rm -rf "$rt_lock"; rt_lock=""; return 1; }
+    here_kb() { df -Pk "$root" 2>/dev/null | awk 'NR == 2 { print $4 }'; }
+    have() { stat -f %z "$tmp" 2>/dev/null || echo 0; }
+    mkdir -p "$root"
+    until mkdir "$root/.$name-$tag.lock" 2>/dev/null; do
+        # left behind by a start that is gone (its number may belong to another program now), or older than an hour
+        holder="$(cat "$root/.$name-$tag.lock/pid" 2>/dev/null)"
+        if [ -n "$holder" ] && ! ps -p "$holder" -o command= 2>/dev/null | grep -qE 'gamesmac\.sh|/Contents/MacOS/|launcher'; then
+            rm -rf "$root/.$name-$tag.lock"
+            continue
+        fi
+        rt_step waiting
+        waited=$((waited + 1))
+        if [ "$waited" -gt 3600 ] || [ -n "$(find "$root/.$name-$tag.lock" -maxdepth 0 -mmin +60 2>/dev/null)" ]; then rm -rf "$root/.$name-$tag.lock"; fi
+        sleep 1
+    done
+    rt_lock="$root/.$name-$tag.lock"
+    printf '%s\n' "$$" >"$rt_lock/pid"
+    if [ -x "$dir/$inner" ] && [ "$(cat "$dir/.twofly-runtime" 2>/dev/null)" = "$name $tag $want" ]; then
+        rm -rf "$rt_lock"
+        rt_lock=""
+        return 0
+    fi
+    rm -rf "$part"
+    got="$(have)"
+    need=$(( size / 1024 * 17 - got / 1024 ))  # unpacked about 9x the archive, and the prefix that comes after it
+    free="$(here_kb)"
+    if [ -n "$free" ] && [ "$free" -lt "$need" ]; then rt_no space "free $free KB, need $need KB"; return 1; fi
+    say "runtime $name $tag: downloading $url ($size bytes)$([ "$got" -gt 0 ] && echo ", going on at $got")"
+    [ "$got" -gt 0 ] && begun=1
+    while :; do
+        code=0
+        if [ "$got" -lt "$size" ]; then
+            rt_step downloading $(( got * 100 / size )) "$got"
+            /usr/bin/curl -fL -C - --connect-timeout 20 --speed-limit 1000 --speed-time 30 -sS -o "$tmp" "$url" >>"$log" 2>&1 &
+            rt_curl=$!
+            while kill -0 "$rt_curl" 2>/dev/null; do
+                got="$(have)"
+                pct=$(( got * 100 / size ))
+                [ "$pct" -gt 99 ] && pct=99
+                rt_step downloading "$pct" "$got"
+                sleep 0.5
+            done
+            wait "$rt_curl"
+            code=$?
+            rt_curl=""
+            got="$(have)"
+        fi
+        if [ "$got" = "$size" ]; then
+            sha="$(shasum -a 256 "$tmp" | cut -d' ' -f1)"
+            [ "$sha" = "$want" ] && break
+        elif [ "$got" -lt "$size" ] && [ "$code" != 0 ] && [ "$code" != 33 ]; then
+            # cut off: once more, and what came stays for the next start
+            free="$(here_kb)"
+            if [ "$code" = 23 ] || { [ -n "$free" ] && [ "$free" -lt 10240 ]; }; then rt_no space "curl exit $code, free $free KB"; return 1; fi
+            tries=$((tries + 1))
+            say "runtime $name $tag: curl exit $code at $got of $size bytes (try $tries)"
+            [ "$tries" -lt 4 ] && { sleep 2; continue; }
+            if [ "$code" = 22 ]; then rt_no server "curl exit 22"; else rt_no offline "curl exit $code, $got of $size bytes"; fi
+            return 1
+        else
+            sha="$got bytes"
+        fi
+        # Not the file it should be. The first part may come from an earlier start: then once more from the beginning.
+        rm -f "$tmp"
+        got=0
+        if [ -z "$begun" ]; then rt_no damaged "SHA-256 $sha, expected $want"; return 1; fi
+        begun=""
+        say "runtime $name $tag: SHA-256 $sha, expected $want: once more from the beginning"
+    done
+    say "runtime $name $tag: SHA-256 ok ($sha), unpacking"
+    mkdir -p "$part"
+    /usr/bin/tar -xf "$tmp" -C "$part" >>"$log" 2>&1 &
+    pid=$!
+    rt_curl=$pid
+    while kill -0 "$pid" 2>/dev/null; do
+        rt_step unpacking
+        sleep 1
+    done
+    wait "$pid"
+    code=$?
+    rt_curl=""
+    if [ "$code" != 0 ] || [ ! -x "$part/$inner" ]; then
+        rm -rf "$part"
+        free="$(here_kb)"
+        if [ -n "$free" ] && [ $(( free * 1024 )) -lt $(( size * 10 )) ]; then rt_no space "tar exit $code, free $free KB"; return 1; fi
+        rm -f "$tmp"
+        rt_no unpack "tar exit $code, or no $inner"
+        return 1
+    fi
+    rm -f "$tmp"
+    printf '%s %s %s\n' "$name" "$tag" "$want" >"$part/.twofly-runtime"
+    rm -rf "$dir"
+    if ! mv "$part" "$dir"; then rt_no unpack "no $dir"; return 1; fi
+    say "runtime $name $tag: ready in $dir"
+    rm -rf "$rt_lock"
+    rt_lock=""
+}
+
+# runtime <file> <name> <tag> <URL> <SHA-256> <size> <its wine>: for TwoFly.sh. Stopped (the window was closed, or TwoFly.sh is gone):
+# the download stays as far as it came.
+runtime() {
+    local file="$1" parent="$PPID"
+    shift
+    rt_step() {
+        local detail="" pct=-1
+        case "$1" in
+            waiting) detail="Waiting for another start that is downloading it." ;;
+            downloading) pct="$2"; detail="Downloading: $(( $3 / 1000000 )) of $(( size / 1000000 )) MB" ;;
+            unpacking) detail="Unpacking" ;;
+        esac
+        printf 'text=Setting up TwoFly (only the first time)\nprogress=%s\ndetail=%s\n' "$pct" "$detail" >"$file.rt" && mv -f "$file.rt" "$file"
+        kill -0 "$parent" 2>/dev/null || kill -TERM "$$"
+    }
+    trap 'say "runtime: stopped"; [ -n "$rt_curl" ] && kill "$rt_curl" 2>/dev/null; [ -n "$rt_lock" ] && rm -rf "$rt_lock"; rm -f "$file.rt"; exit 15' TERM INT HUP
+    get_runtime "$@" && return 0
+    say "runtime: failed ($rt_fail): $rt_why"
+    case "$rt_fail" in offline) return 10 ;; server) return 11 ;; space) return 12 ;; damaged) return 13 ;; esac
+    return 14
 }
 
 # --- One request ---------------------------------------------------------------------------------------------------
@@ -279,76 +419,23 @@ handle() {
     rm -f "$file"
 
     # --- The runtime, once -----------------------------------------------------------------------------------------
-    local rt_root="$support/runtimes" rt_dir="$support/runtimes/$rt_name-$rt_tag"
-    local wine="$rt_dir/$rt_wine"
-    mkdir -p "$rt_root"
-    local lock="$rt_root/.$rt_name-$rt_tag.lock" waited=0
-    until mkdir "$lock" 2>/dev/null; do  # another start (or Call of Duty 2.app) is getting the same runtime
-        local holder
-        holder="$(cat "$lock/pid" 2>/dev/null)"
-        if [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null; then rm -rf "$lock"; continue; fi
-        status downloading "Waiting for the runtime download" ""
-        waited=$((waited + 1))
-        # a lock of a helper that is gone (older than an hour) is stale
-        if [ "$waited" -gt 3600 ] || [ -n "$(find "$lock" -maxdepth 0 -mmin +60 2>/dev/null)" ]; then rm -rf "$lock"; fi
-        sleep 1
-    done
-    printf '%s\n' "$$" >"$lock/pid"
-    if [ ! -x "$wine" ] || [ "$(cat "$rt_dir/.twofly-runtime" 2>/dev/null)" != "$rt_name $rt_tag $rt_sha" ]; then
-        local need_kb free_kb
-        need_kb=$(( rt_size / 1024 * 10 + 400000 ))  # unpacked about 8x the archive, plus the prefix
-        free_kb="$(df -Pk "$rt_root" 2>/dev/null | awk 'NR == 2 { print $4 }')"
-        if [ -n "$free_kb" ] && [ "$free_kb" -lt "$need_kb" ]; then
-            rm -rf "$lock"
-            fail "Not enough free disk space for the Apple Silicon runtime (about $(( need_kb / 1024 / 1024 + 1 )) GB needed)." "free ${free_kb} KB, need ${need_kb} KB"
-            return 1
-        fi
-        local tmp="$rt_root/.$rt_name-$rt_tag.download" part="$rt_dir.partial"
-        rm -rf "$tmp" "$part"
-        say "run $id: downloading $rt_url ($rt_size bytes)"
-        status downloading "Getting the Apple Silicon runtime (once)" "" 0
-        /usr/bin/curl -fL --retry 3 --connect-timeout 20 -sS -o "$tmp" "$rt_url" >>"$log" 2>&1 &
-        local curl_pid=$! got pct
-        while kill -0 "$curl_pid" 2>/dev/null; do
-            got="$(stat -f %z "$tmp" 2>/dev/null || echo 0)"
-            pct=$(( got * 100 / (rt_size > 0 ? rt_size : 1) ))
-            [ "$pct" -gt 99 ] && pct=99
-            status downloading "Getting the Apple Silicon runtime (once): $pct%" "" "$pct"
-            sleep 1
-        done
-        wait "$curl_pid"
-        local curl_code=$?
-        got="$(stat -f %z "$tmp" 2>/dev/null || echo 0)"
-        if [ "$curl_code" != 0 ] || [ "$got" != "$rt_size" ]; then
-            rm -f "$tmp"
-            rm -rf "$lock"
-            fail "The Apple Silicon runtime could not be downloaded. Check the internet connection and press PLAY again." \
-                "download: curl exit $curl_code, $got of $rt_size bytes"
-            return 1
-        fi
-        local sha
-        sha="$(shasum -a 256 "$tmp" | cut -d' ' -f1)"
-        if [ "$sha" != "$rt_sha" ]; then
-            rm -f "$tmp"
-            rm -rf "$lock"
-            fail "The downloaded runtime did not match its checksum. Press PLAY again to download it again." "SHA-256 $sha, expected $rt_sha"
-            return 1
-        fi
-        say "run $id: SHA-256 ok ($sha), unpacking"
-        mkdir -p "$part"
-        if ! beat unpacking "Unpacking the Apple Silicon runtime (once)" /usr/bin/tar -xf "$tmp" -C "$part" || [ ! -x "$part/$rt_wine" ]; then
-            rm -rf "$part" "$tmp"
-            rm -rf "$lock"
-            fail "The Apple Silicon runtime could not be unpacked (see ~/Library/Logs/TwoFly/gamesmac.log)." "unpack failed or no $rt_wine"
-            return 1
-        fi
-        rm -f "$tmp"
-        printf '%s %s %s\n' "$rt_name" "$rt_tag" "$rt_sha" >"$part/.twofly-runtime"
-        rm -rf "$rt_dir"
-        mv "$part" "$rt_dir"
-        say "run $id: runtime $rt_name $rt_tag ready in $rt_dir"
+    local wine="$support/runtimes/$rt_name-$rt_tag/$rt_wine"
+    rt_step() {  # what get_runtime is doing
+        case "$1" in
+            waiting) status downloading "Waiting for the runtime download" "" ;;
+            downloading) status downloading "Getting the Apple Silicon runtime (once): $2%" "" "$2" ;;
+            unpacking) status unpacking "Unpacking the Apple Silicon runtime (once)" "" ;;
+        esac
+    }
+    if ! get_runtime "$rt_name" "$rt_tag" "$rt_url" "$rt_sha" "$rt_size" "$rt_wine"; then
+        case "$rt_fail" in
+            space) fail "Not enough free disk space for the Apple Silicon runtime (about 2 GB needed)." "$rt_why" ;;
+            damaged) fail "The downloaded runtime did not match its checksum. Press PLAY again to download it again." "$rt_why" ;;
+            unpack) fail "The Apple Silicon runtime could not be unpacked (see ~/Library/Logs/TwoFly/gamesmac.log)." "$rt_why" ;;
+            *) fail "The Apple Silicon runtime could not be downloaded. Check the internet connection and press PLAY again." "$rt_why" ;;
+        esac
+        return 1
     fi
-    rm -rf "$lock"
 
     # --- Its own prefix, once ----------------------------------------------------------------------------------------
     local pfx="$support/prefix-$rt_name"
@@ -583,5 +670,6 @@ case "${1:-}" in
     serve) serve "${2:-$PPID}" ;;
     handle) handle "${2:-}" ;;
     app) mac_app "${2:-}" ;;
-    *) echo "usage: gamesmac.sh serve <owner pid> | handle <id> | app <line>" >&2; exit 2 ;;
+    runtime) shift; runtime "$@" ;;
+    *) echo "usage: gamesmac.sh serve <owner pid> | handle <id> | app <line> | runtime <file> <name> <tag> <URL> <SHA-256> <size> <wine>" >&2; exit 2 ;;
 esac

@@ -1,6 +1,7 @@
 name: macOS app
 
-# TwoFly.app.zip: TwoFly.exe plus a pinned Wine in TwoFly.app, built and smoke-tested on GitHub's macOS runners.
+# TwoFly.app.zip: TwoFly.exe and the launcher in TwoFly.app, built and smoke-tested on GitHub's macOS runners. The Wine it runs on
+# (Mach9, macOS 27, Apple Silicon) comes at the first start, so the smoke test downloads that too.
 # (The file keeps its old name, macos-dmg.yml: other things refer to it.)
 # See macos/README.md.
 #   push to main, v* tags      -> the released TwoFly.exe (checked against twofly-manifest.txt), as before
@@ -46,13 +47,16 @@ concurrency:
 
 jobs:
   prereqs-helper:
-    # Unit test of macos/macprereqs.sh with fakes (never installs Rosetta or Steam).
+    # Unit tests with fakes: the MAC tab's helper (never installs Steam), and the first start (its download can go wrong in many ways).
     runs-on: macos-15
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - name: macprereqs.sh unit test (macOS /bin/bash 3.2)
         run: /bin/bash macos/test-prereqs.sh evidence
+      - name: First start with a made-up runtime
+        if: always()
+        run: /bin/bash macos/test-runtime.sh evidence
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -60,31 +64,7 @@ jobs:
           path: evidence
           if-no-files-found: warn
 
-  dxvk:
-    # The patched Direct3D 9 of DXVK (macos/build-dxvk.sh) and its test program: Windows DLLs, built on Linux.
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/cache@v4
-        id: cache
-        with:
-          path: build/dxvk
-          key: dxvk-${{ hashFiles('macos/build-dxvk.sh', 'macos/dxvk/*.patch', 'macos/tools/d3d9test.cpp') }}
-      - name: Build d3d9.dll from the DXVK sources
-        if: steps.cache.outputs.cache-hit != 'true'
-        run: |
-          sudo apt-get update -q
-          sudo apt-get install -qy meson ninja-build glslang-tools g++-mingw-w64-i686 g++-mingw-w64-x86-64
-          bash macos/build-dxvk.sh build/dxvk
-      - uses: actions/upload-artifact@v4
-        with:
-          name: dxvk
-          path: build/dxvk
-          if-no-files-found: error
-
   build:
-    needs: dxvk
     runs-on: macos-15
     timeout-minutes: 30
     outputs:
@@ -124,33 +104,21 @@ jobs:
           LLVM_MINGW_CACHE: build/llvm-mingw-cache
         run: bash macos/build-exe.sh build/exe
 
-      - name: Wine download cache
-        uses: actions/cache@v4
-        with:
-          path: build/wine-cache
-          key: wine-${{ hashFiles('macos/build-app.sh') }}
-
-      - uses: actions/download-artifact@v4
-        with:
-          name: dxvk
-          path: build/dxvk
-
-      - name: wow64cpu.dll cache
-        uses: actions/cache@v4
-        with:
-          path: |
-            build/wow64cpu/wow64cpu.dll
-            build/wow64cpu/wow64cpu.dll.sha256
-          key: wow64cpu-${{ hashFiles('macos/build-wow64cpu.sh', 'macos/wine/*') }}
-
       - name: Build TwoFly.app.zip
-        env:
-          DXVK_DIR: build/dxvk
-          WINE_CACHE: build/wine-cache
-          WOW64CPU_DIR: build/wow64cpu
         run: |
           rm -rf build/exe/toolchain build/exe/obj build/exe/cache
           bash macos/build-app.sh build/exe build
+
+      - name: On an older macOS (this one) TwoFly says so and makes nothing
+        run: |
+          sw_vers -productVersion
+          [ "$(sw_vers -productVersion | cut -d. -f1)" -lt 27 ] || exit 0
+          ditto -x -k build/TwoFly.app.zip older && mkdir older/home
+          code=0; HOME="$PWD/older/home" TWOFLY_TESTMODE=1 TWOFLY_MAC_LOGS="$PWD/older/logs" older/TwoFly.app/Contents/MacOS/TwoFly || code=$?
+          cat older/logs/launcher.log
+          [ "$code" = 8 ] && [ -z "$(ls -A older/home)" ]
+          # A double-click: macOS itself refuses, by LSMinimumSystemVersion
+          if open -W older/TwoFly.app; then echo "macOS opened it" >&2; exit 1; fi
 
       - uses: actions/upload-artifact@v4
         with:
@@ -163,7 +131,7 @@ jobs:
 
   smoke-test:
     needs: build
-    runs-on: macos-15  # Apple Silicon: Wine through Rosetta 2
+    runs-on: xcode-27  # macOS 27 on Apple Silicon
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
@@ -175,7 +143,7 @@ jobs:
 
       - name: Smoke test (TwoFly test mode, no focus, no update, no game started)
         env:
-          # The released exe has no MAC tab yet; its checks run with an exe built from these sources.
+          # The checks of the MAC tab and GamesMac run with an exe built from these sources.
           TWOFLY_SMOKE_PREREQS: ${{ needs.build.outputs.exe == 'source' && '1' || '' }}
         run: bash macos/smoke-test.sh app/TwoFly.app.zip evidence
 
