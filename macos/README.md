@@ -206,7 +206,9 @@ TwoFly and delete that folder). Your games and your settings in Documents stay.
    In between TwoFly updates its own exe there at every start, exactly like on Windows;
 4. links `C:\TwoFly\Games` to the `Games` folder next to `TwoFly.app`; without one, the shared Windows OneDrive games folder, otherwise `~/Games/TwoFly`;
 5. runs `C:\TwoFly\TwoFly.exe` with `WINEDEBUG=-all` and passes on any arguments given to the app, for example
-   `open -a TwoFly --args <arguments>`.
+   `open -a TwoFly --args <arguments>`. After an update of itself TwoFly.exe makes the file in `TWOFLY_MAC_RESTART` and ends, and
+   the launcher opens the app again: macOS gives the icon in the Dock and the front only to the first program with a window that
+   the launcher starts (so the window of the first start is started by a subshell that has ended).
 
 The `TWOFLY_*` test switches from the main [README](../README.md) work on a Mac too; a value that is a macOS path
 (`/Users/...`) is turned into the Windows path for TwoFly.
