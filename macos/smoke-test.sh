@@ -610,12 +610,13 @@ release('link', [(APP + '/Contents/out', out, 0o120777), (APP + '/Contents/out/e
 release('two', [('Other.app/Contents/Info.plist', PLIST, 0o100644)])
 release('none', [('readme.txt', 'x', 0o100644)], app=False)
 EOF
-    # gm_app <name> <release folder or URL> [test mode, else 1] [game exe, else CoD2's]: the helper's loop for 2 s with that game in <name>/Games/TwoFly
+    # gm_app <name> <release folder or URL> [test mode, else 1] [game exe, else CoD2's] [what happens meanwhile, else 2 s nothing]: the
+    # helper's loop with that game in <name>/Games/TwoFly
     gm_app() {
         local g="$gm/app-$1" owner exe="${4:-CoD2 Online/CoD2Online.exe}"
         mkdir -p "$g/Games/TwoFly/${exe%/*}"
         : >"$g/Games/TwoFly/$exe"
-        sleep 2 &
+        ${5:-sleep 2} &
         owner=$!
         limit 300 env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin TMPDIR="$t" LANG=en_US.UTF-8 TWOFLY_MAC_SUPPORT="$g/support" \
             TWOFLY_MAC_LOGS="$g/logs" TWOFLY_GAMESMAC_GAMES="$g/Games/TwoFly" TWOFLY_TESTMODE="${3-1}" TWOFLY_TEST_GAMESMAC_URL="$2" \
@@ -633,6 +634,18 @@ EOF
     check "...the same files as in the release, without a quarantine flag" eval 'unzip -q "$gm/rel/good/CoD2Online-mac-app.zip" -d "$gm/unzipped" && diff -r "$gm/unzipped" "$gm/app-good/Games/GamesMac" && ! xattr -r "$gm/app-good/Games/GamesMac" | grep quarantine'
     gm_app good "$gm/rel/good"
     check "the next start does not get it again" test "$(grep -c 'without its Mac app' "$gm/app-good/logs/gamesmac.log")" = 1
+    gm_back() {  # once the app is there: the game deleted in TwoFly, which takes the app along, and downloaded again
+        local g="$gm/app-back/Games" i=0
+        until gm_placed "$g" || [ "$i" -ge 40 ]; do sleep 0.5; i=$((i + 1)); done
+        rm -r "$g/TwoFly/CoD2 Online" "$g/GamesMac/Call of Duty 2.app" || return
+        sleep 4
+        [ -z "$(ls -A "$g/GamesMac")" ] && : >"$gm/stayed-away"
+        mkdir "$g/TwoFly/CoD2 Online" && : >"$g/TwoFly/CoD2 Online/CoD2Online.exe"
+        i=0
+        until gm_placed "$g" || [ "$i" -ge 40 ]; do sleep 0.5; i=$((i + 1)); done
+    }
+    gm_app back "$gm/rel/good" 1 "" gm_back
+    check "a deleted game: its Mac app stays away, and comes back after a new download, in the same session" eval '[ -e "$gm/stayed-away" ] && gm_placed "$gm/app-back/Games"'
     while IFS='|' read -r c why what; do
         gm_app "$c" "$gm/rel/$c"
         check "nothing placed: $what" gm_nothing "$c" "$why"

@@ -137,6 +137,7 @@ if ($LASTEXITCODE) { throw 'stub compile failed' }
 $stub = [IO.File]::ReadAllBytes("$root\files\stub.exe")
 
 $cod2 = [ordered]@{ 'CoD2 Online\CoD2Online.exe' = $stub; 'CoD2 Online\CoD2Online.bin' = (Bytes (3 * $MB + 17) 1); 'CoD2 Online\CoD2Online.bin.001' = (Bytes 70000 2); 'CoD2 Online\docs\manual.txt' = (Bytes 300 3) }
+$cod4 = [ordered]@{ 'CoD4 MW Online\CoD4 MW 1.7.exe' = (Bytes 30000 50); 'CoD4 MW Online\CoD4 MW 1.7.dat' = (Bytes ($MB + 9) 51) }
 $rally = [ordered]@{ 'DeathRally.exe' = (Bytes 90000 5); 'DeathRally.bin' = (Bytes ($MB + 5) 6); 'DeathRally.bin.001' = (Bytes 5000 7); 'DeathRally.dat' = (Bytes 6000 8) }
 $rallyLeft = [ordered]@{ 'DeathRally.exe.old' = (Bytes 80 20); 'DeathRally.exe.new' = (Bytes 81 21); 'DeathRally.bin.001.twofly.tmp' = (Bytes 82 22); 'DeathRally.exe.4120.dronline-old' = (Bytes 83 23) }
 $fifa = [ordered]@{ 'FIFA98.exe' = (Bytes 70000 30); 'FIFA98.bin' = (Bytes 7000 31); 'FIFA98.exe.old' = (Bytes 90 32) }
@@ -184,6 +185,7 @@ function Mode([string]$s) { for ($i = 0; $i -lt 100; $i++) { try { return [IO.Fi
 $flat = Bytes (12 * $MB + 99) 40
 $list = @{ format = 1; chunk = $MB; games = @(
     (Offer 'call-of-duty-2' 'Call of Duty 2' @($cod2.Keys | ForEach-Object { Entry $_.Replace('\', '/') $cod2[$_] }))
+    (Offer 'call-of-duty-4' 'Call of Duty 4' @($cod4.Keys | ForEach-Object { Entry $_.Replace('\', '/') $cod4[$_] }))
     (Offer 'death-rally' 'Death Rally' @('DeathRally.exe', 'DeathRally.bin', 'DeathRally.bin.001' | ForEach-Object { Entry $_ $rally[$_] }))
     (Offer 'flatout-2' 'FlatOut 2' (Entry 'FlatOut 2 Online.exe' $flat))) }
 [IO.File]::WriteAllText("$srv\list.json", ($list | ConvertTo-Json -Depth 8 -Compress), $utf8); Mode ''
@@ -484,6 +486,13 @@ try {
         $log = Press 'CoD2Online.exe' ($mac + $link); $from = (Log).Length
         $p = StartApp ($mac + $link + @{ TWOFLY_TEST_DOWNLOAD = 'get:call-of-duty-2' }); $ok = WaitLog 'call-of-duty-2 .*in place' 40 $from; CloseApp $p
         Check ($ok -and (Test-Path "$beside\CoD2 Online\CoD2Online.exe")) 'a new download works'
+        # Call of Duty 4: no .bin parts, and a dot in the name of its files
+        MacCase 'maccod4'; $mac.TWOFLY_MAC_DIR = "$dir\mac"; $mac.TWOFLY_GAMESMAC_DIR = "$dir\bridge"; Put $beside $cod4
+        MacApp 'Call of Duty 4.app' 'call-of-duty-4' 'CoD4 MW Online/CoD4 MW 1.7.exe'; $app4 = 'app\GamesMac\Call of Duty 4.app'
+        $b = Tree; $log = Press 'CoD4 MW 1.7.exe' ($mac + $link)
+        Gone $b ((In 'app\Games' $cod4) + 'app\Games\CoD4 MW Online', $app4, "$app4\Contents", "$app4\Contents\MacOS", "$app4\Contents\MacOS\Launcher", "$app4\Contents\Resources", "$app4\Contents\Resources\twofly.json") 'Call of Duty 4 and its Mac app; Call of Duty 2 and its app stay'
+        $from = (Log).Length; $p = StartApp ($mac + $link + @{ TWOFLY_TEST_DOWNLOAD = 'get:call-of-duty-4' }); $ok = WaitLog 'call-of-duty-4 .*in place' 40 $from; CloseApp $p
+        Check ($ok -and -not (In $beside $cod4 | Where-Object { -not (Test-Path $_) })) 'a new download of it works'
     }
     if ($Shots) {
         Run 'screenshots' {
