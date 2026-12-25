@@ -18,6 +18,7 @@
 
 #include "cloud.h"
 #include "download.h"
+#include "files.h"
 #include "gameupdate.h"
 #include "mac.h"
 #include "modfolder.h"
@@ -28,10 +29,11 @@ namespace location {
 
 namespace {
 
+using namespace files;
+
 constexpr wchar_t kTemp[] = L".twofly-move.tmp";  // games::TemporaryName
 constexpr char kHeader[] = "twofly-move 1";
 constexpr uint64_t kSpare = 100ull << 20;  // free space that stays free
-constexpr DWORD kNotHere = FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS | FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_OFFLINE;
 constexpr DWORD kKeepAttr = FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_ARCHIVE;
 
 void Log(const std::string& s) { util::Log("move: " + s); }
@@ -55,33 +57,6 @@ bool Step(const std::wstring& name) {
 }
 
 // ---------------------------------------------------------------- paths and files
-
-std::wstring Low(std::wstring s) {
-    if (!s.empty()) CharLowerBuffW(&s[0], (DWORD)s.size());
-    return s;
-}
-bool Same(const std::wstring& a, const std::wstring& b) { return _wcsicmp(a.c_str(), b.c_str()) == 0; }
-bool Under(const std::wstring& path, const std::wstring& dir) {
-    const std::wstring d = Low(dir) + (dir.empty() || dir.back() == L'\\' ? L"" : L"\\");
-    return path.size() > d.size() && Low(path).compare(0, d.size(), d) == 0;
-}
-std::wstring Leaf(const std::wstring& p) { return p.substr(p.find_last_of(L'\\') + 1); }  // npos + 1 = 0
-std::wstring Parent(const std::wstring& p) {
-    const size_t k = p.find_last_of(L'\\');
-    return k == std::wstring::npos ? std::wstring() : k == 2 ? p.substr(0, 3) : p.substr(0, k);
-}
-std::wstring Long(const std::wstring& p) { return p.compare(0, 2, L"\\\\") == 0 ? p : L"\\\\?\\" + p; }
-DWORD Attr(const std::wstring& p) { return GetFileAttributesW(Long(p).c_str()); }
-bool Exists(const std::wstring& p) { return Attr(p) != INVALID_FILE_ATTRIBUTES; }
-
-std::wstring Full(std::wstring p) {
-    std::replace(p.begin(), p.end(), L'/', L'\\');
-    wchar_t buf[2048];
-    const DWORD n = GetFullPathNameW(p.c_str(), 2048, buf, nullptr);
-    if (n && n < 2048) p.assign(buf, n);
-    while (p.size() > 3 && p.back() == L'\\') p.pop_back();
-    return p;
-}
 
 // The folder itself, or the nearest one above it that is there ("" = not even the disk).
 std::wstring There(std::wstring p) {
@@ -130,22 +105,11 @@ bool SameVolume(const std::wstring& a, const std::wstring& b) {
 }
 bool AsOtherDisk() { return TestEnv(L"TWOFLY_TEST_MOVECOPY") == L"1"; }
 
-struct Entry {  // a file of the game that moves
+struct Entry : Info {  // a file of the game that moves
     std::wstring rel;
-    uint64_t size = 0, time = 0;
-    DWORD attr = 0;
     std::string sha;  // of the source, when it has been read
     int placed = 0;   // 1: the new place had it already (the same file), 2: TwoFly puts it there
 };
-
-bool Stat(const std::wstring& path, Entry* e) {
-    WIN32_FILE_ATTRIBUTE_DATA fa;
-    if (!GetFileAttributesExW(Long(path).c_str(), GetFileExInfoStandard, &fa) || (fa.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) return false;
-    e->size = ((uint64_t)fa.nFileSizeHigh << 32) | fa.nFileSizeLow;
-    e->time = ((uint64_t)fa.ftLastWriteTime.dwHighDateTime << 32) | fa.ftLastWriteTime.dwLowDateTime;
-    e->attr = fa.dwFileAttributes;
-    return true;
-}
 
 bool SameFile(const std::wstring& a, const std::wstring& b) {  // two names of one file
     BY_HANDLE_FILE_INFORMATION fi[2]{};
@@ -171,7 +135,7 @@ bool List(const std::wstring& dir, const std::wstring& rel, std::vector<Entry>* 
     do {
         const std::wstring n = fd.cFileName, r = rel.empty() ? n : rel + L"\\" + n;
         if (n == L"." || n == L"..") continue;
-        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) && IsReparseTagNameSurrogate(fd.dwReserved0)) {
+        if (IsLink(fd)) {
             *why = "It holds a link to another folder (" + util::N(n) + ").";
             ok = false;
         } else if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
@@ -190,39 +154,7 @@ bool List(const std::wstring& dir, const std::wstring& rel, std::vector<Entry>* 
     return ok;
 }
 
-bool IsExe(const std::wstring& p) { return p.size() > 4 && Same(p.substr(p.size() - 4), L".exe"); }
-
-// A virus scanner or a sync client may have a file open for a moment. 0 or the error.
-template <class F>
-DWORD Try(F f, int times = 24) {
-    DWORD e = 0;
-    for (int i = 0; i < times; ++i) {
-        if (i) Sleep(250);
-        if (f()) return 0;
-        e = GetLastError();
-        if (e != ERROR_SHARING_VIOLATION && e != ERROR_ACCESS_DENIED && e != ERROR_LOCK_VIOLATION && e != ERROR_USER_MAPPED_FILE) break;
-    }
-    return e ? e : ERROR_GEN_FAILURE;
-}
-
-bool DiskFull(DWORD e) { return e == ERROR_DISK_FULL || e == ERROR_HANDLE_DISK_FULL; }
-
-std::string Reason(DWORD e) {
-    if (e == ERROR_SHARING_VIOLATION || e == ERROR_LOCK_VIOLATION || e == ERROR_ACCESS_DENIED || e == ERROR_USER_MAPPED_FILE)
-        return "Another program still uses its files, or Windows protects them.";
-    if (DiskFull(e)) return "The disk is full.";
-    if ((e >= 362 && e <= 398) || e == 426 || e == 434) return "OneDrive could not download its files. Is there an internet connection?";  // ERROR_CLOUD_FILE_*
-    return "Windows gives error " + std::to_string(e) + ".";
-}
-
 // ---------------------------------------------------------------- the place, in twofly.ini [location]
-
-std::wstring PcName() {
-    wchar_t pc[MAX_COMPUTERNAME_LENGTH + 1] = L"";
-    DWORD n = MAX_COMPUTERNAME_LENGTH + 1;
-    GetComputerNameW(pc, &n);
-    return pc[0] ? pc : L"pc";
-}
 
 struct Places {
     std::mutex lock;
@@ -318,12 +250,6 @@ std::string Serialize(const Job& j) {
         t += "file\t" + std::to_string(f.size) + "\t" + std::to_string(f.time) + "\t" + std::to_string(f.attr) + "\t" + Dash(f.sha) + "\t" +
              std::to_string(f.placed) + "\t" + util::N(f.rel) + "\n";
     return t + "end\n";
-}
-
-// A relative path that stays inside: files are deleted by it.
-bool Inside(const std::wstring& rel) {
-    if (rel.empty() || rel.front() == L'\\' || rel.find(L':') != std::wstring::npos || rel.find(L'/') != std::wstring::npos) return false;
-    return (L"\\" + rel + L"\\").find(L"\\..\\") == std::wstring::npos;
 }
 
 bool Load(Job* j) {
@@ -1083,14 +1009,6 @@ bool Writable(const std::wstring& dir) {
     return true;
 }
 
-bool OfWindows(const std::wstring& p) {
-    wchar_t windows[MAX_PATH] = L"";
-    GetWindowsDirectoryW(windows, MAX_PATH);
-    for (const std::wstring& d : {std::wstring(windows), Env(L"ProgramFiles"), Env(L"ProgramFiles(x86)"), Env(L"ProgramW6432"), Env(L"ProgramData")})
-        if (!d.empty() && (Same(p, d) || Under(p, d))) return true;
-    return false;
-}
-
 // "" = the folder can be used.
 std::string Wrong(const std::wstring& to, const std::vector<std::wstring>& roots) {
     if (There(to).empty()) return "That disk is not there.";
@@ -1255,6 +1173,7 @@ void Stop() {
 }
 
 bool Active() { return W().active; }
+bool Pending() { return Active() || (Here() && Exists(JobPath()) && !Own()); }
 
 Progress Now() {
     Guard hold(W().lock);

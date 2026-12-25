@@ -108,6 +108,15 @@ std::vector<std::pair<std::wstring, std::wstring>> Unfinished(const std::wstring
 // This folder is below another games location now: a download in it goes on there. Also before Start.
 void Moved(const std::wstring& from, const std::wstring& to, const std::wstring& folder);
 
+// This installed game can be downloaded again: it is on the list now, with this exe. Never for a game that TwoFly does not
+// know, nor for a player's own original game folder, whose exe can have the same name.
+struct Offer {
+    std::string id;
+    std::wstring exe;                 // as on the list, with '\\': "Folder\Game.exe" or "Game.exe"
+    std::vector<std::wstring> files;  // all of them, that one too
+};
+bool Offers(const games::Game& g, Offer* out);
+
 void Stop();  // TwoFly closes: at most 1.5 seconds for what is under way. The next start goes on
 
 }  // namespace download

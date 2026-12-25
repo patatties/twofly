@@ -1434,6 +1434,22 @@ void Moved(const std::wstring& from, const std::wstring& to, const std::wstring&
     }
 }
 
+bool Offers(const games::Game& g, Offer* out) {
+    Engine& e = E();
+    Guard hold(e.lock);
+    if (!g.profile || g.plain != games::Plain::No || !e.link.ok() || e.state != ListState::Ok) return false;
+    for (const auto& s : e.list) {
+        const int exe = MainExe(s);
+        if (ProfileOf(s) != g.profile || _wcsicmp(Leaf(s.files[exe].path).c_str(), g.file.c_str()) != 0) continue;
+        out->id = s.id;
+        out->files.clear();
+        for (const auto& f : s.files) out->files.push_back(FinalPath(s, (int)(&f - &s.files[0]), L"").substr(1));
+        out->exe = out->files[exe];
+        return true;
+    }
+    return false;
+}
+
 void Stop() {
     std::unique_lock<std::mutex> hold(E().lock);
     E().closing = true;

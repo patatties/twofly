@@ -59,6 +59,13 @@ bool SafeWord(const std::string& s) {
 
 }  // namespace
 
+std::string GamesFolder() {
+    const std::string log = util::ReadFile(EnvW(L"TWOFLY_MAC_LOGS") + L"/launcher.log"), key = " games folder: ";
+    const size_t start = log.rfind(" start: TwoFly.app "), at = log.find(key, start);
+    if (start == std::string::npos) return {};
+    return at == std::string::npos ? "~/Games/TwoFly" : Trim(log.substr(at + key.size(), log.find('\n', at) - at - key.size()));
+}
+
 bool Enabled() { return EnvW(L"TWOFLY_MAC") == L"1"; }
 
 Snapshot Load() {

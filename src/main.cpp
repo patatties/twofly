@@ -28,6 +28,7 @@
 
 #include "feedback.h"
 #include "cloud.h"
+#include "deletegame.h"
 #include "download.h"
 #include "fps.h"
 #include "gameupdate.h"
@@ -77,7 +78,8 @@ enum Action {
     kCheckGames, kNotes, kOwnNotes, kCheckOne, kFpsToggle, kGamesView,
     kTabMac, kMacInstall, kMacUndo, kMacRefresh,
     kDlGet, kDlPause, kDlCancel, kLinkEdit, kLinkRemove,
-    kLocPick, kLocOpen, kLocRest, kLocCancel
+    kLocPick, kLocOpen, kLocRest, kLocCancel,
+    kDeleteGame
 };
 
 constexpr UINT WM_STEAMLINE = WM_APP + 1;    // LPARAM std::string*
@@ -99,11 +101,12 @@ constexpr UINT WM_MACRUN = WM_APP + 15;      // LPARAM gamesmac::Update* (a game
 constexpr UINT WM_DOWNLOAD = WM_APP + 16;    // a private download or its list changed (download.h)
 constexpr UINT WM_LINKTRIED = WM_APP + 17;   // to the link dialog: WPARAM download::Answer
 constexpr UINT WM_GAMESMOVE = WM_APP + 18;   // LPARAM location::Event* (the games move to another location)
+constexpr UINT WM_GAMEDELETED = WM_APP + 19; // LPARAM deletegame::Result*
 
 // Timers: 1 screenshot, 2 the running time, 3 repaint after a burst of rows, and for the games folder:
 constexpr UINT_PTR kTimerHourly = 4, kTimerFolder = 5, kTimerApply = 6, kTimerPlan = 7, kTimerTestPlay = 8,
     kTimerCheck = 9, kTimerTestNotes = 10, kTimerFps = 11, kTimerMac = 12, kTimerMacTest = 13,
-    kTimerDownload = 14, kTimerList = 15, kTimerTestDownload = 16, kTimerMove = 17, kTimerTestMove = 18;
+    kTimerDownload = 14, kTimerList = 15, kTimerTestDownload = 16, kTimerMove = 17, kTimerTestMove = 18, kTimerDeleted = 19, kTimerTestDelete = 20;
 
 enum ControlId {
     IDC_H_NAME = 200, IDC_H_MAP, IDC_H_TYPE, IDC_H_MAX, IDC_H_PASS, IDC_H_WHO, IDC_H_NET,
@@ -119,7 +122,7 @@ const COLORREF kBg = RGB(14, 31, 29), kPanel = RGB(22, 48, 44), kAccent = RGB(72
                kGreen = RGB(31, 193, 90), kText = RGB(230, 245, 242), kMuted = RGB(159, 194, 188),
                kAmber = RGB(245, 185, 66), kRowAlt = RGB(19, 41, 38), kSel = RGB(36, 80, 73),
                kDarkText = RGB(6, 38, 18), kLine = RGB(46, 90, 83), kEdit = RGB(10, 24, 22),
-               kRed = RGB(255, 120, 110);
+               kRed = RGB(255, 120, 110), kTrash = RGB(232, 72, 66);
 
 using join::Row;  // one line in the JOIN list
 
@@ -216,7 +219,16 @@ std::string g_locMsg;                // below the location on SETTINGS
 bool g_locBad = false, g_locGone = false;
 location::Mac g_macLoc;              // on a Mac: what the Mac side says about it
 bool IsMoving(const games::Game& g);
-bool Locked(const games::Game& g) { return IsSettling(g) || IsMoving(g); }  // no PLAY, and nothing may change its files
+
+// The red trash can (deletegame.h). One game at a time.
+std::wstring g_deleting;                         // Key of the exe, until a scan has seen that it is gone
+bool g_deleteBusy = false;                       // from the question until what became of it is known
+std::atomic<bool> g_deleteRuns{false};           // the thread is at work
+std::map<std::wstring, std::string> g_keptBecause;  // by Key: why it could not be deleted
+int g_hotTrash = -1;                             // the mouse is on the one of this card
+bool IsDeleting(const games::Game& g) { return !g_deleting.empty() && g_deleting == Key(g.exe); }
+
+bool Locked(const games::Game& g) { return IsSettling(g) || IsMoving(g) || IsDeleting(g); }  // no PLAY, and nothing may change its files
 
 // CHECK FOR UPDATES on GAMES, and the same line for the checks that TwoFly does by itself.
 struct Check {
@@ -867,6 +879,7 @@ int CheckWait() {  // seconds until the button works again
 void CheckGames() {
     if (g_check.pressed || CheckWait()) return;
     g_check.pressed = true;
+    g_keptBecause.clear();
     util::Log("check for updates: " + std::to_string(g_games.size()) + " game(s)");
     Rescan(true, true);
 }
@@ -973,6 +986,10 @@ bool StartGame(int index, const std::wstring& args, const games::Env& env, const
         g_status = util::N(g.name) + " is moving to the new games location, a moment please";
         return false;
     }
+    if (IsDeleting(g)) {
+        g_status = util::N(g.name) + " is being deleted";
+        return false;
+    }
     const std::string steam = games::SteamProblem(g);  // MW2, L4D2, R6 Vegas 2: on their own Steam app
     if (!steam.empty()) {
         g_status = steam;
@@ -991,6 +1008,7 @@ bool StartGame(int index, const std::wstring& args, const games::Env& env, const
     std::string macWhy;  // GamesMac: this Mac runs the game on the runtime of its package
     if (const gamesmac::Package* mac = MacRoute(index, &macWhy, g.exe)) return StartMacGame(index, g, *mac, args, env, what);
     if (!macWhy.empty()) util::Log("gamesmac: " + util::N(g.name) + " takes the Windows route: " + macWhy);
+    g_keptBecause.erase(Key(g_games[index].exe));
     HANDLE job = Env(L"TWOFLY_TESTMODE") == L"1" && Env(L"TWOFLY_TEST_NOJOB") == L"1" ? nullptr : CreateJobObjectW(nullptr, nullptr);
     HANDLE h = games::Launch(g, args, env, job);
     if (!h) {
@@ -1247,6 +1265,30 @@ void Button(HDC dc, RECT r, const std::wstring& label, bool filled, Action a, in
 
 RECT Rc(int l, int t, int r, int b) { return RECT{l, t, r, b}; }
 
+// The trash can of an installed game, as large as its hit area. Drawn here: Wine's fonts have no such sign.
+constexpr int kTrashSize = 28;
+bool HasTrash(const games::Game& g) {  // on a Mac only for what can be downloaded again: Wine's recycle bin is not the Mac's
+    download::Offer offer;
+    return !mac::Enabled() || download::Offers(g, &offer);
+}
+void Trash(HDC dc, int i, int x, int y) {
+    const games::Game& g = g_games[i];
+    const RECT r = Rc(x, y, x + S(kTrashSize), y + S(kTrashSize));
+    static const std::wstring test = Env(L"TWOFLY_TESTMODE") == L"1" ? Env(L"TWOFLY_TEST_HOVER") : L"";
+    const bool now = !Locked(g) && !g_gameUpdating.count(i) && !g.running && !IsOpen(i);  // else a click says why not
+    const bool hot = now && (g_hotTrash == i || (!test.empty() && StrStrIW(g.exe.c_str(), test.c_str())));
+    if (hot) Round(dc, r, kTrash, kTrash, 8);
+    const COLORREF c = !now ? kLine : hot ? RGB(255, 255, 255) : kTrash, back = hot ? kTrash : kPanel;
+    const int line = std::max(1, S(2)), w = S(5), left = (r.left + r.right) / 2 - w, right = left + 2 * w, top = r.top + S(6), bottom = r.top + S(22);
+    Fill(dc, Rc(left + S(3), top, right - S(3), top + line), c);                         // the grip
+    Fill(dc, Rc(left - S(2), top + line, right + S(2), top + 2 * line), c);              // the lid
+    Fill(dc, Rc(left, top + 2 * line + std::max(1, S(1)), right, bottom), c);            // the can, with two slits
+    const int slit = std::max(1, S(1)), t = top + 2 * line + S(4), b = bottom - S(2);
+    Fill(dc, Rc(left + S(3), t, left + S(3) + slit, b), back);
+    Fill(dc, Rc(right - S(3) - slit, t, right - S(3), b), back);
+    AddHit(r, kDeleteGame, i);
+}
+
 // The games shown in the HOST "Choose a game" list: hostable, and matching the search above it.
 std::vector<int> HostGameList() {
     std::vector<int> list;
@@ -1463,7 +1505,7 @@ const wchar_t* OpText(int index, bool failed) {
 void PaintPlainCard(HDC dc, int i, int x, int y, int right, int by) {
     using games::Plain;
     const games::Game& g = g_games[i];
-    const bool mod = modfolder::Supported(g.profile->id), moving = IsMoving(g), working = g_gameUpdating.count(i) > 0 || moving;
+    const bool mod = modfolder::Supported(g.profile->id), moving = IsMoving(g) || IsDeleting(g), working = g_gameUpdating.count(i) > 0 || moving;
     const bool playing = IsPlaying(i), running = g.running || IsOpen(i);
     const bool free = !working && !running;  // the files may be changed
     auto failed = g_gameUpdErr.find(i);
@@ -1518,8 +1560,9 @@ void PaintPlainCard(HDC dc, int i, int x, int y, int right, int by) {
         default:
             st = L"Looking at your game...";
     }
+    const auto kept = g_keptBecause.find(Key(g.exe));
     if (moving) {
-        st = L"Moving...";
+        st = IsDeleting(g) ? L"Deleting..." : L"Moving...";
         sc = kAmber;
         sf = g_fBody;
     } else if (working) {
@@ -1532,6 +1575,10 @@ void PaintPlainCard(HDC dc, int i, int x, int y, int right, int by) {
         sc = playing ? kGreen : kAmber;
         sf = g_fBody;
         if (install || remove) sub = L"Close it to change the mod";
+    } else if (kept != g_keptBecause.end()) {
+        st = L"Not deleted: " + W(kept->second);
+        sc = kRed;
+        sf = g_fSmall;
     } else if (failed != g_gameUpdErr.end()) {
         st = OpText(i, true) + W(failed->second);
         sc = kRed;
@@ -1669,9 +1716,14 @@ std::wstring GameStatus(int i, COLORREF& sc, HFONT& stFont) {
     bool updating = g_gameUpdating.count(i) > 0;
     auto failed = g_gameUpdErr.find(i);
     stFont = g_fBody;
-    if (IsMoving(g)) {
-        st = L"Moving...";
+    const auto kept = g_keptBecause.find(Key(g.exe));
+    if (IsMoving(g) || IsDeleting(g)) {
+        st = IsMoving(g) ? L"Moving..." : L"Deleting...";
         sc = kAmber;
+    } else if (kept != g_keptBecause.end() && !updating) {
+        st = L"Not deleted: " + W(kept->second);
+        sc = kRed;
+        stFont = g_fSmall;
     } else if (IsSettling(g) && !updating) {
         st = L"Updating...";
         sc = kAmber;
@@ -1716,11 +1768,12 @@ bool WantsUpdate(const games::Game& g) {
 }
 
 // Compact list row: one game per line, with the same actions as its card. Used when the Tiles/List switch is on List.
+constexpr int kRowEnd = kTrashSize + 18;  // at the end of every row, clear of the buttons: the trash can
 void PaintGameRow(HDC dc, int i, const RECT& r) {
     using games::Plain;
     const auto& g = g_games[i];
     const int pad = S(14);
-    const int x = r.left + pad, right = r.right - pad;
+    const int x = r.left + pad, right = r.right - pad - S(kRowEnd);
     const bool updating = g_gameUpdating.count(i) > 0;
     const bool news = games::Outdated(g) && !updating && !Locked(g);
     Round(dc, r, news ? kAmber : kPanel, news ? kAmber : kPanel, 10);
@@ -1729,6 +1782,7 @@ void PaintGameRow(HDC dc, int i, const RECT& r) {
     const int btnW = std::min(right - x, S(300));
     const int bx = right - btnW;
     const int textRight = bx - S(16);
+    if (HasTrash(g)) Trash(dc, i, r.right - pad - S(kTrashSize), (r.top + r.bottom - S(kTrashSize)) / 2);
     Text(dc, g.name, Rc(x, r.top + S(8), textRight, r.top + S(32)), g_fCard, kText,
          DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     if (g.plain != Plain::No) {
@@ -1737,7 +1791,7 @@ void PaintGameRow(HDC dc, int i, const RECT& r) {
              Rc(x, r.top + S(34), textRight, r.top + S(52)), g_fSmall, kMuted,
              DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         bool install = false, update = false, remove = false, start = true, free = false;
-        const bool moving = IsMoving(g), working = updating || moving, playing = IsPlaying(i), running = g.running || IsOpen(i);
+        const bool moving = IsMoving(g) || IsDeleting(g), working = updating || moving, playing = IsPlaying(i), running = g.running || IsOpen(i);
         free = !working && !running;
         std::wstring st;
         COLORREF sc = kMuted;
@@ -1765,8 +1819,9 @@ void PaintGameRow(HDC dc, int i, const RECT& r) {
             default: st = L"Looking at your game...";
         }
         auto failed = g_gameUpdErr.find(i);
+        const auto kept = g_keptBecause.find(Key(g.exe));
         if (moving) {
-            st = L"Moving...";
+            st = IsDeleting(g) ? L"Deleting..." : L"Moving...";
             sc = kAmber;
         } else if (working) {
             st = g_gameUpdating[i] < 0 ? std::wstring(L"Nothing changed yet: your choice first") : OpText(i, false) + std::to_wstring(g_gameUpdating[i]) + L"%";
@@ -1774,6 +1829,8 @@ void PaintGameRow(HDC dc, int i, const RECT& r) {
         } else if (running) {
             st = playing ? L"The game is running" : L"Something of this game is still open";
             sc = playing ? kGreen : kAmber;
+        } else if (kept != g_keptBecause.end()) {
+            st = L"Not deleted: " + W(kept->second); sc = kRed;
         } else if (failed != g_gameUpdErr.end()) {
             st = OpText(i, true) + W(failed->second); sc = kRed;
         }
@@ -1933,6 +1990,7 @@ void PaintOffer(HDC dc, const download::Item& it, const RECT& r) {
     Round(dc, r, kPanel, kPanel, 10);
     int x = r.left + S(14), right = r.right - S(14), y = r.top + S(12);
     if (g_gamesList) {
+        right -= S(kRowEnd);  // the buttons in line with those of the games
         const int btnW = std::min(right - x, S(300)), bh = S(34), by = r.top + ((r.bottom - r.top) - bh) / 2;
         const int textRight = right - btnW - S(16);
         Text(dc, it.name, Rc(x, r.top + S(8), textRight, r.top + S(32)), g_fCard, kText,
@@ -2076,7 +2134,9 @@ void PaintGames(HDC dc, const RECT& cr) {
         Round(dc, r, news ? kAmber : kPanel, news ? kAmber : kPanel, 10);
         if (news) Round(dc, Rc(r.left + S(2), r.top + S(2), r.right - S(2), r.bottom - S(2)), kPanel, kPanel, 8);
         int x = r.left + S(14), y = r.top + S(12), right = r.right - S(14);
-        Text(dc, g.name, Rc(x, y, right, y + S(24)), g_fCard, kText);
+        const bool trash = HasTrash(g);  // top right: the buttons that change with the game are lower
+        if (trash) Trash(dc, (int)i, r.right - S(8 + kTrashSize), r.top + S(7));
+        Text(dc, g.name, Rc(x, y, trash ? r.right - S(12 + kTrashSize) : right, y + S(24)), g_fCard, kText);
         y += S(26);
         if (g.plain != games::Plain::No) {
             PaintPlainCard(dc, (int)i, x, y, right, r.bottom - S(12) - S(36));
@@ -3233,6 +3293,7 @@ void PickLogFolder() {
 
 struct DlgState {
     int mode = 0;  // 0 address (game + ip:port; Join / Favorite), 1 password
+    bool safe = false;  // Enter is Cancel, also when no button has the focus (after Alt+Tab)
     bool done = false;
     int button = IDCANCEL;
     HWND combo = nullptr, edit = nullptr;
@@ -3261,6 +3322,9 @@ LRESULT CALLBACK DlgProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             g_dlg->button = IDCANCEL;
             g_dlg->done = true;
             return 0;
+        case DM_GETDEFID:
+            if (g_dlg && g_dlg->safe) return MAKELRESULT(IDCANCEL, DC_HASDEFID);
+            break;
     }
     return DefWindowProcW(h, msg, wp, lp);
 }
@@ -3573,7 +3637,8 @@ void UpdateGame(int index) {
     if (index < 0 || index >= (int)g_games.size() || !games::CanPlayOnline(g_games[index])) return;
     if (g_gameUpdating.count(index)) return;
     const auto& g = g_games[index];
-    if (IsMoving(g) || StillOpen(index)) return;
+    if (IsMoving(g) || IsDeleting(g) || StillOpen(index)) return;
+    g_keptBecause.erase(Key(g.exe));
     g_notUpdated.erase(Key(g.exe));
     g_gameUpdErr.erase(index);
     g_gameOp[index] = kUpdateGame;
@@ -3771,7 +3836,8 @@ std::vector<std::unique_ptr<ModPlan>> g_modPlans;  // wait until no other dialog
 void ModButton(int index, Action op) {
     if (index < 0 || index >= (int)g_games.size() || g_gameUpdating.count(index)) return;
     const games::Game copy = g_games[index];
-    if (copy.plain == games::Plain::No || IsMoving(copy) || StillOpen(index)) return;
+    if (copy.plain == games::Plain::No || IsMoving(copy) || IsDeleting(copy) || StillOpen(index)) return;
+    g_keptBecause.erase(Key(copy.exe));
     g_gameUpdErr.erase(index);
     g_gameOp[index] = op;
     g_gameUpdating[index] = -1;  // only looking and asking, but nothing else may touch the folder meanwhile
@@ -3824,9 +3890,10 @@ struct Question {
     std::vector<std::wstring> lines;
     std::wstring check, note;  // a box to tick with the text below it; note without check: a warning
     bool ticked = false;
+    std::wstring title = L"Games location", yes = L"Yes", no = L"No";
 };
 
-// One question before any game moves. No is the default. Tests: TWOFLY_TEST_ANSWER=yes, yes+ (box ticked), yes- (not ticked), no.
+// One question before any game moves or goes. No is the default. Tests: TWOFLY_TEST_ANSWER=yes, yes+ (box ticked), yes- (not ticked), no.
 bool AskMove(Question* q) {
     const bool test = Env(L"TWOFLY_TESTMODE") == L"1";
     if (test) {
@@ -3839,9 +3906,10 @@ bool AskMove(Question* q) {
     }
     RegisterDlg();
     DlgState st;
+    st.safe = true;
     g_dlg = &st;
     const int pad = S(18), inner = S(520), bw = S(110), bh = S(32);
-    HWND d = CreateWindowExW(WS_EX_DLGMODALFRAME, L"TwoFlyDlg", L"Games location", WS_POPUP | WS_CAPTION | WS_SYSMENU, 0, 0, 10, 10, g_wnd,
+    HWND d = CreateWindowExW(WS_EX_DLGMODALFRAME, L"TwoFlyDlg", q->title.c_str(), WS_POPUP | WS_CAPTION | WS_SYSMENU, 0, 0, 10, 10, g_wnd,
                              nullptr, g_inst, nullptr);
     auto high = [&](const std::wstring& t, HFONT f, int w) {
         HDC dc = GetDC(d);
@@ -3864,7 +3932,7 @@ bool AskMove(Question* q) {
         y += h + space;
     };
     say(q->head, g_fCard, 0, S(4));
-    say(q->path, g_fBody, 0, S(14));
+    if (!q->path.empty()) say(q->path, g_fBody, 0, S(14));
     for (const auto& l : q->lines) say(l, g_fBody, 0, S(8));
     HWND box = nullptr;
     if (!q->check.empty()) {
@@ -3876,8 +3944,8 @@ bool AskMove(Question* q) {
     }
     if (!q->note.empty()) say(q->note, g_fBody, box ? S(20) : 0, S(8));
     y += S(10);
-    make(L"BUTTON", L"Yes", WS_TABSTOP, pad + inner - 2 * bw - S(8), y, bw, bh, IDOK, g_fBody);
-    HWND no = make(L"BUTTON", L"No", BS_DEFPUSHBUTTON | WS_TABSTOP, pad + inner - bw, y, bw, bh, IDCANCEL, g_fBody);
+    make(L"BUTTON", q->yes, WS_TABSTOP, pad + inner - 2 * bw - S(8), y, bw, bh, IDOK, g_fBody);
+    HWND no = make(L"BUTTON", q->no, BS_DEFPUSHBUTTON | WS_TABSTOP, pad + inner - bw, y, bw, bh, IDCANCEL, g_fBody);
     RECT want = Rc(0, 0, inner + 2 * pad, y + bh + S(16)), wr;
     AdjustWindowRectEx(&want, WS_POPUP | WS_CAPTION | WS_SYSMENU, FALSE, WS_EX_DLGMODALFRAME);
     GetWindowRect(g_wnd, &wr);
@@ -3929,6 +3997,7 @@ bool Below(const std::wstring& exe, const std::wstring& at) {  // the exe itself
 std::string MoveBlock(int i) {
     const games::Game& g = g_games[i];
     const std::string name = util::N(g.name);
+    if (IsDeleting(g)) return name + " is being deleted. Wait until that is done.";
     if (g_gameUpdating.count(i) || IsSettling(g)) return name + " is being updated. Wait until that is done.";
     std::string open = IsOpen(i) || g.running || location::Running(g.plain == games::Plain::No ? g.exe : g.root) || gamesmac::RunningExe(g.exe) ? "x" : "";
     if (open.empty() && g.plain == games::Plain::No && g.profile)
@@ -4026,6 +4095,164 @@ void PickLocation() {
     }
     d->Release();
     if (!picked.empty()) ChangeLocation(picked);
+}
+
+// ---------------------------------------------------------------- the red trash can (deletegame.h)
+
+// Why this game cannot be deleted now ("" = it can). Looks at the running programs: for a click, not for drawing.
+std::string DeleteBlock(int i) {
+    const games::Game& g = g_games[i];
+    if (g_deleteBusy) return "TwoFly is deleting a game. Wait until that is done.";
+    if (location::Pending() || g_macLoc.state == "moving") return "Your games are moving. Wait until that is done.";
+    std::string why = MoveBlock(i);  // an update, INSTALL MOD, or it is open
+    if (!why.empty()) return why;
+    for (const auto& it : download::Items())
+        if (it.state != download::State::Available && ((g.profile && it.profile == g.profile) || Key(it.exe) == Key(g.exe)))
+            return util::N(g.name) + " is being downloaded. Stop that first.";
+    if (!download::Mine()) return "Another TwoFly window is open. Close that one first.";
+    return {};
+}
+
+void SayDelete(const std::string& text) {
+    g_status = text;
+    util::Log("delete: " + text);
+    InvalidateRect(g_wnd, nullptr, FALSE);
+}
+
+void DeleteGame(int index) {
+    if (index < 0 || index >= (int)g_games.size() || IsDeleting(g_games[index])) return;
+    g_keptBecause.erase(Key(g_games[index].exe));
+    std::string why = DeleteBlock(index);
+    if (!why.empty()) return SayDelete(why);
+    HCURSOR was = SetCursor(LoadCursor(nullptr, IDC_WAIT));
+    const deletegame::Plan p = deletegame::Look(g_games[index], g_games, g_folder);
+    SetCursor(was);
+    const games::Game g = g_games[index];
+    const std::string name = util::N(g.name);
+    if (!p.refuse.empty()) return SayDelete(name + " is not deleted. " + p.refuse);
+    if (g_macOn && !p.again) return;
+
+    Question q;
+    q.title = L"TwoFly";
+    q.head = L"Delete " + g.name + L"?";
+    q.path = p.shown;
+    q.lines.push_back(W(util::Gb(p.bytes)));
+    // An original game keeps its saves in its own folder, and an unknown one may.
+    if (p.whole && (g.plain != games::Plain::No || !g.profile)) q.lines.push_back(L"Everything in this folder goes, also saves that are in it.");
+    else q.lines.push_back(L"Your saves and settings stay.");
+    q.lines.push_back(p.again ? L"You can download it again here." : L"It goes to the Recycle Bin.");
+    const wchar_t* const there = L": the game also disappears there, for everyone you share it with.";
+    if (g_macOn) {
+        const std::string at = mac::GamesFolder();
+        if (at.empty()) q.note = L"Is your games folder in OneDrive? Then the game also disappears there, for everyone you share it with.";
+        else if (at.substr(0, at.rfind(" (")).find("OneDrive") != std::string::npos) q.note = L"This folder is in OneDrive" + std::wstring(there);
+        else if (at.find("OneDrive") != std::string::npos || at.find("/CloudStorage/") != std::string::npos) q.note = L"This folder is shared" + std::wstring(there);
+    } else if (cloud::InSyncedFolder(p.shown)) {
+        q.note = (cloud::InOneDrive(p.shown) ? L"This folder is in OneDrive" : L"This folder is synced (OneDrive)") + std::wstring(there);
+    }
+    q.yes = L"DELETE";
+    q.no = L"CANCEL";
+    if (!AskMove(&q)) return SayDelete("Nothing is deleted.");
+    index = IndexOfExe(g.exe);  // time has passed
+    if (index < 0) return SayDelete(name + " is not there any more.");
+    why = DeleteBlock(index);
+    if (!why.empty()) return SayDelete(why);
+    g_deleting = Key(g.exe);
+    g_deleteBusy = g_deleteRuns = true;
+    g_status.clear();
+    HWND wnd = g_wnd;
+    std::thread([p, wnd] {
+        Gate().BeginChange(p.game.exe);
+        auto* r = new deletegame::Result(deletegame::Run(p));
+        Gate().EndChange(p.game.exe);
+        g_deleteRuns = false;
+        if (!PostMessageW(wnd, WM_GAMEDELETED, 0, (LPARAM)r)) delete r;
+    }).detach();
+    InvalidateRect(g_wnd, nullptr, FALSE);
+}
+
+// What became of it (WM_GAMEDELETED). A message waits until no dialog or menu is open.
+std::unique_ptr<deletegame::Result> g_deleted;
+void AfterDelete() {
+    using deletegame::Result;
+    if (!g_deleted) return;
+    if (g_deleted->state != Result::kDone && g_deleted->state != Result::kKept && ListInUse()) return (void)SetTimer(g_wnd, kTimerDeleted, 300, nullptr);
+    const std::unique_ptr<Result> r = std::move(g_deleted);
+    const int i = IndexOfExe(g_deleting);
+    const std::wstring title = i >= 0 ? g_games[i].name : L"The game", dir = i >= 0 ? g_games[i].exe.substr(0, g_games[i].exe.find_last_of(L'\\')) : L"";
+    const std::string name = util::N(title);
+    Question q;
+    q.title = L"TwoFly";
+    q.no = L"CLOSE";
+    if (r->state == Result::kHalf) {
+        q.head = title + L" is not completely deleted.";
+        q.lines = {W(r->text), L"TwoFly deletes the rest the next time it starts, or now if you try again."};
+        q.yes = L"TRY AGAIN";
+        if (AskMove(&q)) {
+            std::vector<std::wstring> roots = {g_folder, g_folder + L"\\Games"};
+            for (const auto& f : location::Folders()) roots.push_back(f);
+            HWND wnd = g_wnd;
+            std::thread([roots, wnd] {
+                auto* again = new Result(deletegame::Rest(roots, true));
+                if (!PostMessageW(wnd, WM_GAMEDELETED, 0, (LPARAM)again)) delete again;
+            }).detach();
+            return;
+        }
+    }
+    g_deleteBusy = false;
+    if (r->state == Result::kKept || r->state == Result::kNoBin) {
+        g_keptBecause[g_deleting] = r->text;
+        g_deleting.clear();
+        SayDelete(name + " is not deleted. " + r->text);
+        if (r->state == Result::kNoBin) {
+            q.head = title + L" is not deleted.";
+            q.lines = {W(r->text), L"You can delete it yourself in its folder."};
+            q.yes = L"OPEN FOLDER";
+            if (!AskMove(&q)) return;
+            if (Env(L"TWOFLY_TESTMODE") == L"1") util::Log("test: would open " + util::N(dir));
+            else ShellExecuteW(g_wnd, L"open", dir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        }
+        return;
+    }
+    g_notUpdated.erase(g_deleting);
+    if (i >= 0) g_checkOneAgain.erase(g_games[i].exe);
+    SayDelete(r->state == Result::kHalf ? name + " is not completely deleted yet."
+              : r->othersStay           ? name + " is deleted. Other files in its folder stay."
+                                        : name + " is deleted.");
+    // The next scan takes the card away at once; one that began before this is old.
+    g_scanMemory.gone[g_deleting] = 0;
+    ++g_moves;
+    Rescan(false);
+}
+
+// Background tests (TWOFLY_TESTMODE=1): TWOFLY_TEST_DELETE=<step>;<step>... presses buttons on GAMES, one after the other:
+// <part of a path> (the trash can of that card), play:<part>, update:<part>, wait@<seconds>.
+void TestDelete() {
+    static size_t next = 0;
+    static ULONGLONG since = GetTickCount64();
+    wchar_t buf[2048];
+    const DWORD n = GetEnvironmentVariableW(L"TWOFLY_TEST_DELETE", buf, 2048);
+    const auto steps = Split(util::N(std::wstring(buf, n < 2048 ? n : 0)), ';');
+    if (next >= steps.size() || steps[next].empty()) return (void)KillTimer(g_wnd, kTimerTestDelete);
+    if (ListInUse() || g_rescanning || download::List() == download::ListState::Asking) return;
+    std::string step = steps[next];
+    if (step.compare(0, 5, "wait@") == 0) {
+        if (GetTickCount64() - since < 1000ull * std::atoi(step.c_str() + 5)) return;
+        ++next;
+        return;
+    }
+    const Action a = step.compare(0, 5, "play:") == 0 ? kPlay : step.compare(0, 7, "update:") == 0 ? kUpdateGame : kDeleteGame;
+    if (a != kDeleteGame) step = step.substr(step.find(':') + 1);
+    ++next;
+    for (size_t i = 0; i < g_games.size(); ++i)
+        if (StrStrIW(g_games[i].exe.c_str(), W(step).c_str())) {
+            util::Log("test: " + steps[next - 1]);
+            since = GetTickCount64();
+            DoAction(Hit{{}, a, (int)i}, false);
+            util::Log("test: status " + g_status);
+            return;
+        }
+    util::Log("test: no card for " + step);
 }
 
 // What the thread of location.cpp says (WM_GAMESMOVE).
@@ -4160,6 +4387,7 @@ void ApplyScan() {
     }
     std::set<int> pinned;
     for (const auto& u : g_gameUpdating) pinned.insert(u.first);
+    if (g_deleteBusy && IndexOfExe(g_deleting) >= 0) pinned.insert(IndexOfExe(g_deleting));
     rescan::Result r = rescan::Merge(g_games, s->games, s->busy, pinned, &g_scanMemory, GetTickCount64());
     for (const auto& l : r.log) util::Log("games folder: " + l);
     if (s->full)
@@ -4193,6 +4421,7 @@ void ApplyScan() {
     }
     if (r.changed) {
         g_hits.clear();  // they hold old indices; the repaint below makes new ones
+        g_hotTrash = -1;
         FillSettingsGames();
         for (size_t c = 0; c < g_sGameIndex.size(); ++c)
             if (g_sGameIndex[c] >= 0 && g_sGameIndex[c] == moved(settingsGame)) SendMessageW(g_sGame, CB_SETCURSEL, c, 0);
@@ -4208,6 +4437,7 @@ void ApplyScan() {
     for (const auto& g : g_games) exes.push_back(g.exe);
     location::Forget(exes);
     g_locGone = location::Gone();
+    if (!g_deleteBusy) g_deleting.clear();  // this scan is newer than the delete
     // Nothing tells TwoFly that a game it did not start has closed: look again while one runs.
     const bool running = std::any_of(g_games.begin(), g_games.end(), [](const games::Game& g) { return g.running; });
     if (r.again || running) SetTimer(g_wnd, kTimerFolder, r.again ? 3000 : 6000, nullptr);
@@ -4283,6 +4513,7 @@ void CheckOne(int i) {
     const std::wstring exe = g_games[i].exe;
     const ULONGLONG now = GetTickCount64();
     if (g_checkingOne.count(exe) || g_checkOneAgain[exe] > now) return;
+    g_keptBecause.erase(Key(exe));
     g_checkingOne.insert(exe);
     g_checkOneAgain[exe] = now + kCheckOnePause;
     g_status = "Checking " + util::N(g_games[i].name) + "...";
@@ -4351,6 +4582,7 @@ void DoAction(const Hit& h, bool dbl) {
             break;
         }
         case kUpdateGame: UpdateGame(h.arg); break;
+        case kDeleteGame: DeleteGame(h.arg); break;
         case kCheckGames: CheckGames(); break;
         case kCheckOne: CheckOne(h.arg); break;
         case kNotes: ShowNotes(h.arg); break;
@@ -4514,6 +4746,15 @@ void DoAction(const Hit& h, bool dbl) {
     InvalidateRect(g_wnd, nullptr, FALSE);
 }
 
+// The trash cans on the screen, for tools\\test-delete.ps1: the exe and where it is.
+std::string TrashDump() {
+    std::string dump;
+    for (const auto& h : g_hits)
+        if (h.action == kDeleteGame)
+            dump += "trash|" + util::N(g_games[h.arg].exe) + "|" + std::to_string(h.r.left) + "|" + std::to_string(h.r.top) + "|" + std::to_string(h.r.right) + "|" + std::to_string(h.r.bottom) + "\n";
+    return dump;
+}
+
 // dialog: that window as Windows draws it, instead of TwoFly's own.
 void SaveScreenshot(const std::wstring& path, HWND dialog = nullptr) {
     RECT cr;
@@ -4579,7 +4820,7 @@ void SaveScreenshot(const std::wstring& path, HWND dialog = nullptr) {
         util::WriteFile(path + L".txt", util::N(L"location|" + l.path + L"|" + (l.moving ? L"moving " + std::to_wstring(l.percent) : L"") + L"|" + l.message + L"|" + l.rest) + "\n");
     }
     // the cards as text, for tools\\test-download.ps1 and test-location.ps1
-    if (g_screen == kGames && !dialog && (download::HasLink() || GetEnvironmentVariableW(L"TWOFLY_TEST_MOVE", nullptr, 0))) {
+    if (g_screen == kGames && !dialog && (download::HasLink() || GetEnvironmentVariableW(L"TWOFLY_TEST_MOVE", nullptr, 0) || GetEnvironmentVariableW(L"TWOFLY_TEST_DELETE", nullptr, 0))) {
         std::string dump;
         for (size_t i = 0; i < g_games.size(); ++i) {
             COLORREF c;
@@ -4591,6 +4832,7 @@ void SaveScreenshot(const std::wstring& path, HWND dialog = nullptr) {
             const OfferLook l = LookOf(it);
             dump += "offer|" + it.id + "|" + util::N(it.name) + "|" + util::N(l.info) + "|" + util::N(l.status) + "\n";
         }
+        if (GetEnvironmentVariableW(L"TWOFLY_TEST_DELETE", nullptr, 0)) dump += TrashDump();
         util::WriteFile(path + L".txt", dump + "status|" + g_status + "\n" + (MoveLine().empty() ? "" : "move|" + util::N(MoveLine()) + "\n"));
     }
     if (g_macOn && !dialog && (g_screen == kHost || g_screen == kGames)) {  // CI on the Mac reads these
@@ -4605,6 +4847,7 @@ void SaveScreenshot(const std::wstring& path, HWND dialog = nullptr) {
                         g_games[i].localVersion + (Locked(g_games[i]) ? "|wait" : "") + "\n";
         if (g_screen == kGames)
             for (const auto& it : g_offers) dump += "offer|" + it.id + "\n";
+        if (GetEnvironmentVariableW(L"TWOFLY_TEST_DELETE", nullptr, 0)) dump += TrashDump();
         if (!g_status.empty()) dump += "status|" + g_status + "\n";  // the line at the bottom (e.g. why a start failed)
         util::WriteFile(path + L".txt", dump);
     }
@@ -4836,6 +5079,22 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 UpdateWindow(h);
                 return 0;
             }
+            {
+                const POINT p{(short)LOWORD(lp), (short)HIWORD(lp)};
+                int hot = -1;
+                for (const auto& hit : g_hits)
+                    if (hit.action == kDeleteGame && PtInRect(&hit.r, p)) hot = hit.arg;
+                if (hot != g_hotTrash) {
+                    g_hotTrash = hot;
+                    TRACKMOUSEEVENT t{sizeof t, TME_LEAVE, h, 0};
+                    if (hot >= 0) TrackMouseEvent(&t);
+                    InvalidateRect(h, nullptr, FALSE);
+                }
+            }
+            break;
+        case WM_MOUSELEAVE:
+            if (g_hotTrash >= 0) InvalidateRect(h, nullptr, FALSE);
+            g_hotTrash = -1;
             break;
         case WM_LBUTTONUP:
             if (g_scrollDrag || g_joinDrag || g_hostDrag) {
@@ -4995,6 +5254,10 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         case WM_GAMESMOVE:
             OnMove((location::Event*)lp);
+            return 0;
+        case WM_GAMEDELETED:
+            g_deleted.reset((deletegame::Result*)lp);
+            AfterDelete();
             return 0;
         case WM_MODPLAN:
             g_modPlans.emplace_back((ModPlan*)lp);
@@ -5206,6 +5469,11 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             if (wp == kTimerList) download::Refresh();
             if (wp == kTimerMove) InvalidateRect(h, nullptr, FALSE);  // how far it is
             if (wp == kTimerTestMove) TestMove();
+            if (wp == kTimerTestDelete) TestDelete();
+            if (wp == kTimerDeleted) {
+                KillTimer(h, kTimerDeleted);
+                AfterDelete();
+            }
             if (wp == kTimerTestDownload) TestDownloads();
             if (wp == kTimerMacTest) {  // TWOFLY_MAC_TEST_ACTION=[!]<install|undo|keep|refresh> [item], once
                 KillTimer(h, kTimerMacTest);
@@ -5465,6 +5733,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     MakeFonts();  // sets the font on the new controls
 
     location::Recover();
+    deletegame::Recover(g_folder);
     LoadGames();
     g_locGone = location::Gone();
     FillSettingsGames();
@@ -5474,6 +5743,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     location::Resume(g_wnd, WM_GAMESMOVE);
     if (location::Active()) SetTimer(g_wnd, kTimerMove, 500, nullptr);
     if (Env(L"TWOFLY_TESTMODE") == L"1" && GetEnvironmentVariableW(L"TWOFLY_TEST_MOVE", nullptr, 0)) SetTimer(g_wnd, kTimerTestMove, 250, nullptr);
+    if (Env(L"TWOFLY_TESTMODE") == L"1" && GetEnvironmentVariableW(L"TWOFLY_TEST_DELETE", nullptr, 0)) SetTimer(g_wnd, kTimerTestDelete, 250, nullptr);
     if (Env(L"TWOFLY_TESTMODE") == L"1" && !(Env(L"TWOFLY_TEST_DOWNLOAD") + Env(L"TWOFLY_TEST_LINKDIALOG")).empty())
         SetTimer(g_wnd, kTimerTestDownload, 250, nullptr);
     g_macOn = mac::Enabled();
@@ -5553,6 +5823,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
         TranslateMessage(&m);
         DispatchMessageW(&m);
     }
+    for (int i = 0; i < 40 && g_deleteRuns; ++i) Sleep(50);  // a delete that is cut off: the next start does the rest
     location::Stop();
     download::Stop();
     CoUninitialize();

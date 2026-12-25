@@ -25,6 +25,9 @@ struct Snapshot {
 };
 
 bool Enabled();                // TWOFLY_MAC=1
+// Where C:\TwoFly\Games (a symlink) really is, as macos/TwoFly.sh wrote in launcher.log at this start: "<path> (<why there>)",
+// "~/Games/TwoFly" when it wrote nothing about it, "" = not known.
+std::string GamesFolder();
 Snapshot Load();               // reads status.txt and watcher.alive
 std::string Reminder();        // the line for JOIN and HOST when Steam is not ready; "" = none
 std::string ReminderFor(const Snapshot& s);

@@ -106,6 +106,11 @@ bool RunningExe(const std::wstring& exe);
 // TWOFLY_TEST_GAMESMAC_URL=<folder or http(s) URL> replaces https://github.com/<repo>/releases/latest/download/.
 bool RefreshFromReleases(const std::vector<Package>& pkgs, const std::wstring& root);
 
+// The game with this id was deleted: its Mac app (GamesMac\<name>.app with that id in its manifest) goes too, or its icon
+// would stay without a game. Nothing else in GamesMac is touched, and an app whose game is still there stays. false: it
+// could not go.
+bool RemoveApp(const std::wstring& root, const std::string& id);
+
 // For tests and the log: one line per package.
 std::string Describe(const Package& p);
 

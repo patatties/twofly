@@ -298,7 +298,7 @@ void CleanupConflictCopies(const std::string& current) {
             util::Log("update: " + label + " (TwoFly v" + match->version + ") left alone: it is running");
             continue;
         }
-        if (cloud::Recycle(path))
+        if (cloud::Recycle(path) == cloud::Binned::Yes)
             util::Log("update: " + label + " is a OneDrive conflict copy of TwoFly v" + match->version +
                       ", moved to the Recycle Bin");
         else

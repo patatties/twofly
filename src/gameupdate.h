@@ -51,6 +51,7 @@ bool Run(const games::Game& g, const std::function<void(int)>& progress, std::st
 
 // The games location changed (location.h): what is kept about this exe by its path goes along.
 void Moved(const std::wstring& from, const std::wstring& to);
+void Forget(const std::wstring& exe);  // it was deleted
 
 // A process whose image is this exe (started outside TwoFly too).
 bool RunningFrom(const std::wstring& exe);

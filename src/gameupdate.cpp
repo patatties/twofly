@@ -2397,6 +2397,26 @@ void Moved(const std::wstring& from, const std::wstring& to) {  // FlatOut 2: an
     if (Exists(Fo2Undo::Path(from))) MoveFileExW(Fo2Undo::Path(from).c_str(), Fo2Undo::Path(to).c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
 }
 
+namespace {
+struct Launchers {
+    std::mutex lock;
+    std::map<std::wstring, std::pair<unsigned long long, std::string>> versions;  // exe -> (size, version)
+};
+Launchers& KnownLaunchers() {
+    static Launchers* l = new Launchers;  // never freed: threads may still use it when TwoFly ends
+    return *l;
+}
+}  // namespace
+
+void Forget(const std::wstring& exe) {
+    {
+        std::lock_guard<std::mutex> hold(KnownLaunchers().lock);
+        KnownLaunchers().versions.erase(exe);
+    }
+    DeleteFileW(Fo2Undo::Path(exe).c_str());
+    DeleteFileW((Fo2Undo::Path(exe) + L".new").c_str());
+}
+
 bool RunningFrom(const std::wstring& exe) {
     wchar_t want[MAX_PATH * 2];
     if (!GetLongPathNameW(exe.c_str(), want, MAX_PATH * 2)) wcsncpy(want, exe.c_str(), MAX_PATH * 2 - 1), want[MAX_PATH * 2 - 1] = 0;
@@ -2564,13 +2584,12 @@ std::string Swat4Launcher(const games::Game& g) {
 
 std::string Cod4Launcher(const games::Game& g) {
     if (g.cloudOnly) return {};  // reading it would make OneDrive download it
-    static std::mutex lock;
-    static std::map<std::wstring, std::pair<unsigned long long, std::string>> cache;  // exe -> (size, version)
-    std::lock_guard<std::mutex> hold(lock);
-    auto it = cache.find(g.exe);
-    if (it != cache.end() && it->second.first == g.size) return it->second.second;
+    Launchers& c = KnownLaunchers();
+    std::lock_guard<std::mutex> hold(c.lock);
+    auto it = c.versions.find(g.exe);
+    if (it != c.versions.end() && it->second.first == g.size) return it->second.second;
     std::string v = Cod4LauncherVersion(g.exe);
-    cache[g.exe] = {g.size, v};
+    c.versions[g.exe] = {g.size, v};
     return v;
 }
 

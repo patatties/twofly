@@ -12,6 +12,7 @@
 #include <sstream>
 #include <thread>
 
+#include "files.h"
 #include "games.h"
 #include "json.h"
 #include "mac.h"
@@ -590,6 +591,42 @@ bool RefreshFromReleases(const std::vector<Package>& pkgs, const std::wstring& r
         saved = true;
     }
     return saved;
+}
+
+namespace {
+void DeleteTree(const std::wstring& dir) {  // links are deleted, not followed
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW((dir + L"\\*").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        const std::wstring n = fd.cFileName, at = dir + L"\\" + n;
+        if (n == L"." || n == L"..") continue;
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_READONLY) SetFileAttributesW(at.c_str(), FILE_ATTRIBUTE_NORMAL);
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) DeleteFileW(at.c_str());
+        else if (!files::IsLink(fd)) DeleteTree(at);
+        else if (!RemoveDirectoryW(at.c_str())) DeleteFileW(at.c_str());
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    RemoveDirectoryW(dir.c_str());
+}
+}  // namespace
+
+bool RemoveApp(const std::wstring& root, const std::string& id) {
+    if (!Safe(id, "-_")) return true;
+    // First to the name that macos/gamesmac.sh uses for an app that is not complete: from then on there is no icon, and what
+    // a crash leaves is cleaned up here or by the helper.
+    const std::wstring base = root + L"\\GamesMac", going = base + L"\\." + util::W(id) + L".new";
+    DeleteTree(going);
+    for (const auto& p : Scan(root)) {
+        if (!p.error.empty() || p.id != id || p.dir.size() < 5 || _wcsicmp(p.dir.c_str() + p.dir.size() - 4, L".app") != 0) continue;
+        if (GetFileAttributesW(p.exe.c_str()) != INVALID_FILE_ATTRIBUTES) continue;
+        const bool ok = MoveFileExW(p.dir.c_str(), going.c_str(), MOVEFILE_WRITE_THROUGH) != FALSE;
+        Log(util::N(p.dir) + (ok ? ": deleted with its game" : ": cannot be deleted (error " + std::to_string(GetLastError()) + ")"));
+        if (!ok) return false;
+        DeleteTree(going);
+        DeleteFileW(CacheFile(id).c_str());
+    }
+    return true;
 }
 
 std::string Describe(const Package& p) {

@@ -148,6 +148,9 @@ prefix and the CD key copy below, so it does not matter which one starts the gam
   `Apple Silicon` without a restart, and the app also works with a double-click. This happens only with at least the macOS
   the app names; a package that is already there is never replaced (it updates itself). Without internet, or
   when a check fails, nothing is placed, the game keeps the usual route, and TwoFly tries again at its next start.
+- **The Mac app goes with its game.** The red trash can on GAMES deletes the game and its `.app` in `GamesMac` (the one whose
+  manifest has that game's id, `gamesmac::RemoveApp`). The runtime, the prefixes and other apps stay. The helper does not put
+  it back while the game is gone; after a new download it does.
 - A newer package comes with the game's own releases (an asset `twofly-mac.json`, listed with its SHA-256 in
   `checksums.txt`), so a new runtime or other settings need neither a new TwoFly.app nor a change in the shared folder.
 
@@ -172,7 +175,7 @@ that still runs back in the bar when TwoFly is opened again.
 Getting a Mac app is the helper's work too, not `TwoFly.exe`'s: it knows the real folders, and `curl`, `unzip` and `ditto`
 keep the launcher executable and set no quarantine flag. `mac_apps` in `gamesmac.sh` has one line per game: the id in the
 manifest, the repo, the release asset and the game's exe in the games folder. Every second the helper looks whether that exe is
-there; one try per game and start of TwoFly, in the background. The zip must be listed with its SHA-256 in the release's
+there; one try per game and start of TwoFly, in the background, and a new one when the game was gone meanwhile. The zip must be listed with its SHA-256 in the release's
 `checksums.txt` and hold exactly one app (no other files, no symlinks, no paths out of it) with a manifest of that game that
 fits this Mac. It is unpacked in the helper's own folder and moved into `GamesMac` in one step. `TwoFly.exe` looks every 2 s
 whether `GamesMac` changed and then reads it again. What happened is in `gamesmac.log` (`mac app ...`).

@@ -2,6 +2,8 @@
 
 #include <windows.h>
 #include <shellapi.h>
+#include <shlobj.h>
+#include <shobjidl.h>
 
 #include <cwctype>
 #include <vector>
@@ -71,12 +73,17 @@ bool Synced(const std::wstring& path) {
     return false;
 }
 
-bool InSyncedFolder(const std::wstring& folder) {
-    if (IsWine()) return false;
+bool InOneDrive(const std::wstring& folder) {
     for (const wchar_t* v : {L"OneDrive", L"OneDriveConsumer", L"OneDriveCommercial"}) {
         const std::wstring root = Env(v);
         if (!root.empty() && (Under(folder, root) || Lower(folder) == Lower(root))) return true;
     }
+    return false;
+}
+
+bool InSyncedFolder(const std::wstring& folder) {
+    if (IsWine()) return false;
+    if (InOneDrive(folder)) return true;
     std::wstring p = folder;
     while (p.size() > 3 && GetFileAttributesW(p.c_str()) == INVALID_FILE_ATTRIBUTES) p = p.substr(0, p.find_last_of(L'\\'));
     if (p.size() == 2) p += L'\\';
@@ -109,18 +116,73 @@ bool WaitFor(const std::function<bool()>& done, int ms) {
     }
 }
 
-bool Recycle(const std::wstring& path) {
-    std::vector<wchar_t> from(path.begin(), path.end());
-    from.push_back(0);
-    from.push_back(0);  // double-NUL terminated list
-    SHFILEOPSTRUCTW op{};
-    op.wFunc = FO_DELETE;
-    op.pFrom = from.data();
-    // FOF_ALLOWUNDO: Recycle Bin. FOF_WANTNUKEWARNING: if the bin cannot take it, the shell would ask before a hard
-    // delete; with FOF_NOCONFIRMATION that question is answered "no", so nothing is deleted for good.
-    op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI | FOF_WANTNUKEWARNING;
-    if (SHFileOperationW(&op) != 0 || op.fAnyOperationsAborted) return false;
-    return GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES;
+namespace {
+
+// The shell says before each delete whether the bin will take it. If not it would delete for good: stopped here.
+class BinSink : public IFileOperationProgressSink {
+public:
+    bool refused = false;
+    HRESULT result = E_FAIL;
+    std::wstring in;
+
+    STDMETHODIMP QueryInterface(REFIID id, void** out) override {
+        *out = id == IID_IUnknown || id == __uuidof(IFileOperationProgressSink) ? this : nullptr;
+        return *out ? S_OK : E_NOINTERFACE;
+    }
+    STDMETHODIMP_(ULONG) AddRef() override { return 1; }  // on the stack of Recycle
+    STDMETHODIMP_(ULONG) Release() override { return 1; }
+    STDMETHODIMP PreDeleteItem(DWORD flags, IShellItem*) override {
+        if (flags & TSF_DELETE_RECYCLE_IF_POSSIBLE) return S_OK;
+        refused = true;
+        return E_ABORT;
+    }
+    STDMETHODIMP PostDeleteItem(DWORD, IShellItem*, HRESULT hr, IShellItem* now) override {
+        result = hr;
+        PWSTR path = nullptr;
+        if (now && SUCCEEDED(now->GetDisplayName(SIGDN_FILESYSPATH, &path)) && path) in = path, CoTaskMemFree(path);
+        return S_OK;
+    }
+    STDMETHODIMP StartOperations() override { return S_OK; }
+    STDMETHODIMP FinishOperations(HRESULT) override { return S_OK; }
+    STDMETHODIMP PreRenameItem(DWORD, IShellItem*, LPCWSTR) override { return S_OK; }
+    STDMETHODIMP PostRenameItem(DWORD, IShellItem*, LPCWSTR, HRESULT, IShellItem*) override { return S_OK; }
+    STDMETHODIMP PreMoveItem(DWORD, IShellItem*, IShellItem*, LPCWSTR) override { return S_OK; }
+    STDMETHODIMP PostMoveItem(DWORD, IShellItem*, IShellItem*, LPCWSTR, HRESULT, IShellItem*) override { return S_OK; }
+    STDMETHODIMP PreCopyItem(DWORD, IShellItem*, IShellItem*, LPCWSTR) override { return S_OK; }
+    STDMETHODIMP PostCopyItem(DWORD, IShellItem*, IShellItem*, LPCWSTR, HRESULT, IShellItem*) override { return S_OK; }
+    STDMETHODIMP PreNewItem(DWORD, IShellItem*, LPCWSTR) override { return S_OK; }
+    STDMETHODIMP PostNewItem(DWORD, IShellItem*, LPCWSTR, LPCWSTR, DWORD, HRESULT, IShellItem*) override { return S_OK; }
+    STDMETHODIMP UpdateProgress(UINT, UINT) override { return S_OK; }
+    STDMETHODIMP ResetTimer() override { return S_OK; }
+    STDMETHODIMP PauseTimer() override { return S_OK; }
+    STDMETHODIMP ResumeTimer() override { return S_OK; }
+};
+
+}  // namespace
+
+Binned Recycle(const std::wstring& path, std::wstring* in) {
+    const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    BinSink sink;
+    IFileOperation* op = nullptr;
+    IShellItem* item = nullptr;
+    HRESULT hr = CoCreateInstance(CLSID_FileOperation, nullptr, CLSCTX_ALL, IID_PPV_ARGS(&op));
+    if (SUCCEEDED(hr)) hr = op->SetOperationFlags(FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI | FOFX_RECYCLEONDELETE | FOFX_EARLYFAILURE);
+    if (SUCCEEDED(hr)) hr = SHCreateItemFromParsingName(path.c_str(), nullptr, IID_PPV_ARGS(&item));
+    if (SUCCEEDED(hr)) hr = op->DeleteItem(item, &sink);
+    if (SUCCEEDED(hr)) hr = op->PerformOperations();
+    if (item) item->Release();
+    if (op) op->Release();
+    if (SUCCEEDED(com)) CoUninitialize();
+    if (sink.refused) return Binned::NoBin;
+    if (in) *in = sink.in;
+    return SUCCEEDED(hr) && SUCCEEDED(sink.result) && GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES ? Binned::Yes : Binned::Failed;
+}
+
+bool Restore(const std::wstring& in, const std::wstring& path) {
+    const size_t leaf = in.find_last_of(L'\\') + 1;  // npos + 1 = 0
+    if (in.compare(leaf, 2, L"$R") != 0 || !MoveFileExW(in.c_str(), path.c_str(), MOVEFILE_WRITE_THROUGH)) return false;
+    DeleteFileW((in.substr(0, leaf) + L"$I" + in.substr(leaf + 2)).c_str());  // what the bin knows about it
+    return true;
 }
 
 }  // namespace cloud

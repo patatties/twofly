@@ -14,6 +14,7 @@
 #include <mutex>
 #include <set>
 
+#include "cloud.h"
 #include "gameupdate.h"
 #include "util.h"
 
@@ -161,22 +162,17 @@ std::string ErrText(DWORD e) {
     }
 }
 
-// SHA-256 of a file of the game, remembered by path, size and date (My Games\TwoFly\cache\hashes.txt).
-std::string CachedHash(const std::wstring& path) {
-    static std::mutex lock;
-    static std::map<std::string, std::string> seen;  // "<size> <date> <path>" -> hash
-    static bool loaded = false;
-    WIN32_FILE_ATTRIBUTE_DATA fa;
-    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fa) || (fa.dwFileAttributes & kNotHere)) return {};
-    const std::wstring file = util::DataDir() + L"\\cache\\hashes.txt";
-    const std::string key =
-        std::to_string(((unsigned long long)fa.nFileSizeHigh << 32) | fa.nFileSizeLow) + " " +
-        std::to_string(((unsigned long long)fa.ftLastWriteTime.dwHighDateTime << 32) | fa.ftLastWriteTime.dwLowDateTime) +
-        " " + util::N(Low(path));
-    std::lock_guard<std::mutex> hold(lock);
-    if (!loaded) {
+// SHA-256 of the files of the games, remembered by path, size and date (My Games\TwoFly\cache\hashes.txt).
+struct Hashes {
+    std::mutex lock;
+    std::map<std::string, std::string> seen;  // "<size> <date> <path>" -> hash
+    bool loaded = false;
+
+    static std::wstring File() { return util::DataDir() + L"\\cache\\hashes.txt"; }
+    void Load() {
+        if (loaded) return;
         loaded = true;
-        std::string text = util::ReadFile(file);
+        std::string text = util::ReadFile(File());
         for (size_t p = 0; p < text.size();) {
             size_t e = text.find('\n', p);
             if (e == std::string::npos) break;
@@ -185,14 +181,33 @@ std::string CachedHash(const std::wstring& path) {
         }
         if (seen.size() > 500) seen.clear();
     }
-    auto it = seen.find(key);
-    if (it != seen.end()) return it->second;
+    void Save() {
+        std::string out;
+        for (const auto& kv : seen) out += kv.second + " " + kv.first + "\n";
+        util::WriteFile(File(), out);
+    }
+};
+Hashes& Known() {
+    static Hashes* h = new Hashes;  // never freed: threads may still use it when TwoFly ends
+    return *h;
+}
+
+std::string CachedHash(const std::wstring& path) {
+    WIN32_FILE_ATTRIBUTE_DATA fa;
+    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fa) || (fa.dwFileAttributes & kNotHere)) return {};
+    const std::string key =
+        std::to_string(((unsigned long long)fa.nFileSizeHigh << 32) | fa.nFileSizeLow) + " " +
+        std::to_string(((unsigned long long)fa.ftLastWriteTime.dwHighDateTime << 32) | fa.ftLastWriteTime.dwLowDateTime) +
+        " " + util::N(Low(path));
+    Hashes& h = Known();
+    std::lock_guard<std::mutex> hold(h.lock);
+    h.Load();
+    auto it = h.seen.find(key);
+    if (it != h.seen.end()) return it->second;
     std::string hex = Hash(path);
     if (hex.empty()) return hex;
-    seen[key] = hex;
-    std::string out;
-    for (const auto& kv : seen) out += kv.second + " " + kv.first + "\n";
-    util::WriteFile(file, out);
+    h.seen[key] = hex;
+    h.Save();
     return hex;
 }
 
@@ -1323,6 +1338,35 @@ void Moved(const std::wstring& from, const std::wstring& to) {
             MoveFileExW((mods + r).c_str(), want.c_str(), MOVEFILE_WRITE_THROUGH);
             Log("the record of the mod goes along to " + util::N(root));
         }
+    }
+}
+
+void Forget(const std::wstring& folder) {
+    {
+        Hashes& h = Known();
+        std::lock_guard<std::mutex> hold(h.lock);
+        h.Load();
+        const std::string at = " " + util::N(Low(folder)) + "\\";  // after "<size> <date>"
+        const size_t before = h.seen.size();
+        for (auto it = h.seen.begin(); it != h.seen.end();) it = it->first.find(at) != std::string::npos ? h.seen.erase(it) : std::next(it);
+        if (h.seen.size() != before) h.Save();
+    }
+    const std::wstring mods = util::DataDir() + L"\\mods\\";
+    std::vector<std::wstring> records;
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW((mods + L"*-*").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do records.push_back(mods + fd.cFileName);
+    while (FindNextFileW(h, &fd));
+    FindClose(h);
+    for (const auto& r : records) {
+        std::wstring root;
+        Lines(util::ReadFile(r + L"\\manifest.txt"), [&](const std::vector<std::string>& f) {
+            if (f[0] == "folder" && f.size() > 1) root = util::W(f[1]);
+        });
+        if (!Same(root, folder) && !Under(root, folder)) continue;
+        const bool gone = cloud::Recycle(r) == cloud::Binned::Yes;
+        Log("the record of the mod in " + util::N(root) + (gone ? " is in the Recycle Bin as well" : " stays: the Recycle Bin does not take it"));
     }
 }
 

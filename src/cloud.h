@@ -31,8 +31,14 @@ bool SyncPending(const std::wstring& path);
 // Polls done() every 250 ms for at most ms milliseconds; true as soon as done() is true. Blocking: worker threads only.
 bool WaitFor(const std::function<bool()>& done, int ms);
 
-// Moves the file to the Recycle Bin (undo possible); never a hard delete. false if the shell refused or the file is
-// still there afterwards.
-bool Recycle(const std::wstring& path);
+// %OneDrive%, %OneDriveConsumer% or %OneDriveCommercial% is above this folder: InSyncedFolder, and it is OneDrive.
+bool InOneDrive(const std::wstring& folder);
+
+// Moves the file, or the folder as a whole, to the Recycle Bin (undo possible); never a hard delete, and Windows never asks
+// or says anything. NoBin: the bin cannot take it (too big, switched off, a disk without one); nothing has changed then.
+// in: its place in the bin. Blocking.
+enum class Binned { Yes, NoBin, Failed };
+Binned Recycle(const std::wstring& path, std::wstring* in = nullptr);
+bool Restore(const std::wstring& in, const std::wstring& path);  // out of the bin again, right after Recycle
 
 }  // namespace cloud

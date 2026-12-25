@@ -164,16 +164,6 @@ bool BeingWritten(const std::wstring& exe) {
     return GetLastError() == ERROR_SHARING_VIOLATION;
 }
 
-bool IsPart(const std::wstring& name, const std::wstring& stem) {
-    if (name.size() <= stem.size() || _wcsnicmp(name.c_str(), stem.c_str(), stem.size()) != 0) return false;
-    const wchar_t* rest = name.c_str() + stem.size();
-    if (!_wcsicmp(rest, L".bin") || !_wcsicmp(rest, L".dat")) return true;
-    if (_wcsnicmp(rest, L".bin.", 5) != 0 || !rest[5]) return false;  // .bin.001, .bin.002, ...
-    for (const wchar_t* c = rest + 5; *c; ++c)
-        if (!iswdigit(*c)) return false;
-    return true;
-}
-
 void AddExe(std::vector<Game>& out, const std::wstring& dir, const WIN32_FIND_DATAW& fd, std::vector<std::wstring>* busy) {
     std::wstring file = fd.cFileName;
     if (_wcsnicmp(file.c_str(), L"twofly", 6) == 0 || TemporaryName(file)) return;
@@ -391,6 +381,16 @@ std::string KeptVersion(const std::wstring& file) {
 }
 
 }  // namespace
+
+bool IsPart(const std::wstring& name, const std::wstring& stem) {
+    if (name.size() <= stem.size() || _wcsnicmp(name.c_str(), stem.c_str(), stem.size()) != 0) return false;
+    const wchar_t* rest = name.c_str() + stem.size();
+    if (!_wcsicmp(rest, L".bin") || !_wcsicmp(rest, L".dat")) return true;
+    if (_wcsnicmp(rest, L".bin.", 5) != 0 || !rest[5]) return false;  // .bin.001, .bin.002, ...
+    for (const wchar_t* c = rest + 5; *c; ++c)
+        if (!iswdigit(*c)) return false;
+    return true;
+}
 
 void Parts(const std::wstring& exe, unsigned long long* bytes, int* online, bool* busy) {
     *bytes = 0;

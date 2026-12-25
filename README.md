@@ -88,7 +88,9 @@ releases. An exe that is still being copied waits until it is complete, temporar
 `.bak`, `-old`, ...) are skipped, and a game that is only online in OneDrive is listed without downloading it.
 
 TwoFly starts the exe of a game with the command line it already understands. It changes the files of a game only
-when you press UPDATE, INSTALL MOD or REMOVE MOD.
+when you press UPDATE, INSTALL MOD, REMOVE MOD or the red trash can.
+
+A game goes with the red trash can on its card: see "Deleting a game".
 
 ## Bring your own game
 
@@ -138,6 +140,25 @@ without it. With a link:
   update does not work, PLAY is there anyway, with UPDATE next to it.
 - The link is kept in `twofly.ini` on your PC only, or in the TwoFly.exe that someone made for you: then there is nothing to
   paste, and it stays after an update. It is never in a log or in "send debug logs". Replace or remove it in SETTINGS.
+
+## Deleting a game
+
+Every installed game has a small red trash can: top right on its card, at the end of its row in List. One question first, with
+the folder or file and its size; Esc and Enter are CANCEL. Then exactly that game goes:
+
+- Can you download it again with your private link? Then its files are deleted for good: the exe, its `.bin` and `.dat` parts,
+  what the list names for it, and leftovers of an update or download of those files. Other files in its folder stay, and then
+  the folder stays too. DOWNLOAD is back on GAMES right away; nothing is downloaded by itself.
+- Any other game goes to the Recycle Bin, with its whole folder when that holds only this game. A folder of an original or
+  unknown game can hold saves too: the question says that they go along. If the bin cannot take it (too big, switched off, a
+  disk without one, files that are only online), nothing is deleted, and TwoFly offers to open the folder.
+- Saves and settings in Documents\My Games stay. So do your other games, also in the same folder, and what a link
+  (junction) in the folder points to.
+- Is the folder in OneDrive, then the question says that the game also disappears there, for everyone you share it with.
+- Not while the game is open, or being updated, moved or downloaded. If a file is in use, nothing is deleted and TwoFly names
+  that file. The exe goes first, so half a game never shows up; if TwoFly is cut off, the next start deletes the rest.
+- On a Mac only games that you can download again have the trash can (its Recycle Bin is not the Mac's), and the game's small
+  Mac app in `GamesMac` goes along. It comes back after a new download.
 
 ## Games location
 
@@ -226,6 +247,7 @@ is exactly a released TwoFly.exe that is not newer than the one running. Anythin
 | Own game folders | `src/modfolder.cpp` | Table of the original games (exe, size, SHA-256, files that must be there, helper programs that get no card), and INSTALL MOD, UPDATE and REMOVE MOD on a plain Death Rally or GTA2 folder: staging folder, SHA-256 and file name checks, backups and `manifest.txt` with the old and new hash per file in `My Games\TwoFly\mods\<game>-<id>`, `.twofly-new`/`.twofly-old` swap with a journal for roll back |
 | Private downloads | `src/download.cpp` | Only with a private link: reads its list (strict checks on names, sizes and hashes), fetches 32 MB pieces over four https connections straight into `<file>.twofly.tmp` next to the final place, keeps in `My Games\TwoFly\downloads` which pieces are checked, reads everything back at the end and renames. `src/net.cpp` (HTTP and SHA-256) is shared with the game updates |
 | Games location | `src/location.cpp` | Where the games are (`twofly.ini` `[location]`, one per PC, only when changed), the checks before a move, and the move: rename on the same disk, else copy to `<file>.twofly-move.tmp`, compare SHA-256, rename, delete the old files, exe last; `move-<PC>.job` keeps how far it is. What TwoFly keeps by path (records of INSTALL MOD, unfinished downloads, a cut-off FlatOut 2 update) goes along |
+| Deleting a game | `src/deletegame.cpp` | The red trash can: which files are the game's, the look at them again right before the delete (path, size, date, all free), then the exe first. For good only what `src/download.cpp` can offer again, else `cloud::Recycle` (`src/cloud.cpp`: stops when the shell says that the bin cannot take it). `delete-<PC>.job` has what still has to go after a crash |
 | Feedback | `src/feedback.cpp` | Message plus all logs (last 1 MB per file) in one `logs.zip` written by TwoFly itself (no tar.exe, so it also works under Wine); on a Mac the launcher log is in the same zip |
 
 JOIN columns and filters per game (`src/join.cpp`, only what the game really sends):
@@ -344,6 +366,14 @@ Tests of the Games location: `tools\test-location.ps1 [-Case <part of a name>] [
 route of another disk, `TWOFLY_TEST_MOVERATE=<KB/s>` makes it slow, `TWOFLY_TEST_MOVEFULL=<bytes>` fills the disk after that much,
 and `TWOFLY_TEST_FAILAT=[!]<step>` fails or ends TwoFly at a step (`Step` in `src/location.cpp`). A screenshot of SETTINGS also
 writes `location|<path>|<moving and percent>|<message>|<link>` as text.
+
+Tests of the red trash can: `tools\test-delete.ps1 [-Case <part of a name>] [-Shots <folder>]` (made-up games in `%TEMP%`; every
+delete is checked against the whole tree before it, and what went to the real Recycle Bin is taken out again). Switches, only
+with `TWOFLY_TESTMODE=1`: `TWOFLY_TEST_DELETE=<step>;...` presses buttons on GAMES (`<part of a path>` the trash can of that card,
+`play:<part>`, `update:<part>`, `wait@<seconds>`), `TWOFLY_TEST_ANSWER=yes|no` answers the question, `TWOFLY_TEST_NOBIN=<n>` lets the
+bin refuse from the n-th file on, `TWOFLY_TEST_DELETEWAIT=<ms>` waits before the first file goes, `TWOFLY_TEST_HOVER=<part of a
+path>` draws the mouse on that trash can, and `TWOFLY_TEST_FAILAT=[!]<step>` fails or ends TwoFly at a step (`Step` in
+`src/deletegame.cpp`). With `TWOFLY_TEST_DELETE` a screenshot of GAMES also writes `trash|<exe>|<left>|<top>|<right>|<bottom>`.
 
 Tests of UPDATE for FlatOut 2 (on an exe with made-up game files, packed as `spike\pack.ps1` of that repo does it):
 `--mod-test update` with `TWOFLY_TEST_MODSOURCE=<folder>` that holds `flatout-2-online-releases.json` and the two files of the

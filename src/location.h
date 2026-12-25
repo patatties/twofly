@@ -92,6 +92,7 @@ void Cancel();  // puts back what is under way; what has moved stays moved
 void Stop();    // TwoFly closes: the next start goes on
 
 bool Active();
+bool Pending();  // also when another TwoFly window does it
 struct Progress {
     bool active = false, cancelling = false, waiting = false;  // waiting: until a game is closed
     bool online = false;                                       // the files come from OneDrive first

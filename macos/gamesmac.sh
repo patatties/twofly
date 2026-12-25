@@ -554,9 +554,10 @@ serve() {
             /bin/bash "$0" handle "$id" </dev/null >/dev/null 2>&1 &
         done
         # a game that is there, or has just been downloaded (its exe comes last): its Mac app, one try per start
+        # (a game that was deleted in TwoFly took its app along: downloaded again, it gets a new try)
         for line in "${mac_apps[@]}"; do
+            [ -f "$games/${line##*|}" ] || { asked="${asked/|${line%%|*}|/|}"; continue; }
             case "$asked" in *"|${line%%|*}|"*) continue ;; esac
-            [ -f "$games/${line##*|}" ] || continue
             asked="$asked${line%%|*}|"
             /bin/bash "$0" app "$line" </dev/null >/dev/null 2>&1 &
         done

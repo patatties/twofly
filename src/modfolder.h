@@ -51,6 +51,8 @@ bool Install(const games::Game& g, const Plan& plan, const Progress& progress, s
 bool Update(const games::Game& g, const Progress& progress, std::string* msg);
 // The games location changed (location.h): this folder, or the one it was in, is somewhere else now. Its record goes along.
 void Moved(const std::wstring& from, const std::wstring& to);
+// This folder was deleted. Its record goes to the Recycle Bin too: it holds the player's own files that the mod replaced.
+void Forget(const std::wstring& folder);
 // changedToo: also put back or delete the files that were changed by someone else since (Plan::check).
 bool Remove(const games::Game& g, bool changedToo, const Progress& progress, std::string* msg);
 

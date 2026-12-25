@@ -103,6 +103,7 @@ void Parts(const std::wstring& exe, unsigned long long* bytes, int* online, bool
 
 // The names of those files.
 std::vector<std::wstring> PartFiles(const std::wstring& exe);
+bool IsPart(const std::wstring& name, const std::wstring& stem);  // this name is one of those of <stem>.exe
 
 // Can host and join: a known game that is not an original without the mod.
 bool CanPlayOnline(const Game& g);
