@@ -706,6 +706,63 @@ cp "$rologs"/*.log "$ev/readonly-logs/" 2>/dev/null
 chmod -R u+w "$ro/AppTranslocation"
 check "after all starts the app is as it was unpacked (codesign --verify --deep --strict)" codesign --verify --deep --strict "$app"
 
+# --- The games location on SETTINGS: CHANGE..., the question, the move, and the next start --------------------------
+# In that same home, with the copy that has no Games next to it. TwoFly.exe presses CHANGE... and answers yes itself; test-pick is the folder instead of the window of
+# macOS. All other cases, with disks and crashes: macos/test-location.sh. (Only with an exe built from these sources.)
+if [ "${TWOFLY_SMOKE_PREREQS:-}" = 1 ]; then
+    note ""
+    note "--- the games location ---"
+    locnew="$ro/home/My games é"
+    locold="$ro/home/Games/TwoFly"
+    mkdir -p "$locnew" "$locold/CoD2 Online" "$rosup/prereqs/location"
+    locnew="$(cd "$locnew" && pwd -P)"
+    cp "$(find "$rosup"/prefix*/drive_c/windows/syswow64 -name notepad.exe 2>/dev/null | head -n 1)" "$locold/CoD2 Online/CoD2Online.exe"
+    printf 'fake game data' >"$locold/CoD2 Online/CoD2Online.bin"
+    printf 'my notes' >"$locold/notes.txt"
+    ( cd "$locold" && find "CoD2 Online" -type f -exec shasum -a 256 {} + ) >"$t/location.sums"
+    printf '%s\n' "$locnew" >"$rosup/prereqs/location/test-pick"
+    loc_run() {  # loc_run <name> <seconds> [VAR=value ...]
+        local name="$1" secs="$2"
+        shift 2
+        for _ in $(seq 1 30); do [ -f "$rosup/gamesmac/helper.pid" ] || break; sleep 0.5; done
+        (
+            unset TWOFLY_MAC_SUPPORT TWOFLY_MAC_GAMES TWOFLY_MAC_LOGS
+            export HOME="$ro/home" TWOFLY_TEST_DATA="$ro/data" TWOFLY_SCREENSHOT="$ev/$name.bmp" TWOFLY_SCREENSHOT_SECONDS="$secs"
+            for kv in "$@"; do export "$kv"; done
+            limit 400 "$ro/AppTranslocation/second/d/TwoFly.app/Contents/MacOS/TwoFly"
+        ) >>"$ev/commands.log" 2>&1
+        [ -f "$ev/$name.bmp" ] && sips -s format png "$ev/$name.bmp" --out "$ev/$name.png" >/dev/null 2>&1
+        sed 's/^/      /' "$ev/$name.bmp.txt" 2>/dev/null | tee -a "$report"
+    }
+    loc_run location-before 8 TWOFLY_TAB=settings
+    check "SETTINGS shows ~/Games/TwoFly, not a Windows path" grep -q '^location|~/Games/TwoFly|' "$ev/location-before.bmp.txt"
+    loc_run location-move 30 TWOFLY_TAB=settings TWOFLY_TEST_MOVE='wait@4;pick' TWOFLY_TEST_ANSWER=yes
+    cat "$ro/data/logs/"*.log | tr -d '\r' | grep -E 'question|mac location|games location' | sed 's/^/      /' | tee -a "$report"
+    check "CHANGE...: the question of TwoFly.exe names the folder, the game and the place it comes from" eval 'cat "$ro/data/logs/"*.log | grep -q "question: Keep your games here? | ~/My games é | 1 game .* moves there from ~/Games/TwoFly"'
+    check "the game is in the new place with the same files, and not in the old one" eval '( cd "$locnew/Games" && shasum -a 256 -c "$t/location.sums" ) && [ ! -e "$locold/CoD2 Online" ]'
+    check "the player's own file stayed" test "$(cat "$locold/notes.txt")" = "my notes"
+    check "SETTINGS shows the new place, without a restart" grep -q '^location|~/My games é|' "$ev/location-move.bmp.txt"
+    check "C:\\TwoFly\\Games goes there in every Wine prefix" eval '[ -z "$(for l in "$rosup"/prefix*/drive_c/TwoFly/Games; do readlink "$l"; done | grep -vxF "$locnew/Games")" ]'
+    loc_run location-next 12 TWOFLY_TAB=games
+    check "the next start: launcher and GAMES use the new place" eval 'grep -qF "games folder: $locnew/Games (picked on SETTINGS)" "$rologs/launcher.log" && grep -q "^card|Call of Duty 2 Online|" "$ev/location-next.bmp.txt"'
+    # What else has to follow: the Mac app that comes by itself, PLAY, and the trash can
+    loc_run location-app 16 TWOFLY_TAB=games TWOFLY_TEST_GAMESMAC_URL="$gm/rel/good"
+    check "the Mac app that goes with the game comes in the new place" eval 'gm_placed "$locnew" && [ ! -e "$ro/home/Games/GamesMac/Call of Duty 2.app" ]'
+    : >"$rec"
+    loc_run location-play 40 TWOFLY_TAB=games TWOFLY_TEST_PLAY=CoD2Online
+    check "PLAY starts the game in the new place" grep -qxF "cwd: $locnew/Games/CoD2 Online" "$rec"
+    # The trash can is only there for a game that can be downloaded again: with the small server
+    python3 -I "$gm/server.py" "$locnew/Games/CoD2 Online/CoD2Online.exe" "$gm/port2.txt" >>"$ev/commands.log" 2>&1 &
+    gmserver=$!
+    for _ in $(seq 1 60); do [ -s "$gm/port2.txt" ] && break; sleep 0.5; done
+    loc_run location-delete 20 TWOFLY_TAB=games TWOFLY_TEST_API=http://127.0.0.1:9 TWOFLY_TEST_LINK="http://127.0.0.1:$(cat "$gm/port2.txt")/#Test-0123456789abcdef" \
+        TWOFLY_TEST_DELETE='wait@4;CoD2Online' TWOFLY_TEST_ANSWER=yes
+    kill "$gmserver" 2>/dev/null
+    check "the trash can deletes the game and its Mac app there, and nothing else" eval '[ -d "$locnew/Games" ] && [ -z "$(ls -A "$locnew/Games")$(ls -A "$locnew/GamesMac" 2>/dev/null)" ] && [ -f "$locold/notes.txt" ]'
+    cp "$rologs"/*.log "$ev/readonly-logs/" 2>/dev/null
+    cat "$ro/data/logs/"*.log >"$ev/location-twofly.log" 2>/dev/null
+fi
+
 # --- Logs ---------------------------------------------------------------------------------------------------------
 mkdir -p "$ev/twofly-data"
 cp -R "$t/data/." "$ev/twofly-data/" 2>/dev/null

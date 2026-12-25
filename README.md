@@ -131,7 +131,7 @@ A private link is something between you and the person who gave it to you; TwoFl
 without it. With a link:
 
 - A download goes to your games location, `C:\Users\<you>\TwoFly\<game>` unless you change it in SETTINGS. You need no
-  `Games` folder for it. Saved games and settings stay where each game keeps them. (On a Mac: the `Games` folder.)
+  `Games` folder for it. Saved games and settings stay where each game keeps them. (On a Mac: `~/Games/TwoFly`.)
 - PAUSE, RESUME and CANCEL are on the card. One download at a time, the others wait. A lost connection, closing TwoFly or
   a crash costs little: it goes on by itself, also at the next start.
 - Every piece is checked (SHA-256) before it counts, and every file once more as a whole. Files get their real name only
@@ -181,24 +181,40 @@ One folder where downloads go and that TwoFly always looks in: `C:\Users\<you>\T
 
 ### Games location on a Mac
 
-There only the Mac side knows the real folder. TwoFly.exe shows the section when the Mac launcher sets
-`TWOFLY_MAC_LOCATION=1`, and then only shows, asks and sends requests; picking the folder and moving is done on the Mac side.
-The files are in `%TWOFLY_MAC_DIR%\location`: UTF-8, one `key=value` per line, written to a temporary name and renamed.
+The same on SETTINGS, with the real folder of the Mac (`~/Games/TwoFly` until you pick another one). `C:\TwoFly\Games` is a link to it
+there, so only the Mac side knows and changes it: TwoFly.exe shows, asks and sends requests; `macos/gameslocation.sh` opens the
+folder window of macOS and moves the games. What is different from Windows:
 
-- `status.txt`, from the Mac side, rewritten at least every 5 seconds (older than 15 seconds counts as no answer):
-  `version=1`, `updated=<unix time>`, `path=<the location now, as the player knows it>` and `state=`
+- The folder that you pick gets the games in `Games` and their Mac apps in `GamesMac`, so that a double-click on those apps still
+  finds the game. The apps move with their games; other apps and other files stay.
+- All games move together: they are copied and compared first, TwoFly keeps using the old place, and then it changes to the new
+  one at once. CANCEL before that leaves everything as it was. No game can be played meanwhile.
+- Not while a game is open, updating, downloading or being deleted. A paused download goes along.
+- Games in a shared folder (OneDrive, a network folder, or next to a TwoFly.exe of Windows) are copied and stay there too. (On Windows
+  they stay unless you tick the box; then they are gone for everyone.)
+- The choice is kept per Mac, in `~/Library/Application Support/TwoFly/games-location`. If its disk is not connected, SETTINGS and
+  GAMES say so, and nothing is made in its place. `TWOFLY_MAC_GAMES` goes before it; then the section is not there.
+
+The contract. The Mac launcher sets `TWOFLY_MAC_LOCATION=2` when its helper can do this; without it (an older Mac app, also with a
+TwoFly.exe that has updated itself) the section is not there. The files are in `%TWOFLY_MAC_DIR%\location`: UTF-8, one `key=value`
+per line, written to a temporary name and renamed.
+
+- `status.txt`, from the Mac side, rewritten every second (older than 15 seconds counts as no answer):
+  `version=2`, `updated=<unix time>`, `path=<the location now, as the player knows it>`, `own=yes` when the player picked it on SETTINGS
+  (so it is not a shared folder: the trash can does not warn about others then) and `state=`
   - `ready`; with `error=<text>` or `note=<text>` for the line next to the button (what went wrong, or "3 games moved.")
+  - `gone`: that folder is on a disk that is not connected
   - `picking`: the folder window of macOS is open
-  - `picked`: `id=<id of the pick request>`, `to=<final path>`, `from=<path>`, `games=<n>`, `bytes=<n>`, `synced=yes|no` (the games
-    are in a synced folder now). TwoFly asks its question once per id
-  - `moving`: `to=`, `percent=<0-100>`, `game=<name>`, `folder=<what moves now, relative to Games>`, `number=<n>`, `count=<n>`. The
-    card of a game in `folder` says "Moving..." and cannot be played, and no download is written
-- `requests\<id>.req`, from TwoFly (the Mac side deletes it): `version=1`, `id=<id>`, `action=pick`, `move` (with `to=<the path of
-  picked>`: the player said yes), `cancel` (said no, or CANCEL during the move) or `open` (show the folder in Finder)
+  - `picked`: `id=<id of the pick request>`, `to=<final path>`, `from=<path>`, `games=<n>`, `bytes=<n>`, `free=<bytes free there, when it takes
+    space>`, `synced=yes|no` (yes: a shared folder, the games are copied and stay there). TwoFly asks its question once per id
+  - `moving`: `to=`, `percent=<0-100>`, `game=<name, or what it waits for>`, `number=<n>`, `count=<n>`, and `cancel=no`
+    when it is too late for CANCEL. All cards say "Moving...", and no download is written
+- `requests\<id>.req`, from TwoFly (the Mac side deletes it): `version=2`, `id=<id>`, `action=pick` (with what is on GAMES: `games=<n>`, and per
+  thing that moves `unit=<name of the game>` and `item=<folder or file in Games>`, more than one for a loose exe with its parts), `move`
+  (with `to=<the path of picked>`: the player said yes), `cancel` (said no, or CANCEL during the move) or `open` (show the folder in Finder)
 
-The rules above are for the Mac side too: checked copies, nothing overwritten, refuse with one short `error`, and going on
-after a restart. TwoFly checks that no game is open before it sends `pick`. The way TwoFly.exe sees the games (`C:\TwoFly\Games`)
-must stay the same path after a move.
+TwoFly checks that nothing is open, updating, downloading or being deleted before it sends `pick`, and again before `move`; the Mac side
+looks itself at what is open before the games change places.
 
 ## Use
 
@@ -246,7 +262,7 @@ is exactly a released TwoFly.exe that is not newer than the one running. Anythin
 | Game updates | `src/gameupdate.cpp` | UPDATE per game, the same downloads, checks and result as its own updater: GTA2 / Death Rally (release zip, mod DLLs kept in `My Games\<game>\update\<v>`, archive in the exe rewritten), Generals (`zh-online-<v>.pak` kept in `update\`, exe pak rewritten), CoD4 (`mod-manifest.txt`: launcher, mod files appended to the `.dat`, CoD4x in My Games), CoD2 (`CoD2Online.exe --update-only --no-ui` hidden: the launcher updates itself, the mod package and the prelauncher in place without touching the `.bin` parts; the version comes from `My Games\CoD2-Online\mod-version.txt`, not from the exe's file properties, which hold the launcher version), FIFA 98 (`FIFA98.exe --update-only` hidden: patch build from 0.3.0, full build from 0.4.0; older patch builds get the exe from the release; an older full build must be replaced once by hand, the release exe is only the patch build and never overwrites it), SWAT 4 (`mod-manifest.txt`: launcher with the game's icon into the first 4 MB of the exe, mod files appended to the archive behind it, or both next to each other as exe and `.bin`), FlatOut 2 (`FlatOut2Online-update.txt` and `.bin`: the new online part into a free slot and the new starter over the first 2 MB, all inside the first 4 MB of the exe, which 0.1.0 and 0.1.1 have too although they cannot update themselves; the game files behind it are not copied or touched, and a copy of the old bytes in `cache\flatout2-*.undo` puts them back when it fails or the PC stops halfway), and the self-updaters through their own headless switches (`updateArgs` in `src/games.cpp`, run hidden by `UpdateOnly`): Left 4 Dead 2 `--update-only`, UT2004 / R6 Vegas 2 / Half-Life `--test --extract-only`, MW2 `--test --dry-run --no-input-capture`; exit 0 is updated or up to date, exit 2 means updates are off, anything else failed. All or nothing; a running game is never touched |
 | Own game folders | `src/modfolder.cpp` | Table of the original games (exe, size, SHA-256, files that must be there, helper programs that get no card), and INSTALL MOD, UPDATE and REMOVE MOD on a plain Death Rally or GTA2 folder: staging folder, SHA-256 and file name checks, backups and `manifest.txt` with the old and new hash per file in `My Games\TwoFly\mods\<game>-<id>`, `.twofly-new`/`.twofly-old` swap with a journal for roll back |
 | Private downloads | `src/download.cpp` | Only with a private link: reads its list (strict checks on names, sizes and hashes), fetches 32 MB pieces over four https connections straight into `<file>.twofly.tmp` next to the final place, keeps in `My Games\TwoFly\downloads` which pieces are checked, reads everything back at the end and renames. `src/net.cpp` (HTTP and SHA-256) is shared with the game updates |
-| Games location | `src/location.cpp` | Where the games are (`twofly.ini` `[location]`, one per PC, only when changed), the checks before a move, and the move: rename on the same disk, else copy to `<file>.twofly-move.tmp`, compare SHA-256, rename, delete the old files, exe last; `move-<PC>.job` keeps how far it is. What TwoFly keeps by path (records of INSTALL MOD, unfinished downloads, a cut-off FlatOut 2 update) goes along |
+| Games location | `src/location.cpp` | Where the games are (`twofly.ini` `[location]`, one per PC, only when changed), the checks before a move, and the move: rename on the same disk, else copy to `<file>.twofly-move.tmp`, compare SHA-256, rename, delete the old files, exe last; `move-<PC>.job` keeps how far it is. What TwoFly keeps by path (records of INSTALL MOD, unfinished downloads, a cut-off FlatOut 2 update) goes along. On a Mac: `macos/gameslocation.sh` |
 | Deleting a game | `src/deletegame.cpp` | The red trash can: which files are the game's, the look at them again right before the delete (path, size, date, all free), then the exe first. For good only what `src/download.cpp` can offer again, else `cloud::Recycle` (`src/cloud.cpp`: stops when the shell says that the bin cannot take it). `delete-<PC>.job` has what still has to go after a crash |
 | Feedback | `src/feedback.cpp` | Message plus all logs (last 1 MB per file) in one `logs.zip` written by TwoFly itself (no tar.exe, so it also works under Wine); on a Mac the launcher log is in the same zip |
 

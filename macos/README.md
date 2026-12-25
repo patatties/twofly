@@ -160,7 +160,15 @@ whether `GamesMac` changed and then reads it again. What happened is in `gamesma
 
     games folder: .../Games (next to TwoFly.app in ...)
 
-If there is no `Games` folder there, TwoFly looks for the shared Windows OneDrive games folder (the `games/Games`
+You can pick another folder: **CHANGE...** under GAMES LOCATION on SETTINGS. TwoFly then moves your games and their Mac apps there and
+uses that folder from then on, before all others. It gets a `Games` and a `GamesMac` folder in it. An external disk is fine; when it is
+not connected TwoFly says so and waits. A folder in OneDrive or iCloud is refused. If you keep a game's Mac app in the Dock, drag it there
+again after a move to another disk. Your choice
+is in `~/Library/Application Support/TwoFly/games-location`, what the move did in `~/Library/Logs/TwoFly/gamesmac.log`. (How it works:
+[README](../README.md#games-location-on-a-mac), `gameslocation.sh`; `macos/test-location.sh <evidence dir>` tests it on a Mac with made-up
+games and disk images.)
+
+If you did not pick one and there is no `Games` folder there, TwoFly looks for the shared Windows OneDrive games folder (the `games/Games`
 folder that holds the Windows `TwoFly.exe`), and only if that does not exist either it uses the folder of the start before,
 or makes `~/Games/TwoFly`.
 

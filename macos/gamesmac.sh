@@ -33,8 +33,9 @@ set -u
 
 support="${TWOFLY_MAC_SUPPORT:-$HOME/Library/Application Support/TwoFly}"
 logs="${TWOFLY_MAC_LOGS:-$HOME/Library/Logs/TwoFly}"
-games="${TWOFLY_GAMESMAC_GAMES:-}"
+games="${TWOFLY_GAMESMAC_GAMES:-}"  # the start value: <bridge>/games is what counts, the player can move the games (gameslocation.sh)
 bridge="$support/gamesmac"
+[ -s "$bridge/games" ] && IFS= read -r games <"$bridge/games"
 log="$logs/gamesmac.log"
 mkdir -p "$logs" "$bridge/requests" "$bridge/runs" "$bridge/owners" 2>/dev/null
 if [ -f "$log" ] && [ "$(stat -f %z "$log" 2>/dev/null || echo 0)" -gt 2097152 ]; then mv -f "$log" "$log.old"; fi
@@ -171,6 +172,9 @@ privacy_place() {
         "$HOME"/Downloads | "$HOME"/Downloads/*) printf 'the Downloads folder' ;;
         "$HOME"/Desktop | "$HOME"/Desktop/*) printf 'the Desktop folder' ;;
         "$HOME"/Documents | "$HOME"/Documents/*) printf 'the Documents folder' ;;
+        /Volumes/*)
+            p="${d#/Volumes/}"
+            printf 'the disk %s' "${p%%/*}" ;;
     esac
 }
 
@@ -615,6 +619,16 @@ mac_app() {
     say "mac app $id: $app $(value "$dir/$app/Contents/Resources/twofly.json" version) is in $dir"
 }
 
+# --- The games location on SETTINGS: another file, next to this one ------------------------------------------------------
+if [ -f "$(dirname "$0")/gameslocation.sh" ]; then
+    . "$(dirname "$0")/gameslocation.sh"
+else
+    loc_begin() { :; }
+    loc_tick() { :; }
+    loc_moving() { return 1; }
+    loc_stop() { :; }
+fi
+
 # --- The loop TwoFly.sh starts ---------------------------------------------------------------------------------------
 serve() {
     local owner="$1"
@@ -631,8 +645,11 @@ serve() {
     say "helper started (pid $$) for TwoFly.sh $owner: games folder $games"
     # old status files (a week) go
     find "$bridge/runs" -name '*.status' -mtime +7 -delete 2>/dev/null
-    local req id o pid alive_owner line asked="|"
+    local req id o pid alive_owner line asked="|" placing=""
+    loc_begin
     while :; do
+        for pid in $placing; do kill -0 "$pid" 2>/dev/null || placing="${placing/ $pid/}"; done
+        loc_tick $placing
         date +%s >"$bridge/alive.tmp" && mv -f "$bridge/alive.tmp" "$bridge/alive"
         for req in "$bridge"/requests/*.req; do
             [ -f "$req" ] || continue
@@ -643,10 +660,12 @@ serve() {
         # a game that is there, or has just been downloaded (its exe comes last): its Mac app, one try per start
         # (a game that was deleted in TwoFly took its app along: downloaded again, it gets a new try)
         for line in "${mac_apps[@]}"; do
+            loc_moving && break  # the games are on their way: after that
             [ -f "$games/${line##*|}" ] || { asked="${asked/|${line%%|*}|/|}"; continue; }
             case "$asked" in *"|${line%%|*}|"*) continue ;; esac
             asked="$asked${line%%|*}|"
             /bin/bash "$0" app "$line" </dev/null >/dev/null 2>&1 &
+            placing="$placing $!"
         done
         alive_owner=0
         for o in "$bridge"/owners/*; do
@@ -654,6 +673,7 @@ serve() {
             pid="$(basename "$o")"
             if kill -0 "$pid" 2>/dev/null; then alive_owner=1; else rm -f "$o"; fi
         done
+        [ "$alive_owner" = 1 ] || loc_stop
         if [ "$alive_owner" = 0 ] && [ -z "$(jobs -rp)" ]; then
             rm -f "$bridge/helper.pid" "$bridge/alive"
             # one more look: a TwoFly.sh that came just now
