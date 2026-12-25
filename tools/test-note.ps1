@@ -23,10 +23,11 @@ function Run([string]$name, [hashtable]$more) {  # one start of the exe in $out\
     if (Test-Path $log) { [IO.File]::ReadAllText($log) } else { '' }
 }
 $bare = [IO.File]::ReadAllBytes((Resolve-Path $Exe)); $note = Note $link
-foreach ($n in 'plain', 'note', 'update') { New-Item -ItemType Directory "$out\$n\Games", "$out\$n\data" -Force | Out-Null }
+foreach ($n in 'plain', 'note', 'update', 'mac') { New-Item -ItemType Directory "$out\$n\Games", "$out\$n\data" -Force | Out-Null }
 [IO.File]::WriteAllBytes("$out\plain\TwoFly.exe", $bare)
 [IO.File]::WriteAllBytes("$out\note\TwoFly.exe", $bare + $note)
 [IO.File]::WriteAllBytes("$out\update\TwoFly.exe", $bare + $note)
+[IO.File]::WriteAllBytes("$out\mac\TwoFly.exe", $bare)
 
 $l = Run 'plain' @{}
 Check 'without a note there is no link' ($l -and $l -notmatch 'for the list')
@@ -49,6 +50,11 @@ Check 'an update puts the new version in place, with the note' ((Sha $now) -eq (
 $l = Run 'update' @{ TWOFLY_NOUPDATE = $null; TWOFLY_UPDATE_URL = $feed }
 Check 'the updated copy counts as that release: nothing is written again' ($l -match 'already is v99\.0\.0' -and $l -notmatch 'updated from')
 Start-Sleep 6
+# The launcher of the Mac app starts the new version itself (macos/TwoFly.sh)
+$l = Run 'mac' @{ TWOFLY_NOUPDATE = $null; TWOFLY_UPDATE_URL = $feed; TWOFLY_MAC_RESTART = "$out\mac\again" }
+Start-Sleep 3
+Check 'on a Mac: updated, the launcher is asked for the new start, and TwoFly does not start itself' ((Sha ([IO.File]::ReadAllBytes("$out\mac\TwoFly.exe"))) -eq (Sha $new) -and
+    (Get-Content "$out\mac\again") -eq '99.0.0' -and $l -match 'the Mac launcher starts v99' -and ([regex]::Matches([IO.File]::ReadAllText("$out\mac\data\logs\twofly.log"), 'start, version').Count -eq 1))
 if ($script:failed) { "$($script:failed) FAILED, see $out"; exit 1 }
 Remove-Item $out -Recurse -Force
 'ALL PASSED'
