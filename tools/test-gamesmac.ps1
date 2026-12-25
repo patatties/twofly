@@ -143,7 +143,7 @@ $r = ModTest
 Check ((Card $r) -eq "card`tCall of Duty 2 Online`twindows`tthe GamesMac helper is not running") 'helper silent for a minute: Windows route'
 Alive
 
-# --- 2b. Only games with a Mac app are shown on a Mac (Call of Duty 2, and any game with a valid package) --------------
+# --- 2b. Only games with a Mac app are shown on a Mac (Call of Duty 2 and 4, and any game with a valid package) --------
 function Cards($lines) { (@($lines | Where-Object { $_ -like "card`t*" }) | ForEach-Object { ($_ -split "`t")[1] }) -join ', ' }
 Alive
 Check ((Cards (ModTest)) -eq 'Call of Duty 2 Online') 'GTA2 and an unknown exe in the Games folder have no card'
@@ -151,6 +151,21 @@ Check ((Cards (ModTest 'gamesmac' @{ TWOFLY_MAC_OS = '12.6' })) -eq 'Call of Dut
 Rename-Item "$top\GamesMac" 'GamesMac-away'
 Check ((Cards (ModTest)) -eq 'Call of Duty 2 Online') 'without its package Call of Duty 2 has its card too'
 Rename-Item "$top\GamesMac-away" 'GamesMac'
+# Call of Duty 4: a card without its package, and with the package as call-of-duty-4-online ships it the GamesMac route
+$fourDir = New-Item -ItemType Directory -Force "$top\Games\CoD4 MW Online"
+Save "$fourDir\CoD4 MW 1.7.exe" 'fake CoD4'
+Save "$fourDir\CoD4 MW 1.7.dat" 'fake CoD4 data'
+$r = ModTest
+Check ((Cards $r) -eq 'Call of Duty 2 Online, Call of Duty 4 Online') 'without its package Call of Duty 4 has its card'
+Check (@($r -like "card`tCall of Duty 4 Online`twindows*").Count -eq 1) 'and then the Windows route'
+$fourPkg = New-Item -ItemType Directory -Force "$top\GamesMac\Call of Duty 4.app\Contents\Resources"
+Save "$fourPkg\twofly.json" $manifest.Replace('call-of-duty-2', 'call-of-duty-4').Replace('Call of Duty 2 Online', 'Call of Duty 4: Modern Warfare').Replace('CoD2 Online/CoD2Online.exe', 'CoD4 MW Online/CoD4 MW 1.7.exe').Replace("  `"settings`": { `"env`": `"TWOFLY_COD2_SETTINGS`", `"values`": { `"r_fullscreen`": `"0`", `"com_maxfps`": `"0`" } },`r`n", '').Replace("  `"settings`": { `"env`": `"TWOFLY_COD2_SETTINGS`", `"values`": { `"r_fullscreen`": `"0`", `"com_maxfps`": `"0`" } },`n", '').Replace('patatties/cod2-online', 'patatties/call-of-duty-4-online')
+$r = ModTest
+Check (@($r -like "card`tCall of Duty 4 Online`tmac").Count -eq 1 -and (Card $r) -eq "card`tCall of Duty 2 Online`tmac") 'with its package: both games go through GamesMac'
+$i = [array]::IndexOf($r, "card`tCall of Duty 4 Online`tmac")
+$play = Req @($r[$i..($r.Count - 1)]) 'Playing'
+Check ($play -contains 'package=call-of-duty-4' -and $play -contains 'game=Games\CoD4 MW Online\CoD4 MW 1.7.exe' -and $play -contains 'arg=--play') 'its PLAY request: package, game and --play, as on Windows'
+Remove-Item "$top\GamesMac\Call of Duty 4.app", $fourDir -Recurse
 $gtaPkg = New-Item -ItemType Directory -Force "$top\GamesMac\GTA2"
 Save "$gtaPkg\twofly.json" $manifest.Replace('call-of-duty-2', 'gta2').Replace('Call of Duty 2 Online', 'GTA2 Online').Replace('../../Games/CoD2 Online/CoD2Online.exe', '../../Games/GTA2.exe').Replace('"schema": 1', '"schema": 9')
 Check ((Cards (ModTest)) -eq 'Call of Duty 2 Online') 'a package that is not valid does not count'
@@ -163,14 +178,14 @@ function Join([hashtable]$envs) {
     (@(Get-Content "$shots\join.bmp.txt") | Where-Object { $_ -match '(\w+) lobby' } | ForEach-Object { [regex]::Match($_, '(\w+) lobby').Groups[1].Value } | Sort-Object) -join ', '
 }
 Check ((Cards (ModTest)) -eq 'Call of Duty 2 Online, GTA2 Online') 'a valid package of another game: its card is there too'
-if (-not $NoUi) { $j = Join @{}; Check ($j -eq 'Gta, Two') "JOIN lists the games with a Mac app: $j" }
+if (-not $NoUi) { $j = Join @{}; Check ($j -eq 'Four, Gta, Two') "JOIN lists the games with a Mac app: $j" }
 Remove-Item $gtaPkg -Recurse
 if (-not $NoUi) {
-    $j = Join @{}; Check ($j -eq 'Two') "JOIN without that package: $j"
+    $j = Join @{}; Check ($j -eq 'Four, Two') "JOIN without that package: $j"
     $j = Join @{ TWOFLY_MAC = '' }; Check ($j -eq 'Four, Gta, Two') "JOIN on Windows lists them all: $j"
     Move-Item $gameDir "$root\cod2-away"
     WithEnv @{ TWOFLY_TAB = 'games'; TWOFLY_SCREENSHOT = "$shots\empty.bmp"; TWOFLY_SCREENSHOT_SECONDS = '4' } { $p = Start-Process $Exe -PassThru; if (-not $p.WaitForExit(30000)) { $p.Kill(); $p.WaitForExit() } }
-    Check (-not ((Get-Content "$shots\empty.bmp.txt") -like 'card|*')) 'without Call of Duty 2: no cards, and the text says which games there can be (shots\empty.bmp)'
+    Check (-not ((Get-Content "$shots\empty.bmp.txt") -like 'card|*')) 'without these games: no cards, and the text says which games there can be (shots\empty.bmp)'
     Move-Item "$root\cod2-away" $gameDir
 }
 $r = ModTest 'scan' @{ TWOFLY_MAC = '' }

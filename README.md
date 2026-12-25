@@ -389,7 +389,7 @@ window, `com_maxfps=0` no limit); the game's launcher applies them at every star
 and the resolution stays the player's choice.
 
 On a Mac TwoFly shows only games that have a Mac app, on GAMES (also what a private link offers), HOST and JOIN: Call of
-Duty 2 (`Profile::macApp` in `src/games.cpp`) and any game with a valid package in `GamesMac` (`gamesmac::Shows`). This does
+Duty 2 and Call of Duty 4 (`Profile::macApp` in `src/games.cpp`) and any game with a valid package in `GamesMac` (`gamesmac::Shows`). This does
 not depend on the macOS version. Other games in the folder are left alone, and an unfinished download of one waits.
 
 ## Not yet

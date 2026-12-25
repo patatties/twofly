@@ -273,9 +273,9 @@ try {
             Check (@((Get-Content $out) -like "card`tGTA2 Online*").Count -eq 1 -and ((Get-Content $out) -match '^  play')) "one card, also without a link, with TwoFly in $(Split-Path $where -Leaf)"
         }
         NewCase 'mac'
-        Publish $all
+        Publish (@($all) + (Game 'call-of-duty-4' 'Call of Duty 4' '0.5.2' @((Entry 'CoD4 MW Online/CoD4 MW 1.7.exe' (Bytes 3000 10)), (Entry 'CoD4 MW Online/CoD4 MW 1.7.dat' (Bytes 5000 11)))))
         $cards = Shot @{ TWOFLY_MAC = '1'; TWOFLY_MAC_OS = '12.6' } 5 'macoffers'
-        Check (($cards -like 'offer|*') -join ',' -eq 'offer|call-of-duty-2') 'on a Mac only the game with a Mac app is offered, whatever the macOS version'
+        Check ((@($cards -like 'offer|*') | Sort-Object) -join ',' -eq 'offer|call-of-duty-2,offer|call-of-duty-4') 'on a Mac only the games with a Mac app are offered, whatever the macOS version'
         $p = StartApp @{ TWOFLY_TEST_DOWNLOAD = 'get:call-of-duty-2'; TWOFLY_MAC = '1' }
         Check (WaitLog 'Call of Duty 2 Online is ready to play') 'on a Mac: finishes'
         CloseApp $p
