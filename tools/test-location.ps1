@@ -354,7 +354,7 @@ try {
     function Link { [IO.File]::AppendAllText("$data\twofly.ini", "[downloads]`r`nlink=http://127.0.0.1:$Port/#$code`r`n", [Text.Encoding]::Unicode) }
     if (-not $Case -or 'downloads and updates' -like "*$Case*") {
         $rally = Bytes (12 * $MB + 99) 20
-        $list = @{ format = 1; chunk = $MB; games = @((Offer 'flatout-2' 'FlatOut 2' (Entry 'FlatOut 2 Online.exe' $rally)), (Offer 'swat-4' 'SWAT 4' (Entry 'SWAT 4/SWAT4.exe' (Bytes 5000 21)))) }
+        $list = @{ format = 1; chunk = $MB; games = @((Offer 'flatout-2' 'FlatOut 2' (Entry 'FlatOut 2 Online.exe' $rally)), (Offer 'swat-4' 'SWAT 4' (Entry 'SWAT 4/SWAT4.exe' (Bytes 5000 21))), (Offer 'call-of-duty-4' 'Call of Duty 4' (Entry 'CoD4 MW Online/CoD4 MW 1.7.exe' (Bytes (12 * $MB) 22)))) }
         [IO.File]::WriteAllText("$srv\list.json", ($list | ConvertTo-Json -Depth 8 -Compress), $utf8); Mode ''
         $server = Start-Process powershell -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSScriptRoot\test-download.ps1`"", '-Serve', "`"$srv`"", '-Port', "$Port" -WindowStyle Hidden -PassThru
         for ($i = 0; $i -lt 100; $i++) { try { $t = New-Object Net.Sockets.TcpClient '127.0.0.1', $Port; $t.Close(); break } catch { Start-Sleep -Milliseconds 100 } }
@@ -385,6 +385,24 @@ try {
         Check ($ok -and (WaitLog 'FlatOut 2 Online is ready to play')) 'pressed during a download: that waits, goes along and finishes'
         CloseApp $p
         Check ((FileSha "$new\FlatOut 2\FlatOut 2 Online.exe") -eq (Hex $rally) -and (AllIn $new) -and -not (Test-Path $old)) 'SHA-256 right, nothing left behind'
+
+        # on a Mac: a paused one is named in the request and in the question; one that runs has to be paused first
+        foreach ($c in @(@('get:call-of-duty-4;pause:call-of-duty-4@10', 'paused'), @('get:call-of-duty-4', 'running'))) {
+            NewCase "mac$($c[1])"; PutGames $beside @('CoD2 Online'); Link; Mode 'rate=200'
+            $bridge = "$dir\mac\location"; New-Item -ItemType Directory -Force $bridge | Out-Null
+            $say = { param($l) [IO.File]::WriteAllText("$bridge\status.new", ((@('version=2', "updated=$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())", 'path=~/Games/TwoFly') + $l) -join "`n") + "`n", $utf8); Move-Item "$bridge\status.new" "$bridge\status.txt" -Force }
+            & $say 'state=ready'
+            $p = StartApp @{ TWOFLY_MAC = '1'; TWOFLY_MAC_DIR = "$dir\mac"; TWOFLY_MAC_LOCATION = '2'; TWOFLY_TEST_DOWNLOAD = $c[0]; TWOFLY_TEST_MOVE = 'wait@9;pick'; TWOFLY_TEST_ANSWER = 'no' }
+            $req = ''; $end = (Get-Date).AddSeconds(25)
+            while ((Get-Date) -lt $end -and (Log) -notmatch 'question: |is being downloaded') {
+                if (-not $req -and ($f = Get-ChildItem "$bridge\requests\*.req" -ErrorAction SilentlyContinue)) { $req = [IO.File]::ReadAllText($f[0].FullName) }
+                if ($req) { & $say @('state=picked', "id=$([regex]::Match($req, 'id=(\S+)').Groups[1].Value)", 'to=~/New', 'from=~/Games/TwoFly', 'games=1', 'bytes=5000000000', 'synced=no') } else { & $say 'state=ready' }
+                Start-Sleep -Milliseconds 300
+            }
+            CloseApp $p; Mode ''
+            if ($c[1] -eq 'paused') { Check ($req -match "games=1\n" -and $req -match "unit=Call of Duty 4\S*[^\n]*\nitem=CoD4 MW Online\n" -and (Log) -match 'question: .*1 unfinished download goes along') 'on a Mac: a paused download is in the request and in the question' }
+            else { Check (-not $req -and (Log) -match 'games location: Call of Duty 4.* is being downloaded\. Wait until that is done, or pause it\.') 'on a Mac: a download that runs has to be paused first, nothing is asked of the Mac side' }
+        }
 
         NewCase 'update'; PutGames $old; New-Item -ItemType Directory -Force "$dir\profile\CoD2-Online", "$data\mods\cod4-0000000000000001" | Out-Null
         Set-Content "$dir\profile\CoD2-Online\mod-version.txt" '0.2.5' -NoNewline
@@ -428,38 +446,73 @@ try {
         Check ((AllIn $new) -and (NoneIn $old) -and (Temps) -eq 0) 'all moved'
     }
     Run 'on a Mac' {
-        NewCase 'mac'; PutGames $beside @('CoD2 Online')
+        NewCase 'mac'; PutGames $beside @('CoD2 Online'); Put $beside $foreign
         $bridge = "$dir\mac\location"; New-Item -ItemType Directory -Force $bridge | Out-Null
         $mac = @{ TWOFLY_MAC = '1'; TWOFLY_MAC_DIR = "$dir\mac"; TWOFLY_TAB = 'settings' }
-        function Say([string[]]$lines) { [IO.File]::WriteAllText("$bridge\status.new", ((@('version=1', "updated=$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())") + $lines) -join "`n") + "`n", $utf8); Move-Item "$bridge\status.new" "$bridge\status.txt" -Force }
+        function Say([string[]]$lines) { [IO.File]::WriteAllText("$bridge\status.new", ((@('version=2', "updated=$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())") + $lines) -join "`n") + "`n", $utf8); Move-Item "$bridge\status.new" "$bridge\status.txt" -Force }
         function Asked { @(Get-ChildItem "$bridge\requests\*.req" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime | ForEach-Object { [IO.File]::ReadAllText($_.FullName) }) }
-        $t = Shot 'mac-off' 4 $mac
-        Check (-not (Test-Path "$bridge\requests") -and ($t -join '') -eq 'location||||') 'without the switch: no Games location'
-        $on = $mac + @{ TWOFLY_MAC_LOCATION = '1' }
+        # the Mac side goes on saying the same while TwoFly runs for a screenshot
+        function MacShot([string]$name, [int]$seconds, [string[]]$lines, [hashtable]$envs) {
+            $say = Start-Job -ArgumentList $bridge, $lines, $seconds { param($bridge, $lines, $seconds)
+                for ($i = 0; $i -lt ($seconds + 6) * 2; $i++) {
+                    [IO.File]::WriteAllText("$bridge\status.new", ((@('version=2', "updated=$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())") + $lines) -join "`n") + "`n", (New-Object Text.UTF8Encoding $false))
+                    Move-Item "$bridge\status.new" "$bridge\status.txt" -Force; Start-Sleep -Milliseconds 500 } }
+            try { Say $lines; Shot $name $seconds $envs } finally { Stop-Job $say; Remove-Job $say -Force }
+        }
+        foreach ($flag in '', '1') {  # no switch, or the one that no Mac app ever set: an older Mac app with this exe in it
+            Say @('state=ready', 'path=~/Games/TwoFly')
+            $t = Shot "mac-off$flag" 4 ($mac + @{ TWOFLY_MAC_LOCATION = $flag })
+            Check (-not (Test-Path "$bridge\requests") -and ($t -join '') -eq 'location||||') "without a helper that can do it ('$flag'): no Games location, no button"
+        }
+        $on = $mac + @{ TWOFLY_MAC_LOCATION = '2' }
+        Remove-Item "$bridge\status.txt"
         $t = Shot 'mac-silent' 5 $on
         Check (($t -join '') -match 'does not answer') 'switch on, but no answer: says so'
+        $t = MacShot 'mac-settings' 3 @('state=ready', 'path=~/Games/TwoFly') $on
+        Check (($t -join '') -eq 'location|~/Games/TwoFly|||') 'SETTINGS shows the real folder of the Mac'
         $p = StartApp ($on + @{ TWOFLY_TEST_MOVE = 'wait@3;pick;cancel@40' })
         $stage = 0; $id = ''; $end = (Get-Date).AddSeconds(30)
         while ((Get-Date) -lt $end -and $stage -lt 4) {  # the stand-in for the Mac side
             $a = Asked
-            if ($stage -eq 0) { Say @('state=ready', 'path=/Users/me/Games'); if ($a -match 'action=pick') { $stage = 1; $id = [regex]::Match("$a", 'id=(\S+)').Groups[1].Value } }
-            elseif ($stage -eq 1) { Say @('state=picked', "id=$id", 'path=/Users/me/Games', 'to=/Volumes/Disk/TwoFly', 'from=/Users/me/Games', 'games=1', 'bytes=5000000000', 'synced=no'); if ($a -match 'action=move\nto=/Volumes/Disk/TwoFly') { $stage = 2 } }
-            elseif ($stage -eq 2) { Say @('state=moving', 'path=/Users/me/Games', 'to=/Volumes/Disk/TwoFly', 'percent=42', 'game=Call of Duty 2', 'folder=CoD2 Online', 'number=1', 'count=1'); if ($a -match 'action=cancel') { $stage = 3 } }
-            else { Say @('state=ready', 'path=/Users/me/Games', 'error=Stopped. Nothing was moved.'); $stage = 4; Start-Sleep 3 }
+            if ($stage -eq 0) { Say @('state=ready', 'path=~/Games/TwoFly'); if ($a -match 'action=pick') { $stage = 1; $pick = "$a"; $id = [regex]::Match("$a", 'id=(\S+)').Groups[1].Value } }
+            elseif ($stage -eq 1) { Say @('state=picked', "id=$id", 'path=~/Games/TwoFly', 'to=/Volumes/Disk/TwoFly', 'from=~/Games/TwoFly', 'games=1', 'bytes=5000000000', 'free=120000000000', 'synced=no'); if ($a -match 'action=move\nto=/Volumes/Disk/TwoFly') { $stage = 2 } }
+            elseif ($stage -eq 2) { Say @('state=moving', 'path=~/Games/TwoFly', 'to=/Volumes/Disk/TwoFly', 'percent=42', 'game=Call of Duty 2', 'number=1', 'count=1'); if ($a -match 'action=cancel') { $stage = 3 } }
+            else { Say @('state=ready', 'path=~/Games/TwoFly', 'note=Stopped. Nothing was moved.'); $stage = 4; Start-Sleep 3 }
             Start-Sleep -Milliseconds 300
         }
         CloseApp $p
         $log = Log
         Check ($stage -eq 4) "pick, move and cancel reach the Mac side (stage $stage)"
-        Check ($log -match 'question: Keep your games here\? \| /Volumes/Disk/TwoFly \| 1 game \(4\.7 GB\) moves there from /Users/me/Games') 'the same question'
-        Check ($log -match 'games location: Stopped\. Nothing was moved') 'its message is shown'
-        Say @('state=moving', 'path=/Users/me/Games', 'to=/Volumes/Disk/TwoFly', 'percent=42', 'game=Call of Duty 2', 'folder=CoD2 Online', 'number=1', 'count=1')
-        $t = Shot 'mac-moving' 4 $on
+        Check ($pick -match "version=2\nid=\S+\naction=pick\ngames=1\nunit=Call of Duty 2 Online\nitem=CoD2 Online\n") 'pick names the games on GAMES and their folders, nothing else'
+        Check ($log -match 'question: Keep your games here\? \| /Volumes/Disk/TwoFly \| 1 game \(4\.7 GB\) moves there from ~/Games/TwoFly \| 111\.8 GB is free there\.') 'the question: how many, how big, from where, to where, the free space'
+        $moving = @('state=moving', 'path=~/Games/TwoFly', 'to=/Volumes/Disk/TwoFly', 'percent=42', 'game=Call of Duty 2', 'number=1', 'count=1')
+        $t = MacShot 'mac-moving' 4 $moving $on
         Check (($t -join '') -match 'location\|/Volumes/Disk/TwoFly\|moving 42\|Call of Duty 2  \(1 of 1\)') 'SETTINGS shows the percentage'
-        $on.TWOFLY_TAB = 'games'; $on.TWOFLY_TEST_MOVE = 'none'
-        $t = Shot 'mac-games' 4 $on
-        Check (@($t -match '^card\|Call of Duty 2 Online\|.*\|wait$').Count -eq 1) 'GAMES: that game cannot be played now'
+        $games_ = $on.Clone(); $games_.TWOFLY_TAB = 'games'; $games_.TWOFLY_TEST_MOVE = 'none'
+        $t = MacShot 'mac-games' 4 $moving $games_
+        Check (@($t -match '^card\|Call of Duty 2 Online\|.*\|wait$').Count -eq 1) 'GAMES: no game can be played now'
+        $refused = 'That folder is synced (OneDrive, iCloud): all your games would be uploaded. Pick another one.'
+        $t = MacShot 'mac-refused' 4 @('state=ready', 'path=~/Games/TwoFly', "error=$refused") $on
+        Check (($t -join '').Contains("||$refused|")) 'a refusal of the Mac side is shown'
+        foreach ($c in @(@('mac-question', 'no', @('to=/Volumes/Disk/TwoFly', 'from=~/Games/TwoFly', 'free=120000000000')), @('mac-question-shared', 'yes', @('to=~/Mine', 'from=~/Library/CloudStorage/OneDrive-Personal/games/Games', 'free=120000000000')))) {
+            $null = MacShot $c[0] 6 (@('state=picked', "id=$($c[0])", 'path=~/Games/TwoFly', 'games=1', 'bytes=5000000000', "synced=$($c[1])") + $c[2]) ($on + @{ TWOFLY_TEST_ANSWER = '' })
+        }
+        Check ((Log) -match '1 game \(4\.7 GB\) is copied there from ~/Library/CloudStorage/OneDrive-Personal/games/Games \| 111\.8 GB is free there\. \| That folder is shared: the games in it stay there') 'a shared folder: the question says copied, and that the games stay there'
+        # a game that is open, a delete or a download on its way: no folder window at all
+        $n = (Asked).Count
+        $env:TWOFLY_TEST_STUBSLEEP = '60000'; $g = Start-Process "$beside\CoD2 Online\CoD2Online.exe" -PassThru; $env:TWOFLY_TEST_STUBSLEEP = $null
+        $from = (Log).Length
+        $null = MacShot 'mac-open' 5 @('state=ready', 'path=~/Games/TwoFly') ($on + @{ TWOFLY_TEST_MOVE = 'wait@1;pick' })
+        Check ((Log).Substring($from) -match 'games location: Call of Duty 2 Online is still open\. Close it first\.' -and (Asked).Count -eq $n) 'a game is open: said at once, nothing is asked'
+        Kill $g
+        # its disk is away
+        $t = MacShot 'mac-gone' 4 @('state=gone', 'path=/Volumes/Disk/TwoFly') $on
+        Check (($t -join '') -eq 'location|/Volumes/Disk/TwoFly||This folder is not there now. Is its disk connected?|') 'its disk is away: SETTINGS says so'
         Check (AllIn $beside @('CoD2 Online')) 'TwoFly itself moved nothing'
+        Move-Item $beside "$dir\hidden"
+        $null = MacShot 'mac-gone-games' 4 @('state=gone', 'path=/Volumes/Disk/TwoFly') $games_
+        Check ((Log) -match 'games location: /Volumes/Disk/TwoFly is not there now') 'and GAMES too'
+        Move-Item "$dir\hidden" $beside
     }
     if ($Shots) {
         Run 'screenshots' {

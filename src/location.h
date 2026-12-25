@@ -107,20 +107,25 @@ bool Running(const std::wstring& path);
 
 // ---------------------------------------------------------------- on a Mac
 
-// Only with TWOFLY_MAC_LOCATION=1: the Mac side picks the folder and moves the games, TwoFly shows and asks. The files
-// are in %TWOFLY_MAC_DIR%\location; contract: README.md "Games location on a Mac".
+// Only with TWOFLY_MAC_LOCATION=2 (macos/TwoFly.sh sets it when its helper can do this; an older Mac app does not): the Mac side
+// picks the folder and moves the games (macos/gameslocation.sh), TwoFly shows and asks. The files are in
+// %TWOFLY_MAC_DIR%\location; contract: README.md "Games location on a Mac".
 bool MacOn();
 struct Mac {
     bool ok = false;     // status.txt was read
     bool alive = false;  // written in the last 15 seconds
-    std::string state;   // ready, picking, picked, moving
+    std::string state;   // ready, gone, picking, picked, moving
     std::string id;      // of the request that it answers
-    std::string path, to, from, error, note, game, folder;
+    std::string path, to, from, error, note, game;
     int games = 0, percent = 0, number = 0, count = 0;
-    uint64_t bytes = 0;
-    bool synced = false;
+    uint64_t bytes = 0, free = 0;
+    bool synced = false, canCancel = true;
+    bool own = false;  // the player picked this folder on SETTINGS, so it is not a shared one
 };
 Mac ReadMac();
-std::string SendMac(const std::string& action, const std::string& to = "");  // the id of the request, "" = not written
+// lines: more for the request, as MacGames. The id of the request, "" = not written.
+std::string SendMac(const std::string& action, const std::string& to = "", const std::string& lines = "");
+// For "pick": what is on GAMES from this folder (C:\TwoFly\Games) and what of it is on the disk. *wrong: why it cannot move.
+std::string MacGames(const std::wstring& folder, const std::vector<games::Game>& cards, std::string* wrong);
 
 }  // namespace location

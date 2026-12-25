@@ -127,6 +127,7 @@ cp "$here/NOTICE" "$app/Contents/Resources/NOTICE"
 mkdir -p "$app/Contents/Resources/mac"
 cp "$here/macprereqs.sh" "$app/Contents/Resources/mac/macprereqs.sh"
 chmod 755 "$app/Contents/Resources/mac/macprereqs.sh"
+install -m 755 "$here/gameslocation.sh" "$app/Contents/Resources/mac/gameslocation.sh"  # the games location on SETTINGS
 cp "$here/gamesmac.sh" "$app/Contents/Resources/mac/gamesmac.sh"  # GamesMac: games on their own runtime (README)
 chmod 755 "$app/Contents/Resources/mac/gamesmac.sh"
 dx="$app/Contents/Resources/dxvk"

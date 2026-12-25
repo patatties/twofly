@@ -5,8 +5,9 @@
 #   ~/Library/Application Support/TwoFly/prefix      the Wine prefix ("C:" is prefix/drive_c)
 #   C:\TwoFly\TwoFly.exe                             the exe; TwoFly updates it there itself
 #   C:\TwoFly\Games  ->  games folder of TwoFly.exe             your Windows game folders (a symlink, so Finder sees them)
-#                       (the shared OneDrive\games\Games folder when this Mac has it, else ~/Games/TwoFly:
-#                        no second games folder next to the Windows one)
+#                       (the one picked on SETTINGS; else the shared OneDrive\games\Games folder when this Mac has it,
+#                        else ~/Games/TwoFly: no second games folder next to the Windows one)
+#   ~/Library/Application Support/TwoFly/games-location   the folder picked on SETTINGS (Resources/mac/gameslocation.sh)
 #   ~/Documents/My Games/TwoFly                      TwoFly's settings, logs and cache (Wine maps Documents)
 #   ~/Library/Logs/TwoFly/launcher.log               what this script and Wine said
 #   C:\TwoFly\dxvk-cache                             shader cache of DXVK (never in the game folders)
@@ -183,13 +184,20 @@ fi
 
 # --- The games folder ---------------------------------------------------------------------------------------------
 # Like TwoFly.exe on Windows: look for Games next to what you run, so next to TwoFly.app; if there is none, the shared
-# Windows OneDrive games folder; only then ~/Games/TwoFly. TWOFLY_MAC_GAMES sets the folder directly.
+# Windows OneDrive games folder; only then ~/Games/TwoFly. The folder that the player picked on SETTINGS comes before all of
+# these (gameslocation.sh); its disk may be away, and then nothing is made in its place. TWOFLY_MAC_GAMES sets the folder directly.
 # An app that is opened straight from Downloads runs from a random read-only place (app translocation), another one at
 # every start: nothing is next to it there, and no path in it is kept.
 games_shared=""
 games_where=""
+games_picked=""
+if [ -z "${TWOFLY_MAC_GAMES:-}" ] && [ -f "$res/mac/gameslocation.sh" ]; then
+    games_picked="$(TWOFLY_MAC_SUPPORT="$support" TWOFLY_MAC_LOGS="$logs" /bin/bash "$res/mac/gameslocation.sh" start)"
+fi
 if [ -n "${TWOFLY_MAC_GAMES:-}" ]; then
     games="$TWOFLY_MAC_GAMES"
+elif [ -n "$games_picked" ]; then
+    games="$games_picked"
 else
     if [ -d "$app_dir/Games" ] && [[ "$app_dir" != */AppTranslocation/* ]]; then
         games="$app_dir/Games"
@@ -237,7 +245,9 @@ else
         fi
     fi
 fi
-if [ -n "$games_shared" ]; then
+if [ -n "$games_picked" ]; then
+    say "games folder: $games (picked on SETTINGS$([ -d "$games" ] || printf ', not there now'))"
+elif [ -n "$games_shared" ]; then
     say "games folder: $games ($games_where)"
     mkdir -p "$games" || exit 6
 else
@@ -302,7 +312,11 @@ export TWOFLY_MAC_OS
 # A copy of it runs, not the one in the app: the helper stays as long as a game runs, and the app may have another path at
 # the next start (see the games folder above). mv: a helper that still runs keeps its own file.
 gamesmac="$TWOFLY_GAMESMAC_DIR/gamesmac.sh"
+location="$TWOFLY_MAC_DIR/location"  # GAMES LOCATION on SETTINGS: the helper does that too, with gameslocation.sh next to it
 if [ -f "$res/mac/gamesmac.sh" ] && mkdir -p "$TWOFLY_GAMESMAC_DIR/owners" &&
+    cp "$res/mac/gameslocation.sh" "$gamesmac.new" && mv -f "$gamesmac.new" "$TWOFLY_GAMESMAC_DIR/gameslocation.sh" &&
+    printf '%s\n' "$games" >"$gamesmac.new" && mv -f "$gamesmac.new" "$TWOFLY_GAMESMAC_DIR/games" &&
+    rm -f "$location/status.txt" &&
     cp "$res/mac/gamesmac.sh" "$gamesmac.new" && mv -f "$gamesmac.new" "$gamesmac"; then
     helper_env=(HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin TMPDIR="${TMPDIR:-/tmp/}" LANG="${LANG:-en_US.UTF-8}"
                 USER="${USER:-$(id -un)}" LOGNAME="${LOGNAME:-$(id -un)}" TWOFLY_MAC_SUPPORT="$support" TWOFLY_MAC_LOGS="$logs"
@@ -311,7 +325,9 @@ if [ -f "$res/mac/gamesmac.sh" ] && mkdir -p "$TWOFLY_GAMESMAC_DIR/owners" &&
     [ -n "${__CF_USER_TEXT_ENCODING:-}" ] && helper_env+=(__CF_USER_TEXT_ENCODING="$__CF_USER_TEXT_ENCODING")
     env -i "${helper_env[@]}" /bin/bash "$gamesmac" serve "$$" </dev/null >/dev/null 2>&1 &
     # TwoFly.exe looks at it at its start: give the helper a moment for its first sign of life
-    for _ in 1 2 3 4 5 6 7 8 9 10; do [ -f "$TWOFLY_GAMESMAC_DIR/alive" ] && break; sleep 0.2; done
+    for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do [ -f "$TWOFLY_GAMESMAC_DIR/alive" ] && [ -f "$location/status.txt" ] && break; sleep 0.2; done
+    # Only when this helper can do it (an older one that still runs with a game cannot), and the player has the choice
+    [ -f "$location/status.txt" ] && [ -z "${TWOFLY_MAC_GAMES:-}" ] && export TWOFLY_MAC_LOCATION=2
     say "gamesmac: helper for $TWOFLY_GAMESMAC_DIR (this Mac: $TWOFLY_MAC_ARCH, macOS $TWOFLY_MAC_OS)"
 fi
 

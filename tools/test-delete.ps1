@@ -482,6 +482,15 @@ try {
             $said = [regex]::Match((Question $log), 'You can download it again here\.(?: \| (.*))?$'); $where = $c[1] -replace ' [(].*', ''; if (-not $where) { $where = 'nothing in launcher.log' }
             Check ($said.Success -and $said.Groups[1].Value -match $c[2]) "$where on the Mac: '$($said.Groups[1].Value)'"
         }
+        # with a Mac app that can change the games location: the warning stays, until the player has picked a folder of his own
+        foreach ($c in @(@('maclocshared', '/Volumes/pc/games/Games', '', '^This folder is shared: the game also disappears there'), @('maclocown', '~/Mine', "own=yes`n", '^$'))) {
+            MacCase $c[0]; $mac.TWOFLY_MAC_DIR = "$dir\mac"; $mac.TWOFLY_GAMESMAC_DIR = "$dir\bridge"; New-Item -ItemType Directory "$dir\maclogs", "$dir\mac\location" | Out-Null
+            [IO.File]::WriteAllText("$dir\maclogs\launcher.log", "2026-01-02 10:00:00 start: TwoFly.app 1, macOS 27`n2026-01-02 10:00:01 games folder: /Volumes/pc/games/Games (the shared OneDrive/Windows games folder in /Volumes/pc/games)`n", $utf8)
+            [IO.File]::WriteAllText("$dir\mac\location\status.txt", "version=2`nupdated=$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() + 30)`npath=$($c[1])`n$($c[2])state=ready`n", $utf8)
+            $log = Press 'CoD2Online.exe' ($mac + $link + @{ TWOFLY_MAC_LOGS = "$dir\maclogs"; TWOFLY_TEST_ANSWER = 'no'; TWOFLY_MAC_LOCATION = '2' })
+            $said = [regex]::Match((Question $log), 'You can download it again here\.(?: \| (.*))?$')
+            Check ($said.Success -and $said.Groups[1].Value -match $c[3]) "$($c[1]) on a Mac with a games location: '$($said.Groups[1].Value)'"
+        }
         MacCase 'macagain'; $mac.TWOFLY_MAC_DIR = "$dir\mac"; $mac.TWOFLY_GAMESMAC_DIR = "$dir\bridge"
         $log = Press 'CoD2Online.exe' ($mac + $link); $from = (Log).Length
         $p = StartApp ($mac + $link + @{ TWOFLY_TEST_DOWNLOAD = 'get:call-of-duty-2' }); $ok = WaitLog 'call-of-duty-2 .*in place' 40 $from; CloseApp $p

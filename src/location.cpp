@@ -1212,7 +1212,7 @@ std::wstring MacDir() {
 }
 }  // namespace
 
-bool MacOn() { return mac::Enabled() && Env(L"TWOFLY_MAC_LOCATION") == L"1" && !MacDir().empty(); }
+bool MacOn() { return mac::Enabled() && Env(L"TWOFLY_MAC_LOCATION") == L"2" && !MacDir().empty(); }
 
 Mac ReadMac() {
     Mac m;
@@ -1224,30 +1224,42 @@ Mac ReadMac() {
         const size_t eq = line.find('=');
         if (eq != std::string::npos) kv[line.substr(0, eq)] = line.substr(eq + 1);
     }
-    if (kv["version"] != "1" || kv["path"].empty()) return m;
+    if (kv["version"] != "2" || kv["path"].empty()) return m;
     m.ok = true;
     const long long at = std::atoll(kv["updated"].c_str()), now = (long long)std::time(nullptr);
     m.alive = at && now - at <= 15 && at - now <= 15;
     m.state = kv["state"], m.id = kv["id"], m.path = kv["path"], m.to = kv["to"], m.from = kv["from"], m.error = kv["error"];
-    m.note = kv["note"], m.game = kv["game"], m.folder = kv["folder"];
+    m.note = kv["note"], m.game = kv["game"];
     m.games = std::atoi(kv["games"].c_str()), m.percent = std::atoi(kv["percent"].c_str());
     m.number = std::atoi(kv["number"].c_str()), m.count = std::atoi(kv["count"].c_str());
-    m.bytes = std::strtoull(kv["bytes"].c_str(), nullptr, 10);
-    m.synced = kv["synced"] == "yes";
+    m.bytes = std::strtoull(kv["bytes"].c_str(), nullptr, 10), m.free = std::strtoull(kv["free"].c_str(), nullptr, 10);
+    m.synced = kv["synced"] == "yes", m.canCancel = kv["cancel"] != "no", m.own = kv["own"] == "yes";
     return m;
 }
 
-std::string SendMac(const std::string& action, const std::string& to) {
+std::string SendMac(const std::string& action, const std::string& to, const std::string& lines) {
     if (!MacOn() || to.find_first_of("\r\n") != std::string::npos) return {};
     static LONG seq = 0;
     const std::string id = std::to_string(GetCurrentProcessId()) + "-" + std::to_string(GetTickCount64()) + "-" + std::to_string(InterlockedIncrement(&seq));
     const std::wstring dir = MacDir() + L"\\requests";
     SHCreateDirectoryExW(nullptr, dir.c_str(), nullptr);
     const std::wstring tmp = dir + L"\\" + util::W(id) + L".tmp", fin = dir + L"\\" + util::W(id) + L".req";
-    if (!util::WriteFile(tmp, "version=1\nid=" + id + "\naction=" + action + "\n" + (to.empty() ? "" : "to=" + to + "\n"))) return {};
+    if (!util::WriteFile(tmp, "version=2\nid=" + id + "\naction=" + action + "\n" + (to.empty() ? "" : "to=" + to + "\n") + lines)) return {};
     if (!MoveFileExW(tmp.c_str(), fin.c_str(), MOVEFILE_REPLACE_EXISTING)) return DeleteFileW(tmp.c_str()), std::string();
     util::Log("mac location: asked: " + action + (to.empty() ? "" : " " + to));
     return id;
+}
+
+std::string MacGames(const std::wstring& folder, const std::vector<games::Game>& cards, std::string* wrong) {
+    std::vector<Extra> extra;
+    const Source s = Collect(Full(folder), cards, {}, &extra);
+    std::string t = "games=" + std::to_string(s.games) + "\n";
+    for (const auto& u : s.units) {
+        if (!u.wrong.empty()) *wrong = util::N(u.title) + " cannot move. " + u.wrong;
+        t += "unit=" + util::N(u.title) + "\n";
+        for (const auto& p : u.folder ? std::vector<std::wstring>{u.name} : u.parts) t += "item=" + util::N(p) + "\n";
+    }
+    return t;
 }
 
 }  // namespace location

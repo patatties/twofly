@@ -218,6 +218,7 @@ unsigned g_moves = 0;                // counts the games that have moved: a scan
 std::string g_locMsg;                // below the location on SETTINGS
 bool g_locBad = false, g_locGone = false;
 location::Mac g_macLoc;              // on a Mac: what the Mac side says about it
+std::atomic<bool> g_macMoving{false};  // on a Mac: the games are moving, or were just asked to
 bool IsMoving(const games::Game& g);
 
 // The red trash can (deletegame.h). One game at a time.
@@ -475,7 +476,7 @@ void MacFinished(MacResult* raw) {
 }
 
 // Every 2 s: the helper's files, and the last line of the log of the running request.
-void MacLocation();
+void MacLocation(bool ask = true);
 void MacTick() {
     MacReload();
     MacLocation();
@@ -828,7 +829,7 @@ void LoadGames() {
 // always asks GitHub.
 void CheckDone();
 void Rescan(bool full, bool check = false) {
-    if (location::Active()) {  // the games are in two places: the list follows them by itself, and a scan comes at the end
+    if (location::Active() || g_macMoving) {  // the games are in two places: the list follows them by itself, and a scan comes at the end
         if (check && !ReadVersionsAsync(AllGames(), true, true)) CheckDone();
         return;
     }
@@ -1897,6 +1898,7 @@ void PaintGameRow(HDC dc, int i, const RECT& r) {
 void RefreshOffers() {
     using download::State;
     g_offers.clear();
+    if (g_macOn && g_locGone) return;  // C:\TwoFly\Games leads nowhere now: a download has no place, and the games are on that disk
     for (auto& it : download::Items()) {
         if (!gamesmac::Shows(g_macs, it.profile, it.exe, it.id)) continue;  // a Mac: only games with a Mac app
         const std::wstring file = it.exe.substr(it.exe.find_last_of(L'\\') + 1);
@@ -2087,7 +2089,8 @@ void PaintGames(HDC dc, const RECT& cr) {
         g_scroll = 0;
         if (g_locGone) {
             Text(dc, L"Your games folder is not there now. Is its disk connected?", Rc(pad, top, cr.right - pad, top + S(30)), g_fCard, kText);
-            Text(dc, location::Folder(), Rc(pad, top + S(34), cr.right - pad, top + S(56)), g_fBody, kMuted, DT_LEFT | DT_SINGLELINE | DT_PATH_ELLIPSIS);
+            Text(dc, g_macOn ? W(g_macLoc.path) : location::Folder(), Rc(pad, top + S(34), cr.right - pad, top + S(56)), g_fBody, kMuted,
+                 DT_LEFT | DT_SINGLELINE | DT_PATH_ELLIPSIS);
             return;
         }
         auto macOnly = [&](int y) {  // the other games in the folder are not shown there: say so
@@ -2338,7 +2341,7 @@ RECT JoinSearchRect(const RECT& cr) {
 
 // While the games move: how far it is, on every tab but SETTINGS (which has the whole story).
 std::wstring MoveLine() {
-    if (g_macLoc.state == "moving") return L"Moving your games: " + std::to_wstring(g_macLoc.percent) + L"%  \x00B7  " + W(g_macLoc.game);
+    if (g_macMoving) return L"Moving your games: " + std::to_wstring(g_macLoc.percent) + L"%  \x00B7  " + W(g_macLoc.game);
     const location::Progress p = location::Now();
     if (!p.active) return {};
     if (p.elsewhere) return L"Another TwoFly window is moving your games";
@@ -2994,7 +2997,7 @@ void PaintMac(HDC dc, const RECT& cr) {
     std::string line = g_macMsg;
     if (line.empty() && g_macBusy) line = g_macProgress.empty() ? "Working..." : g_macProgress;
     Text(dc, W(line), Rc(pad + S(132), by, r, by + S(34)), g_fBody, kText, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-    Text(dc, L"Your settings in ~/Documents/My Games/TwoFly and your games in ~/Games/TwoFly are never touched by these buttons.",
+    Text(dc, L"Your settings in ~/Documents/My Games/TwoFly and your games are never touched by these buttons.",
          Rc(pad, cr.bottom - S(46), r, cr.bottom - S(26)), g_fSmall, kMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 }
 
@@ -3011,12 +3014,13 @@ LocationLook LocationNow() {
     if (location::MacOn()) {
         const location::Mac& m = g_macLoc;
         l.path = W(m.path);
-        l.moving = l.canCancel = m.state == "moving";
+        l.moving = m.state == "moving", l.canCancel = m.canCancel;
         l.percent = m.percent;
-        l.canChange = m.ok && m.alive && (m.state == "ready" || m.state == "picked");
+        l.canChange = m.ok && m.alive && !g_macMoving && (m.state == "ready" || m.state == "gone");
         if (!m.ok || !m.alive) l.message = L"The Mac side of TwoFly does not answer. Open TwoFly again.", l.bad = true;
         else if (l.moving) l.path = W(m.to), l.message = W(m.game) + (m.count ? L"  (" + std::to_wstring(m.number) + L" of " + std::to_wstring(m.count) + L")" : L"");
         else if (m.state == "picking") l.message = L"Pick a folder in the window of macOS.", l.bad = false;
+        else if (m.state == "gone" && l.message.empty()) l.message = L"This folder is not there now. Is its disk connected?", l.bad = true;
         else if (!m.error.empty()) l.message = W(m.error), l.bad = true;
         else if (l.message.empty()) l.message = W(m.note);
         return l;
@@ -3064,7 +3068,7 @@ void PaintLocation(HDC dc, int x, int y, int r) {
     const int w = std::min(TextWidth(dc, path, g_fBody) + S(2), r - x - links);
     Text(dc, path, Rc(x, y + S(20), x + w, y + S(44)), g_fBody, kText, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_PATH_ELLIPSIS);
     if (!l.moving) {
-        TextLink(dc, x + w + S(16), y + S(20), open, kLocOpen);
+        if (!path.empty()) TextLink(dc, x + w + S(16), y + S(20), open, kLocOpen);
         if (!l.rest.empty()) TextLink(dc, x + w + S(32) + TextWidth(dc, open, g_fSmallU), y + S(20), l.rest, kLocRest);
     }
     const RECT b = Rc(x, y + S(52), x + S(130), y + S(88));
@@ -3178,7 +3182,7 @@ void StartUpdate(bool userClick) {
     std::thread([wnd, userClick] {
         std::string msg;
         auto mayRestart = [] {
-            if (g_gameRunning || location::Active()) return false;
+            if (g_gameRunning || location::Active() || g_macMoving) return false;
             // come back on the same tab
             SetEnvironmentVariableW(L"TWOFLY_TAB", g_screen == kSplash ? nullptr : TabName(g_screen));
             return true;
@@ -3980,17 +3984,14 @@ bool AskMove(Question* q) {
     return st.button == IDOK;
 }
 
-bool IsMoving(const games::Game& g) {
-    if (g_macLoc.state == "moving") {  // <games folder>\Games\<what the Mac side moves now>
-        const std::wstring at = Key(g_folder + L"\\Games\\" + W(g_macLoc.folder)), exe = Key(g.exe);
-        return !g_macLoc.folder.empty() && (exe == at || exe.compare(0, at.size() + 1, at + L"\\") == 0);
-    }
-    return std::any_of(g_moving.begin(), g_moving.end(), [&](const std::wstring& m) { return _wcsicmp(m.c_str(), g.exe.c_str()) == 0; });
-}
-
 bool Below(const std::wstring& exe, const std::wstring& at) {  // the exe itself, or in that folder
     const std::wstring e = Key(exe), a = Key(at);
     return e == a || e.compare(0, a.size() + 1, a + L"\\") == 0;
+}
+
+bool IsMoving(const games::Game& g) {
+    if (g_macMoving) return Below(g.exe, g_folder + L"\\Games");  // all of them: they change places in one go
+    return std::any_of(g_moving.begin(), g_moving.end(), [&](const std::wstring& m) { return _wcsicmp(m.c_str(), g.exe.c_str()) == 0; });
 }
 
 // Why the files of this game cannot move now ("" = they can). The same look at what is open as UPDATE has.
@@ -4070,12 +4071,27 @@ void ChangeLocation(const std::wstring& picked) {
     SetTimer(g_wnd, kTimerMove, 500, nullptr);
 }
 
+// On a Mac all games change places in one go: why they cannot now ("" = they can).
+std::string MacMoveBlock() {
+    if (g_deleteBusy) return "TwoFly is deleting a game. Wait until that is done.";
+    for (size_t i = 0; i < g_games.size(); ++i) {
+        const std::string why = MoveBlock((int)i);
+        if (!why.empty()) return why;
+    }
+    for (const auto& it : download::Items())
+        if (it.state != download::State::Available && it.state != download::State::Paused && it.state != download::State::Failed)
+            return util::N(it.name) + " is being downloaded. Wait until that is done, or pause it.";
+    return download::Mine() ? "" : "Another TwoFly window is open. Close that one first.";
+}
+
 void PickLocation() {
     if (location::MacOn()) {  // the Mac side shows the window of macOS, and says what was picked (MacLocation)
-        for (size_t i = 0; i < g_games.size(); ++i)
-            if (!MoveBlock((int)i).empty()) return SayLocation(MoveBlock((int)i), true);
+        std::string why = MacMoveBlock(), lines;
+        if (why.empty()) lines = location::MacGames(g_folder + L"\\Games", g_games, &why);
+        if (!why.empty()) return SayLocation(why, true);
         SayLocation("", false);
-        if (location::SendMac("pick").empty()) SayLocation("TwoFly cannot write to its Mac side.", true);
+        if (location::SendMac("pick", "", lines).empty()) SayLocation("TwoFly cannot write to its Mac side.", true);
+        else g_macLoc.state = "picking";
         return;
     }
     IFileOpenDialog* d = nullptr;
@@ -4103,7 +4119,7 @@ void PickLocation() {
 std::string DeleteBlock(int i) {
     const games::Game& g = g_games[i];
     if (g_deleteBusy) return "TwoFly is deleting a game. Wait until that is done.";
-    if (location::Pending() || g_macLoc.state == "moving") return "Your games are moving. Wait until that is done.";
+    if (location::Pending() || g_macMoving) return "Your games are moving. Wait until that is done.";
     std::string why = MoveBlock(i);  // an update, INSTALL MOD, or it is open
     if (!why.empty()) return why;
     for (const auto& it : download::Items())
@@ -4143,7 +4159,7 @@ void DeleteGame(int index) {
     q.lines.push_back(p.again ? L"You can download it again here." : L"It goes to the Recycle Bin.");
     const wchar_t* const there = L": the game also disappears there, for everyone you share it with.";
     if (g_macOn) {
-        const std::string at = mac::GamesFolder();
+        const std::string at = location::MacOn() && g_macLoc.own ? g_macLoc.path : mac::GamesFolder();  // the launcher also knows which folder is shared
         if (at.empty()) q.note = L"Is your games folder in OneDrive? Then the game also disappears there, for everyone you share it with.";
         else if (at.substr(0, at.rfind(" (")).find("OneDrive") != std::string::npos) q.note = L"This folder is in OneDrive" + std::wstring(there);
         else if (at.find("OneDrive") != std::string::npos || at.find("/CloudStorage/") != std::string::npos) q.note = L"This folder is shared" + std::wstring(there);
@@ -4303,28 +4319,49 @@ void OnMove(location::Event* raw) {
 }
 
 // On a Mac, every 2 s: what the Mac side says. It has picked a folder: ask, once.
-void MacLocation() {
+void MacLocation(bool ask) {  // ask: may show the question now
     if (!location::MacOn()) return;
     static std::string asked;
-    const bool was = g_macLoc.state == "moving";
+    static ULONGLONG sent = 0;  // "move" is on its way: until the Mac side says so, or for 15 seconds
     g_macLoc = location::ReadMac();
-    const bool moving = g_macLoc.state == "moving";
-    if (was != moving) {
+    const bool gone = g_macLoc.state == "gone";
+    if (g_macLoc.state == "moving" || (sent && GetTickCount64() - sent > 15000)) sent = 0;
+    const bool moving = g_macLoc.state == "moving" || sent;
+    if (g_macMoving != moving) {
+        g_macMoving = moving;
+        ++g_moves;  // a scan that began before this is old
         download::Hold(moving);
-        if (!moving) SayLocation(g_macLoc.error.empty() ? "" : g_macLoc.error, !g_macLoc.error.empty()), Rescan(false);
+        if (!moving) SayLocation(g_macLoc.error, !g_macLoc.error.empty()), Rescan(false);
     }
-    if (g_macLoc.state == "picked" && g_macLoc.alive && g_macLoc.id != asked && !ListInUse()) {
+    if (g_locGone != gone && (gone || g_macLoc.ok)) {
+        g_locGone = gone;
+        util::Log("games location: " + g_macLoc.path + (gone ? " is not there now" : " is there again"));
+        RefreshOffers();
+        Rescan(false);
+    }
+    if (ask && g_macLoc.state == "picked" && g_macLoc.alive && g_macLoc.id != asked && !ListInUse()) {
         asked = g_macLoc.id;
         Question q;
         q.head = L"Keep your games here?";
         q.path = W(g_macLoc.to);
-        q.lines.push_back(g_macLoc.games ? GamesText(g_macLoc.games, g_macLoc.bytes) + (g_macLoc.games == 1 ? L" moves" : L" move") + L" there from " + W(g_macLoc.from)
+        const wchar_t* const does = g_macLoc.synced ? (g_macLoc.games == 1 ? L" is copied" : L" are copied") : (g_macLoc.games == 1 ? L" moves" : L" move");
+        q.lines.push_back(g_macLoc.games ? GamesText(g_macLoc.games, g_macLoc.bytes) + does + L" there from " + W(g_macLoc.from)
                                          : L"New games go there from now on.");
-        if (g_macLoc.synced) q.note = kGoneFromOneDrive;
+        if (const size_t n = download::Unfinished(g_folder + L"\\Games").size()) q.lines.push_back(n == 1 ? L"1 unfinished download goes along." : std::to_wstring(n) + L" unfinished downloads go along.");
+        if (g_macLoc.free) q.lines.push_back(W(util::Gb(g_macLoc.free)) + L" is free there.");
+        if (g_macLoc.synced && g_macLoc.games) q.note = L"That folder is shared: the games in it stay there. This Mac uses its own copy from then on.";
         const std::string to = g_macLoc.to;
         const bool yes = AskMove(&q);
-        location::SendMac(yes ? "move" : "cancel", yes ? to : "");
-        if (!yes) SayLocation("Nothing was changed.", false);
+        const std::string why = yes ? MacMoveBlock() : "Nothing was changed.";  // time has passed
+        if (!why.empty()) {
+            location::SendMac("cancel");
+            SayLocation(why, yes);
+        } else if (!location::SendMac("move", to).empty()) {
+            sent = GetTickCount64();
+            g_macMoving = true;
+            ++g_moves;
+            download::Hold(true);
+        }
     }
     InvalidateRect(g_wnd, nullptr, FALSE);
 }
@@ -4375,7 +4412,7 @@ void ApplyScan() {
         return;
     }
     std::unique_ptr<Scanned> s = std::move(g_scanned);
-    if (location::Active() || s->moves != g_moves) {  // games have moved since it began: it is old
+    if (location::Active() || g_macMoving || s->moves != g_moves) {  // games have moved since it began: it is old
         Rescan(s->full, s->check);
         return;
     }
@@ -4436,7 +4473,7 @@ void ApplyScan() {
     std::vector<std::wstring> exes = s->busy;
     for (const auto& g : g_games) exes.push_back(g.exe);
     location::Forget(exes);
-    g_locGone = location::Gone();
+    if (!g_macOn) g_locGone = location::Gone();
     if (!g_deleteBusy) g_deleting.clear();  // this scan is newer than the delete
     // Nothing tells TwoFly that a game it did not start has closed: look again while one runs.
     const bool running = std::any_of(g_games.begin(), g_games.end(), [](const games::Game& g) { return g.running; });
@@ -5749,6 +5786,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     g_macOn = mac::Enabled();
     if (g_macOn) {  // the MAC tab: look at the helper's status now and every 2 s (two small files)
         g_mac = mac::Load();
+        MacLocation(false);
         SetTimer(g_wnd, kTimerMac, 2000, nullptr);
         if (!Env(L"TWOFLY_MAC_TEST_ACTION").empty()) SetTimer(g_wnd, kTimerMacTest, 1500, nullptr);
         AdoptMacRuns();      // GamesMac: a game that still runs on the Mac's own runtime
