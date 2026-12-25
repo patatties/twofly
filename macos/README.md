@@ -212,7 +212,8 @@ TwoFly and delete that folder). Your games and your settings in Documents stay.
    creates the Wine prefix `prefix-twofly` (`wineboot --init`; `--update` when a new TwoFly.app names another Mach9);
 3. copies `TwoFly.exe` from the app into `C:\TwoFly` when the app brings a different exe than last time (a new TwoFly.app).
    In between TwoFly updates its own exe there at every start, exactly like on Windows;
-4. links `C:\TwoFly\Games` to the `Games` folder next to `TwoFly.app`; without one, the shared Windows OneDrive games folder, otherwise `~/Games/TwoFly`;
+4. links `C:\TwoFly\Games` to the folder picked on SETTINGS; without one, to the `Games` folder next to `TwoFly.app`, the shared Windows
+   OneDrive games folder, or `~/Games/TwoFly`. A move that was cut off is finished before that;
 5. runs `C:\TwoFly\TwoFly.exe` with `WINEDEBUG=-all` and passes on any arguments given to the app, for example
    `open -a TwoFly --args <arguments>`. After an update of itself TwoFly.exe makes the file in `TWOFLY_MAC_RESTART` and ends, and
    the launcher opens the app again: macOS gives the icon in the Dock and the front only to the first program with a window that

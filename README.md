@@ -190,6 +190,8 @@ folder window of macOS and moves the games. What is different from Windows:
 - All games move together: they are copied and compared first, TwoFly keeps using the old place, and then it changes to the new
   one at once. CANCEL before that leaves everything as it was. No game can be played meanwhile.
 - Not while a game is open, updating, downloading or being deleted. A paused download goes along.
+- When the Mac cannot write down where the games are now (its own disk is full), every game goes back under its old name and SETTINGS
+  says why. When that is not possible either, or TwoFly is cut off halfway, the next start goes on with the move.
 - Games in a shared folder (OneDrive, a network folder, or next to a TwoFly.exe of Windows) are copied and stay there too. (On Windows
   they stay unless you tick the box; then they are gone for everyone.)
 - The choice is kept per Mac, in `~/Library/Application Support/TwoFly/games-location`. If its disk is not connected, SETTINGS and

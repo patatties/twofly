@@ -2,8 +2,8 @@
 # GamesMac helper of TwoFly.app (macOS): runs the games of the GamesMac packages on their own Wine runtime.
 #
 # A GamesMac package (GamesMac/<name>/twofly.json next to the Games folder, "type": "mac") says on which runtime one of the
-# Windows games in Games runs on a Mac: CoD2 Online on Mach9 (arm64 Wine + FEX + mtld3d, no Rosetta). TwoFly.exe runs in
-# a Wine prefix of its own and stays open there, so it writes a launch request into the bridge folder and this helper,
+# Windows games in Games runs on a Mac: CoD2 Online on Mach9 (arm64 Wine + FEX + mtld3d). TwoFly.exe runs on it too, in
+# a Wine prefix of its own, and stays open there, so it writes a launch request into the bridge folder and this helper,
 # started by TwoFly.sh next to TwoFly.exe, does the rest:
 #   - the runtime: downloaded once into <support>/runtimes/<name>-<tag>/ (size and SHA-256 checked, unpacked with tar,
 #     which keeps the permissions and the runtime's own code signature; nothing in it is changed). TwoFly.exe runs on one of
@@ -122,9 +122,6 @@ version_at_least() {
 
 this_arch() { if [ "$(/usr/sbin/sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ]; then echo arm64; else echo x86_64; fi; }
 
-# The macOS privacy area a folder is in, for the player: macOS asks once per program ("wine" wants to access files
-# managed by "OneDrive") before that program may read there. Prints "OneDrive" (or another cloud folder in
-# ~/Library/CloudStorage), "iCloud Drive", "the Downloads folder", ... or nothing.
 # The CD key of a game (CoD2: "codkey" under Activision\Call of Duty 2, HKLM and the prelauncher's VirtualStore copy in HKCU) from
 # the prefix of TwoFly.app up to 0.6.3, where the game ran before, into the runtime's prefix, when that has none: the player is not asked again. reg.exe imports it from a
 # private .reg file in the prefix's C:\TwoFly that is deleted right after: never on a command line, in a log or on screen.
@@ -153,14 +150,17 @@ key_into_prefix() {
         env -i "${base[@]}" "$wine" reg import 'C:\TwoFly\twofly-key.reg' >/dev/null 2>&1
         [ -x "$wineserver" ] && env -i "${base[@]}" "$wineserver" -w >/dev/null 2>&1
         if grep -q '^"codkey"=' "$pfx/system.reg" "$pfx/user.reg" 2>/dev/null; then
-            say "CD key: copied from TwoFly's prefix ($n value(s))"
+            say "CD key: copied from the prefix of the older TwoFly.app ($n value(s))"
         else
-            say "CD key: could not be copied from TwoFly's prefix"
+            say "CD key: could not be copied from the prefix of the older TwoFly.app"
         fi
     fi
     rm -f "$inprefix"
 }
 
+# The macOS privacy area a folder is in, for the player: macOS asks once per program ("wine" wants to access files
+# managed by "OneDrive") before that program may read there. Prints "OneDrive" (or another cloud folder in
+# ~/Library/CloudStorage), "iCloud Drive", "the Downloads folder", ... or nothing.
 privacy_place() {
     local d="$1" p
     case "$d" in
@@ -625,7 +625,7 @@ if [ -f "$(dirname "$0")/gameslocation.sh" ]; then
 else
     loc_begin() { :; }
     loc_tick() { :; }
-    loc_moving() { return 1; }
+    loc_between() { return 1; }
     loc_stop() { :; }
 fi
 
@@ -660,7 +660,7 @@ serve() {
         # a game that is there, or has just been downloaded (its exe comes last): its Mac app, one try per start
         # (a game that was deleted in TwoFly took its app along: downloaded again, it gets a new try)
         for line in "${mac_apps[@]}"; do
-            loc_moving && break  # the games are on their way: after that
+            loc_between && break  # the games are on their way: after that
             [ -f "$games/${line##*|}" ] || { asked="${asked/|${line%%|*}|/|}"; continue; }
             case "$asked" in *"|${line%%|*}|"*) continue ;; esac
             asked="$asked${line%%|*}|"

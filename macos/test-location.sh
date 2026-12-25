@@ -74,24 +74,27 @@ home() {  # home <name>: a home folder where TwoFly.sh has been: games in ~/Game
     lg="$h/Library/Logs/TwoFly"
     loc="$sup/prereqs/location"
     old="$h/Games/TwoFly" oldmac="$h/Games/GamesMac"
-    mkdir -p "$sup/prefix/drive_c/TwoFly" "$sup/prefix-mach9/drive_c/TwoFly" "$sup/gamesmac/owners" "$loc" "$lg"
+    mkdir -p "$sup/prefix/drive_c/TwoFly" "$sup/prefix-twofly/drive_c/TwoFly" "$sup/prefix-mach9/drive_c/TwoFly" "$sup/gamesmac/owners" "$loc" "$lg"
     [ "${2:-}" = bare ] || put_games "$old" "$oldmac"
 }
 links() {  # as TwoFly.sh does at its start
-    local g
+    local p
     printf '%s\n' "$1" >"$sup/gamesmac/games"
-    ln -sfn "$1" "$sup/prefix/drive_c/TwoFly/Games"
-    ln -sfn "$(dirname "$1")/GamesMac" "$sup/prefix/drive_c/TwoFly/GamesMac"
+    for p in prefix prefix-twofly; do  # the one of the older TwoFly.app, and TwoFly's own
+        ln -sfn "$1" "$sup/$p/drive_c/TwoFly/Games"
+        ln -sfn "$(dirname "$1")/GamesMac" "$sup/$p/drive_c/TwoFly/GamesMac"
+    done
     ln -sfn "$1" "$sup/prefix-mach9/drive_c/TwoFly/Games"
 }
 
 # --- The helper ---------------------------------------------------------------------------------------------------------------
 owner="" helper=""
+start() { env -i HOME="$h" PATH=/usr/bin:/bin:/usr/sbin:/sbin TWOFLY_MAC_SUPPORT="$sup" TWOFLY_MAC_LOGS="$lg" /bin/bash "$here/gameslocation.sh" start; }
 serve() {  # what TwoFly.sh does: where are the games, then the helper next to TwoFly.exe
     local g
     rm -f "$sup/gamesmac/alive" "$loc/status.txt"
     cp "$here/gamesmac.sh" "$here/gameslocation.sh" "$sup/gamesmac/"
-    g="$(env -i HOME="$h" PATH=/usr/bin:/bin:/usr/sbin:/sbin TWOFLY_MAC_SUPPORT="$sup" TWOFLY_MAC_LOGS="$lg" /bin/bash "$here/gameslocation.sh" start)"
+    g="$(start 2>>"$ev/commands.log")"
     links "${g:-${1:-$old}}"
     sleep 100000 &
     owner=$!
@@ -168,8 +171,11 @@ as_was() {  # as_was [new folder]: nothing changed, nothing was made
 }
 no_rests() { [ -z "$(find "$h/Games" "$@" \( -name '.*twofly*' -o -name '*.new' \) 2>/dev/null)" ]; }
 links_to() {  # every link, the choice and the helper's own idea of it
-    [ "$(readlink "$sup/prefix/drive_c/TwoFly/Games")" = "$1/Games" ] && [ "$(readlink "$sup/prefix/drive_c/TwoFly/GamesMac")" = "$1/GamesMac" ] &&
-        [ "$(readlink "$sup/prefix-mach9/drive_c/TwoFly/Games")" = "$1/Games" ] && [ "$(cat "$sup/gamesmac/games")" = "$1/Games" ] &&
+    local p
+    for p in prefix prefix-twofly; do
+        [ "$(readlink "$sup/$p/drive_c/TwoFly/Games")" = "$1/Games" ] && [ "$(readlink "$sup/$p/drive_c/TwoFly/GamesMac")" = "$1/GamesMac" ] || return 1
+    done
+    [ "$(readlink "$sup/prefix-mach9/drive_c/TwoFly/Games")" = "$1/Games" ] && [ "$(cat "$sup/gamesmac/games")" = "$1/Games" ] &&
         grep -qxF "path=$1" "$sup/games-location"
 }
 whole() {  # whole <old games> <new games>: every game complete, under its own name, in at least one of the two
@@ -509,6 +515,102 @@ case_names() {
     check "...nothing moved, nothing overwritten" eval 'as_was && [ "$(cat "$vol/TwoFly/Games/CoD4 MW Online/new.txt")" = mine ] && [ "$(find "$vol/TwoFly" -type f | wc -l | tr -d " ")" = 1 ]'
     detach "$vol"
 }
+in_use() {  # where TwoFly looks at its next start (the choice, else the old place) is every game, whole and under its own name
+    local g
+    g="$(sed -n 's/^path=//p' "$sup/games-location" 2>/dev/null)"
+    where="${g:-${old%/Games}}"
+    only_games <"$t/was.games" >"$t/a"
+    if [ -n "$g" ]; then tree "$g/Games"; else tree "$old"; fi | only_games >"$t/b"
+    same "$t/a" "$t/b"
+}
+shut() {  # what this Mac does not take any more: the state of the move, the choice, or anything new in the support folder
+    case "$1" in state) mkdir "$loc/move/job.new" ;; choice) mkdir "$sup/games-location.new" ;; support) chmod 555 "$sup" ;; esac
+}
+opened() { chmod 755 "$sup"; rmdir "$sup/games-location.new" "$loc/move/job.new" 2>/dev/null; return 0; }
+says() { local i=0; until st error | grep -q "$1"; do i=$((i + 1)); [ "$i" -lt "${2:-150}" ] || return 1; sleep 0.2; done; }
+new_place() {  # new_place <same|disk> <name>: the folder to pick is $to, the location that comes from it $x
+    if [ "$1" = disk ]; then to="$vol/$2" x="$vol/$2/TwoFly"; mkdir -p "$to"; printf x >"$to/x"; else to="$h/New" x="$h/New"; mkdir -p "$to"; fi
+}
+case_unwritable() {
+    local how what step to x n
+    disk APFS "Write Disk" 500
+    for how in same disk; do
+        for what in state choice support; do
+            case="$how, no write: $what"
+            home "shut-$how-$what"; before; serve; new_place "$how" "$what"
+            pick "$to"; hold "$([ "$what" = state ] && echo ready || echo commit)"; move; held
+            shut "$what"; release; moved 60
+            check "$how: the $what cannot be written: $(st error)" says 'so nothing was moved\.$' 5
+            check "...every game and app is in the old place under its own name, nothing in the new one" as_was "$x/Games"
+            opened
+            check "...it can be written again: the same move works" eval 'go "$to" && all_moved "$x" && links_to "$x" && no_rests "$to"'
+            close; { echo "== $case"; cat "$lg/gamesmac.log"; } >>"$ev/helper-logs.txt"; rm -rf "$h" "${vol:?}/$what"
+        done
+        # TwoFly was killed when the names were done, and the choice cannot be written at the next start (gameslocation.sh start)
+        case="$how, no write at the start"
+        home "start-$how"; before; serve; new_place "$how" start
+        pick "$to"; hold commit; move; held; killed; shut choice
+        check "$how: killed after the new names, no choice possible at the next start: that start looks in the old place" test -z "$(start 2>>"$ev/commands.log")"
+        check "...and there they are, whole" in_use
+        serve; until_state ready 60
+        check "...SETTINGS says why: $(st error)" says 'so nothing was moved\.$' 5
+        check "...and all is as it was" as_was "$x/Games"
+        opened; check "...it can be written again: the same move works" eval 'go "$to" && all_moved "$x" && links_to "$x"'
+        close; { echo "== $case"; cat "$lg/gamesmac.log"; } >>"$ev/helper-logs.txt"; rm -rf "$h" "$vol/start"
+        home "start2-$how"; before; serve; new_place "$how" start2
+        pick "$to"; hold commit; move; held; killed; shut choice
+        start >>"$ev/commands.log" 2>&1; opened; serve
+        check "$how: ...writable again right after that: the move goes on by itself" eval 'until_state ready 60 && all_moved "$x" && links_to "$x" && no_rests "$to"'
+        close; { echo "== $case 2"; cat "$lg/gamesmac.log"; } >>"$ev/helper-logs.txt"; rm -rf "$h" "$vol/start2"
+        # The names cannot go back either
+        case="$how, no way back"
+        home "stuck-$how"; before; serve; new_place "$how" stuck
+        pick "$to"; hold commit; move; held; shut choice
+        if [ "$how" = disk ]; then chmod 555 "$x/Games"; else chmod 555 "$old"; fi
+        release
+        check "$how: the names cannot go back either: said so" says 'stopped halfway: some of your games are in .* now\. Open TwoFly again, then it goes on\.$'
+        note "      $(st error)"
+        sleep 12
+        check "...the job stays, also after some more tries, and every game is whole in one of the two" eval '[ "$(sed -n "s/^state=//p" "$loc/move/job")" = commit ] && whole "$old" "$x/Games"'
+        note "      $where"
+        mkdir -p "$h/Other"; pick "$h/Other"; ask move "to=$(st to)"
+        check "...another folder has to wait: $(says 'An earlier move' 100; st error)" eval 'says "^An earlier move, to .*, is not finished" 5 && grep -qxF "to=$x" "$loc/move/job"'
+        close; opened; chmod 755 "$old" "$x/Games"
+        serve
+        check "...the next start goes on and finishes" eval 'until_state ready 60 && all_moved "$x" && links_to "$x" && no_rests "$to" && [ ! -d "$loc/move" ]'
+        close; { echo "== $case"; cat "$lg/gamesmac.log"; } >>"$ev/helper-logs.txt"; rm -rf "$h" "$vol/stuck"
+        case="$how, killed on the way back"
+        home "back-$how"; before; serve; new_place "$how" back
+        pick "$to"; shut choice; hold back; move; held; killed
+        check "$how: killed while the names go back: every game is whole in one of the two" whole "$old" "$x/Games"
+        note "      $where"
+        opened; serve
+        check "...the next start goes on and finishes" eval 'until_state ready 60 && all_moved "$x" && links_to "$x" && no_rests "$to"'
+        close; { echo "== $case"; cat "$lg/gamesmac.log"; } >>"$ev/helper-logs.txt"; rm -rf "$h" "$vol/back"
+    done
+    detach "$vol"
+    # A disk that is really full: that of the support folder
+    for step in ready named commit chosen; do
+        case="full at $step"
+        disk APFS "Support $step" 60
+        home "full-$step"; mv "$sup" "$vol/sup"; sup="$vol/sup" loc="$vol/sup/prereqs/location"
+        before; serve; new_place same full
+        pick "$to"; hold "$step"; move; held
+        for n in 1048576 4096 512; do dd if=/dev/zero of="$vol/filler.$n" bs="$n" 2>/dev/null; done
+        note "      $(df -k "$vol" | tail -1)"
+        release
+        for n in $(seq 1 100); do ps -p "$(cat "$loc/mover.pid")" >/dev/null 2>&1 || break; sleep 0.2; done
+        sleep 9
+        check "the disk of the support folder is full at $step: every game is whole where TwoFly looks" in_use
+        note "      that is $where; $(st state) $(st error)"
+        rm -f "$vol"/filler.*
+        close; serve; until_state ready 60
+        check "...with room again: all in one place, and that is where every link goes" eval '{ all_moved "$x" && links_to "$x"; } || as_was "$x/Games"'
+        note "      $([ -e "$x/Games" ] && echo "in the new place" || echo "in the old place")"
+        close; { echo "== $case"; cat "$lg/gamesmac.log"; } >>"$ev/helper-logs.txt"; rm -rf "$h"
+        detach "$vol"
+    done
+}
 case_open() {
     home open; before; serve
     # a program that looks like a game under Wine: a file of the game open, and its name in the process list
@@ -576,6 +678,7 @@ run "a disk that is pulled out" case_unplug
 run "folders that cannot be used" case_refused
 run "the shared folder" case_shared
 run "names that are there already" case_names
+run "a Mac that does not take what TwoFly writes" case_unwritable
 run "a game that is open" case_open
 run "no games yet" case_none
 run "the folder window" case_window

@@ -17,7 +17,8 @@
 #   ~/Library/Application Support/TwoFly/prereqs-twofly.state   what was in the prefix before TwoFly, and what TwoFly installed
 #   C:\TwoFly\GamesMac  ->  GamesMac next to the games folder   Mac packages of Windows games (a symlink)
 # TwoFly.app up to 0.6.3 brought an x86_64 Wine for Rosetta 2, with the prefix ~/Library/Application Support/TwoFly/prefix. That
-# one is not used, changed or deleted here (the MAC tab says how big it is); only its games folder is taken over.
+# one is not used or deleted here (the MAC tab says how big it is); its games folder is taken over, and its links to the games
+# follow when the player picks another folder on SETTINGS, so that the older app still finds them.
 # The MAC tab in TwoFly.exe (TWOFLY_MAC=1) shows what is there; Resources/mac/macprereqs.sh does the work, through
 # a watcher this script runs next to TwoFly.exe (requests and status in <support>/prereqs, see macos/README.md).
 # GamesMac (macos/README.md): a package in GamesMac says on which Wine runtime a game in Games runs on this Mac. TwoFly.exe
@@ -402,7 +403,7 @@ else
     fi
     if [ -z "$games_shared" ]; then
         games="$HOME/Games/TwoFly"
-        # The folder of the start before stays while it is there: a player who had Games next to the old TwoFly.dmg.
+        # The folder of the start before stays while it is there: a player who had Games next to an older TwoFly.
         before="$(readlink "$dest/Games" 2>/dev/null)"
         if [ -n "$before" ] && [ "$before" != "$games" ] && [ -d "$before" ]; then
             games="$before"

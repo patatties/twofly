@@ -20,6 +20,9 @@
 #   delete  the old files go, each game in one step out of sight first. Not when they were in a shared folder.
 # <location>/move/job says which of the three it is, so a crash or a power cut goes on there. Nothing is ever overwritten, and
 # only what TwoFly.exe asks for (the games on GAMES) and the Mac apps of those games move.
+# When this Mac does not take what TwoFly writes (its disk is full): no step without its state in the job, so nothing gets a new name
+# without "commit" and nothing is deleted without "delete". The choice is the turning point. While it cannot be written the names go
+# back, and when that fails too the job stays, so that the next start goes on. Once it is written there is only on.
 #
 # Tests (TWOFLY_TESTMODE=1), files in <location>: test-pick (the folder instead of the window; none = cancel), test-sha (another program
 # for the SHA-256) and test-hold (the
@@ -45,7 +48,7 @@ mkdir -p "$loc/requests" "$logs" 2>/dev/null
 loc_say() { printf '%s location: %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >>"$logs/gamesmac.log"; }
 loc_value() { [ -f "$1" ] && sed -n "s/^$2=//p" "$1" | head -n 1; }
 loc_low() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
-loc_write() { cat >"$1.new" && mv -f "$1.new" "$1"; }  # in one step
+loc_write() { cat >"$1.new" && mv -f "$1.new" "$1" || { rm -f "$1.new"; return 1; }; }  # in one step, or 1 and what was there stays
 loc_gb() { awk -v b="$1" 'BEGIN { if (b >= 1073741824) printf "%.1f GB", int(b / 107374182.4 + 0.99) / 10; else printf "%d MB", (b + 1048575) / 1048576 }'; }
 loc_short() {  # as the player knows it
     case "$1" in
@@ -110,6 +113,11 @@ loc_synced() {  # a real path in a folder that is uploaded somewhere
     done
     [ "$(osascript -l JavaScript -e 'ObjC.import("Foundation"); function run(a) { return $.NSFileManager.defaultManager.isUbiquitousItemAtURL($.NSURL.fileURLWithPath(a[0])) ? "yes" : "no" }' "$(loc_near "$1")" 2>/dev/null)" = yes ]
 }
+loc_own() {  # this Mac does not take what TwoFly writes in its own folder: why
+    local free
+    free="$(loc_free "$support")"
+    if [ "${free:-0}" -lt 10485760 ]; then printf 'The disk of this Mac is full'; else printf 'TwoFly cannot write in its own folder on this Mac'; fi
+}
 loc_why() {  # what macOS said -> a line for the player
     case "$1" in
         *"Operation not permitted"*) printf 'macOS does not let TwoFly use that folder. Allow TwoFly in System Settings > Privacy & Security > Files & Folders, or pick another one.' ;;
@@ -131,7 +139,7 @@ loc_list() {
         [ -z "$(find . \( ! -type f ! -type d ! -type l \) -o -name $'*\t*' -o -name $'*\n*' 2>&1)" ] || exit 1
         { find . -type d -exec stat -f 'd%t0%t0%t%N' {} + && find . -type f -exec stat -f 'f%t%z%t%Fm%t%N' {} + &&
             find . -type l -exec stat -f 'l%t0%t0%t%N%t%Y' {} +; } | iconv -f UTF-8-MAC -t UTF-8 | LC_ALL=C sort -t "$(printf '\t')" -k 4
-        [ "${PIPESTATUS[0]}${PIPESTATUS[1]}" = 00 ]
+        [ "${PIPESTATUS[0]}${PIPESTATUS[1]}${PIPESTATUS[2]}" = 000 ]
     )
 }
 loc_untimed() { cut -f 1,2,4- "$1"; }  # another disk rounds the times
@@ -343,6 +351,8 @@ loc_look() {
         printf 'keep=%s\nplain=%s\ngames=%s\nbytes=%s\nneed=%s\nfree=%s\nmade=%s\n' "$keep" \
             "$(loc_plain "$opts")" "$games_n" "$bytes" "$need" "$([ "$need" -gt 0 ] && printf '%s' "$free")" "$made"
     } >"$plan/job"
+    # A game that is missing in the plan would stay behind
+    [ "$(grep -c '' "$plan/items")" = "$n" ] && [ "$(loc_value "$plan/job" made)" = "$made" ] || loc_no "$(loc_own). Make some room first."
 }
 # A disk that has no place for what only macOS keeps with a file: then cp leaves that out (it would write "._" files).
 loc_plain() { case "$1" in apfs* | hfs*) ;; *) printf yes ;; esac; }
@@ -350,7 +360,14 @@ loc_plain() { case "$1" in apfs* | hfs*) ;; *) printf yes ;; esac; }
 # --- The move --------------------------------------------------------------------------------------------------------------
 
 loc_job() { loc_value "$loc/move/job" "$1"; }
-loc_set() { sed "s/^state=.*/state=$1/" "$loc/move/job" | loc_write "$loc/move/job"; sync; }
+loc_set() {  # loc_set <copy|commit|delete>: the step that comes now is on the disk. 1: it is not, and the job is as it was
+    local job
+    [ "$(loc_job state)" = "$1" ] && return 0
+    job="$(sed "s/^state=.*/state=$1/" "$loc/move/job")" && printf '%s\n' "$job" | loc_write "$loc/move/job" && [ "$(loc_job state)" = "$1" ] && sync
+}
+loc_order() {  # loc_order <0|1>: the things of this move, an exe first (0) or last (1)
+    awk -F '\t' -v exe="$1" '{ print (tolower($4) ~ /\.exe$/ ? exe : 1 - exe) "\t" $0 }' "$loc/move/items" | sort -s -n -k 1,1 | cut -f 2-
+}
 loc_src() { if [ "$1" = games ]; then printf '%s/%s' "$old" "$2"; else printf '%s/GamesMac/%s' "$(dirname "$old")" "$2"; fi; }
 loc_dst() { if [ "$1" = games ]; then printf '%s/Games/%s' "$to" "$2"; else printf '%s/GamesMac/%s' "$to" "$2"; fi; }
 loc_tmp() { printf '%s/.%s.%s' "$(dirname "$1")" "$(basename "$1")" "$2"; }
@@ -495,29 +512,31 @@ loc_away() {  # a disk went away: loc_tick goes on when it is back
     loc_state ready "error=The disk is gone, so your games did not move. TwoFly goes on when it is back."
 }
 
-loc_link() {  # in one step, and only a link: a real folder there is left alone
+loc_link() {  # in one step, and only a link: a real folder there is left alone. 1: it goes where it went
     [ -L "$2" ] || return 0
-    { ln -s "$1" "$2.new" && mv -fh "$2.new" "$2"; } 2>/dev/null || { rm -f "$2.new"; ln -sfn "$1" "$2"; }
+    rm -f "$2.new"
+    { ln -s "$1" "$2.new" && mv -fh "$2.new" "$2"; } 2>/dev/null
+    [ "$(readlink "$2")" = "$1" ] || { rm -f "$2.new"; return 1; }
 }
-loc_use() {  # from now on the games are in $to
-    local p
-    printf 'path=%s\nvolume=%s\n' "$to" "$(loc_job volume)" | loc_write "$loc_choice" || return 1
-    loc_step chosen
-    printf '%s\n' "$to/Games" | loc_write "$bridge/games"
+loc_chosen() { [ "$(loc_value "$loc_choice" path)" = "$to" ]; }  # the choice says $to: from now on the games are there
+loc_use() {  # what else says where the games are follows the choice: the helper, and the links in the Wine prefixes. 1: not all of it
+    local p r=0
+    printf '%s\n' "$to/Games" | loc_write "$bridge/games" || r=1
     for p in "$support"/prefix "$support"/prefix-*; do
-        loc_link "$to/Games" "$p/drive_c/TwoFly/Games"
-        loc_link "$to/GamesMac" "$p/drive_c/TwoFly/GamesMac"
+        loc_link "$to/Games" "$p/drive_c/TwoFly/Games" || r=1
+        loc_link "$to/GamesMac" "$p/drive_c/TwoFly/GamesMac" || r=1
     done
     games="$to/Games"
+    return "$r"
 }
 
 # loc_names <forward|back>: the copies get their names, or on the same disk the folders their new place; an exe last. Which ones are
-# done can be seen: the thing it comes from is not there any more.
+# done can be seen: the thing it comes from is not there any more. 1: not all of them.
 loc_names() {
-    local n how kind name size title from dst
+    local n how kind name size title from dst seen=0 left=""
     [ "$1" = forward ] && { mkdir -p "$to/Games" 2>/dev/null || return 1; }
-    awk -F '\t' '{ print (tolower($4) ~ /\.exe$/ ? 1 : 0) "\t" $0 }' "$loc/move/items" | sort -s -n -k 1,1 | cut -f 2- >"$loc/move/order"
     while IFS=$'\t' read -r n how kind name size title <&3; do
+        seen=$((seen + 1))
         dst="$(loc_dst "$kind" "$name")"
         if [ "$how" = rename ]; then from="$(loc_src "$kind" "$name")"; elif [ "$how" = copy ]; then from="$(loc_tmp "$dst" twofly-move)"; else continue; fi
         if [ "$1" = forward ]; then
@@ -525,25 +544,40 @@ loc_names() {
             { [ -e "$dst" ] || [ -L "$dst" ]; } && { loc_error="$name is in that folder already. Move it away first."; return 1; }
             { mkdir -p "$(dirname "$dst")" && mv "$from" "$dst"; } 2>>"$logs/gamesmac.log" || return 1
             loc_step named
-        elif [ ! -e "$from" ] && [ -e "$dst" ]; then mv "$dst" "$from" 2>>"$logs/gamesmac.log"; fi
-    done 3<"$loc/move/order"
+        elif [ ! -e "$from" ] && [ -e "$dst" ]; then
+            mv "$dst" "$from" 2>>"$logs/gamesmac.log" || left=1
+            loc_step back
+        fi
+    done 3< <(loc_order 1)
+    [ "$seen" = "$(grep -c '' "$loc/move/items")" ] && [ -z "$left" ] || return 1
+    [ "$1" = forward ] || loc_present  # what is on a disk that is away did not go back
 }
+# loc_commit: 0 the games are in $to now. 1 nothing has changed, every name is as it was. 2 halfway: the job has to stay, the next try or
+# start goes on from there. 1 and 2: why is in loc_error (or nothing: $to cannot be written).
 loc_commit() {
-    loc_set commit
-    if ! loc_names forward; then
-        loc_names back
-        loc_set copy
-        return 1
+    if ! loc_chosen; then
+        loc_set commit || { loc_error="$(loc_own), so nothing was moved."; return 1; }
+        if loc_names forward; then
+            loc_step commit
+            printf 'path=%s\nvolume=%s\n' "$to" "$(loc_job volume)" | loc_write "$loc_choice"
+            loc_chosen || loc_error="$(loc_own), so nothing was moved."
+        fi
+        if ! loc_chosen; then
+            loc_say "the switch to $to does not work, the names go back: ${loc_error:-no access there}"
+            if loc_names back; then loc_set copy; return 1; fi
+            loc_error="The move stopped halfway: some of your games are in $(loc_short "$to") now. Open TwoFly again, then it goes on."
+            return 2
+        fi
     fi
-    loc_step commit
-    loc_use || return 1
-    loc_set delete
+    loc_step chosen
+    loc_use && loc_set delete && return 0
+    loc_error="$(loc_own). Your games are in $(loc_short "$to") now. Open TwoFly again, then it does the rest."
+    return 2
 }
 
 loc_delete() {  # loc_delete <go on after a break: then everything is read once more>
     local n how kind name size title src dst going m="$loc/move" ok
     [ -n "$(loc_job keep)" ] && return 0
-    awk -F '\t' '{ print (tolower($4) ~ /\.exe$/ ? 0 : 1) "\t" $0 }' "$m/items" | sort -s -n -k 1,1 | cut -f 2- >"$m/order"
     while IFS=$'\t' read -r n how kind name size title <&3; do
         [ "$how" = rename ] && continue
         src="$(loc_src "$kind" "$name")" dst="$(loc_dst "$kind" "$name")"
@@ -558,7 +592,7 @@ loc_delete() {  # loc_delete <go on after a break: then everything is read once 
             loc_step deleting
             loc_drop "$going"
         fi
-    done 3<"$m/order"
+    done 3< <(loc_order 0)
 }
 loc_tidy() {  # the old folders, only when nothing of the player is in them
     local d left
@@ -634,18 +668,25 @@ loc_move() {
                 fi
                 printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$n" "$how" "$kind" "$name" "$size" "$title" >>"$m/fresh"
             done 4<"$m/items"
-            mv -f "$m/fresh" "$m/items"
+            # The same list with other sizes: a full disk cuts it off, and what is not in it would stay behind
+            if ! { [ "$(cut -f 1-4,6 "$m/fresh")" = "$(cut -f 1-4,6 "$m/items")" ] && mv -f "$m/fresh" "$m/items"; }; then loc_end "$(loc_own), so nothing was moved."; return; fi
             [ -n "$changed" ] || break
         done
+    elif [ "$state" = commit ]; then  # (time may have passed: a disk was away)
+        loc_closed || { loc_state ready; return; }
+    fi
+    if [ "$state" != delete ]; then
         loc_error=""
-        if ! loc_commit; then
+        loc_commit
+        r=$?
+        if [ "$r" != 0 ]; then
             loc_present || { loc_away; return; }
-            loc_end "${loc_error:-TwoFly cannot write there. Pick another folder.}"
+            if [ "$r" = 1 ]; then loc_end "${loc_error:-TwoFly cannot write there. Pick another folder.}"; return; fi
+            loc_say "halfway: $loc_error"
+            loc_state ready "error=$loc_error"
             return
         fi
         loc_say "the games are in $to now"
-    elif [ "$state" = commit ]; then
-        loc_commit || { loc_present || { loc_away; return; }; loc_end "${loc_error:-TwoFly cannot write there. Pick another folder.}"; return; }
     fi
     loc_state moving "to=$(loc_short "$to")" percent=99 "game=Cleaning up..." cancel=no
     loc_delete "$again"
@@ -664,6 +705,7 @@ loc_move() {
 
 loc_run() { /bin/bash "$loc_self" "$1" </dev/null >/dev/null 2>>"$logs/gamesmac.log" & loc_pid=$!; }
 loc_moving() { grep -qs '^state=moving' "$loc/state"; }
+loc_between() { loc_moving || [ "$(loc_job state)" = commit ]; }  # the games are, or can be, in two places: no Mac app comes now
 
 loc_begin() {  # when the helper starts: nothing of an earlier TwoFly is asked any more
     rm -f "$loc"/requests/* "$loc/cancel" "$loc/stop" "$loc/ask"
@@ -679,8 +721,12 @@ loc_tick() {
     export TWOFLY_GAMESMAC_GAMES="$games"  # for "handle" and "app"
     if [ -n "$loc_pid" ] && ! kill -0 "$loc_pid" 2>/dev/null; then
         loc_pid=""
-        grep -qs '^state=picking\|^state=moving' "$loc/state" && loc_state ready
+        if grep -qs '^state=picking' "$loc/state" || { [ -f "$loc/move/job" ] && loc_moving; }; then loc_state ready; fi
         rm -f "$loc/cancel"
+    fi
+    if [ -z "$loc_pid" ] && [ ! -f "$loc/move/job" ]; then  # over, but it could not say so: a full disk
+        if loc_moving; then loc_state ready "error=The move stopped: $(loc_own). Your games are in $(loc_short "$(loc_shown)")."
+        elif grep -qs '^state=picking' "$loc/state"; then loc_state ready; fi
     fi
     for req in "$loc"/requests/*.req; do
         [ -f "$req" ] || continue
@@ -691,9 +737,17 @@ loc_tick() {
             pick) [ -z "$loc_pid" ] && { mv -f "$req" "$loc/ask"; loc_state picking; loc_run pick; } ;;
             move)
                 if [ -z "$loc_pid" ] && [ -f "$loc/plan/job" ] && [ "$(loc_value "$req" to)" = "$(loc_value "$loc/state" to)" ]; then
-                    if [ -d "$loc/move" ]; then  # an older one that waited for its disk: the player wants something else now
-                        loc_say "the move to $(loc_job to) that was not finished is dropped"
-                        case "$(loc_job state)" in copy) to="$(loc_job to)" old="$(loc_job old)"; loc_undo ;; esac
+                    if [ -d "$loc/move" ]; then  # an older one that waited, for its disk for example: the player wants something else now
+                        to="$(loc_job to)" old="$(loc_job old)"
+                        if [ "$(loc_job state)" = commit ] && loc_present && { loc_chosen || ! loc_names back; }; then
+                            loc_say "the move to $to is halfway and cannot go back: it stays"
+                            rm -rf "$loc/plan"
+                            loc_state ready "error=An earlier move, to $(loc_short "$to"), is not finished. Open TwoFly again, then it goes on."
+                            rm -f "$req"
+                            continue
+                        fi
+                        loc_say "the move to $to that was not finished is dropped"
+                        case "$(loc_job state)" in copy | commit) loc_chosen || loc_undo ;; esac
                         rm -rf "$loc/move"
                     fi
                     mv "$loc/plan" "$loc/move"
@@ -744,7 +798,7 @@ loc_start() {
     if [ "$(loc_job state)" = commit ] && [ "$i" -lt 150 ] && loc_present; then
         to="$(loc_job to)" old="$(loc_job old)"
         loc_say "going on: the switch to $to"
-        loc_commit
+        loc_commit || loc_say "not yet: ${loc_error:-no access there}"  # the helper tries again, and tells the player
     fi
     v="$(loc_value "$loc_choice" path)"
     [ -n "$v" ] || return 0
