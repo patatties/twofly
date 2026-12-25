@@ -461,7 +461,10 @@ handle() {
 
 # --- The Mac app that goes with a game ---------------------------------------------------------------------------------
 # One line per game: id in the app's manifest|repo|asset of its latest release|the game's exe in the games folder
-mac_apps=('call-of-duty-2|patatties/cod2-online|CoD2Online-mac-app.zip|CoD2 Online/CoD2Online.exe')
+mac_apps=(
+    'call-of-duty-2|patatties/cod2-online|CoD2Online-mac-app.zip|CoD2 Online/CoD2Online.exe'
+    'call-of-duty-4|patatties/call-of-duty-4-online|CoD4Online-mac-app.zip|CoD4 MW Online/CoD4 MW 1.7.exe'
+)
 
 # mac_app <line>: the game is there. When no package of it is in GamesMac and this Mac can use its app, the app comes from the
 # game's latest release: checked in a folder of the helper, then moved into GamesMac in one step (TwoFly.exe sees that

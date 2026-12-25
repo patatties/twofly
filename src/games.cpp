@@ -28,7 +28,8 @@ const std::vector<Profile>& Profiles() {
          L"", L"",
          L"Opens the CoD4 launcher: choose SERVERS there, then HOST.",
          L"Call of Duty 4 - Modern Warfare\\logs;Call of Duty 4 - Modern Warfare\\main",
-         L"Call of Duty 4 - Modern Warfare\\mod-version.txt"},
+         L"Call of Duty 4 - Modern Warfare\\mod-version.txt", nullptr, L"Settings", nullptr, nullptr, false, nullptr, 0,
+         false, nullptr, true},
         // CoD2 (#57): the VFS repack is CoD2Online.exe + .bin + .bin.001..., and the launcher updates itself at start
         // and has a production --update-only switch (--no-ui: no window). The exe's file properties carry the
         // launcher version (0.3.x), not the mod version: SelfVersion takes the mod version from mod-version.txt.

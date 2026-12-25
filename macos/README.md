@@ -119,10 +119,11 @@ stays the player's choice. TwoFly's launcher exports the variable for `TwoFly.ex
 
 A game can come with a Mac app or package in a `GamesMac` folder next to `Games`: CoD2 Online has
 `OneDrive/games/GamesMac/Call of Duty 2.app` next to `OneDrive/games/Games/CoD2 Online/` (built by cod2-online, `mac/app`).
+Call of Duty 4 has `Call of Duty 4.app` (built by call-of-duty-4-online), which works in the same way.
 The app starts the game on its own with a double-click; TwoFly reads the same manifest inside it
 (`Contents/Resources/twofly.json`; a plain package folder `GamesMac/<name>/twofly.json` works too). It holds no game files:
 it names the Windows game in `Games` (a path relative to the app), the Wine runtime it runs best on, and its settings.
-CoD2 Online runs on [Mach9](https://github.com/athei/mach9) (an arm64 Wine with FEX and its own Direct3D 9 on Metal, no
+Both run on [Mach9](https://github.com/athei/mach9) (an arm64 Wine with FEX and its own Direct3D 9 on Metal, no
 Rosetta), which is several times faster than the bundled Wine on Apple Silicon. The app and TwoFly share the runtime, its
 prefix and the CD key copy below, so it does not matter which one starts the game first.
 
@@ -141,7 +142,8 @@ prefix and the CD key copy below, so it does not matter which one starts the gam
 - LAN games with Windows players are unchanged: the same game, protocol and ports.
 - **The Mac app comes by itself.** When such a game is in the games folder (also right after a download in TwoFly) and no
   package of it is in `GamesMac`, TwoFly gets its Mac app from the latest public release of that game (CoD2 Online:
-  `CoD2Online-mac-app.zip` of [cod2-online](https://github.com/patatties/cod2-online/releases), about 14 KB) and puts it in
+  `CoD2Online-mac-app.zip` of [cod2-online](https://github.com/patatties/cod2-online/releases), about 14 KB; CoD4:
+  `CoD4Online-mac-app.zip` of [call-of-duty-4-online](https://github.com/patatties/call-of-duty-4-online/releases)) and puts it in
   `GamesMac` next to the games folder: `~/Games/GamesMac` for the usual `~/Games/TwoFly`. The card then changes to
   `Apple Silicon` without a restart, and the app also works with a double-click. This happens only with at least the macOS
   the app names; a package that is already there is never replaced (it updates itself). Without internet, or

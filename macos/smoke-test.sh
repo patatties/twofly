@@ -610,10 +610,11 @@ release('link', [(APP + '/Contents/out', out, 0o120777), (APP + '/Contents/out/e
 release('two', [('Other.app/Contents/Info.plist', PLIST, 0o100644)])
 release('none', [('readme.txt', 'x', 0o100644)], app=False)
 EOF
-    gm_app() {  # gm_app <name> <release folder or URL> [test mode, else 1]: the helper's loop for 2 s with CoD2 in <name>/Games/TwoFly
-        local g="$gm/app-$1" owner
-        mkdir -p "$g/Games/TwoFly/CoD2 Online"
-        : >"$g/Games/TwoFly/CoD2 Online/CoD2Online.exe"
+    # gm_app <name> <release folder or URL> [test mode, else 1] [game exe, else CoD2's]: the helper's loop for 2 s with that game in <name>/Games/TwoFly
+    gm_app() {
+        local g="$gm/app-$1" owner exe="${4:-CoD2 Online/CoD2Online.exe}"
+        mkdir -p "$g/Games/TwoFly/${exe%/*}"
+        : >"$g/Games/TwoFly/$exe"
         sleep 2 &
         owner=$!
         limit 300 env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin TMPDIR="$t" LANG=en_US.UTF-8 TWOFLY_MAC_SUPPORT="$g/support" \
@@ -662,6 +663,10 @@ EOF
     # Not in test mode: the real release, taken when macOS is new enough
     gm_app real "" ""
     check "the real release: the whole app, or nothing and the reason" eval 'gm_placed "$gm/app-real/Games" || gm_nothing real ""'
+    gm_app real4 "" "" "CoD4 MW Online/CoD4 MW 1.7.exe"
+    check "the real release of Call of Duty 4: the same" eval '
+        [ "$(ls -A "$gm/app-real4/Games/GamesMac" 2>/dev/null)" = "Call of Duty 4.app" ] && [ -x "$gm/app-real4/Games/GamesMac/Call of Duty 4.app/Contents/MacOS/Call of Duty 4" ] ||
+            { [ ! -e "$gm/app-real4/Games/GamesMac" ] && grep -q "mac app call-of-duty-4: not placed: Call of Duty 4.app needs arm64 and macOS" "$gm/app-real4/logs/gamesmac.log"; }'
 
     # 6 In TwoFly itself: a release that is not right, then the next start with a good one. gm_gone: the helper of the start
     # before has ended (it takes a second; a start that finds it still there goes on with it, and with what it tried).
