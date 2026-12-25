@@ -330,7 +330,7 @@ try {
         NewCase 'moving'; Put $user $cod2; Put $user $fifa
         $log = Press 'wait@3;FIFA98.exe' ($link + @{ TWOFLY_TEST_MOVE = "change:$dir\new"; TWOFLY_TEST_MOVERATE = '400'; TWOFLY_TEST_MOVECOPY = '1' }) 'delete: '
         Check ($log -match 'delete: Your games are moving\. Wait until that is done' -and -not (Question $log)) 'during a move: refused'
-        NewCase 'downloading'; Mode 'rate=600'
+        NewCase 'downloading'; Mode 'rate=300'
         $from = (Log).Length; $p = StartApp ($link + @{ TWOFLY_TEST_DOWNLOAD = 'get:flatout-2'; TWOFLY_TEST_DELETE = 'wait@8;FlatOut 2 Online.exe' })
         [void](WaitLog 'flatout-2: asked for'); Put $beside @{ 'FlatOut 2 Online.exe' = (Bytes 5000 3) }
         Check ((WaitLog 'delete: ' 30 $from) -and (Log) -match 'delete: FlatOut 2 Online is being downloaded\. Stop that first' -and (Test-Path "$beside\FlatOut 2 Online.exe")) 'during its download: refused'
