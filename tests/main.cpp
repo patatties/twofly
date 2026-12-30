@@ -2,7 +2,6 @@
 //   twofly-tests [--only <part>]... [--all] [--exe <TwoFly.exe>] [--tools <folder>] [--jobs <n>] [--keep] [--list] [--verbose]
 #include "harness.h"
 
-#include <objbase.h>
 #include <timeapi.h>
 
 #include <algorithm>
@@ -29,7 +28,6 @@ double Now() {
 
 int RunCase(const Case& c) {
     timeBeginPeriod(1);
-    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     c.run();
     for (const auto& l : Lines(Read(Opt().root + "\\net.txt")))
         if (Has(l, "OUTSIDE")) Check(false, "nothing outside this PC is asked", l);

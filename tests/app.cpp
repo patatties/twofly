@@ -5,6 +5,8 @@
 #undef RegisterClassExW
 #undef CreateProcessW
 
+#include <imm.h>
+
 #include "agent.h"
 
 namespace tft {
@@ -70,7 +72,7 @@ int RunApp(HINSTANCE inst) {
         if (m) CloseHandle(m);
         CloseHandle(f);
     }
-    SetThemeAppProperties(0);
+    if (Env(L"TFT_SHOW").empty()) ImmDisableIME((DWORD)-1);  // one window less
     // No Steam: as if its worker runs already, and has ended by the time that TwoFly closes.
     if (Env(L"TFT_STEAM").empty()) g_steamProc = CreateEventW(nullptr, TRUE, TRUE, nullptr);
     return TwoFlyMain(inst, nullptr, GetCommandLineW(), SW_SHOWNOACTIVATE);

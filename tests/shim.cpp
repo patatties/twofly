@@ -110,9 +110,11 @@ BOOL NextProcess(HANDLE snap, LPPROCESSENTRY32W pe) {
 BOOL FirstProcess(HANDLE snap, LPPROCESSENTRY32W pe) { return ::Process32FirstW(snap, pe) && (Ours(pe->th32ProcessID) || NextProcess(snap, pe)); }
 
 HWND Create(DWORD ex, LPCWSTR cls, LPCWSTR name, DWORD style, int x, int y, int w, int h, HWND parent, HMENU menu, HINSTANCE inst, LPVOID p) {
-    static const bool controls = Var(L"TFT_CONTROLS") == L"1";
+    static const bool really = Var(L"TFT_SHOW") == L"1", controls = really || Var(L"TFT_CONTROLS") == L"1";
     wchar_t of[32] = L"";
     if (!controls && (style & WS_CHILD) && GetClassNameW(parent, of, 32) && !wcscmp(of, L"TwoFlyV2")) return nullptr;
+    // A window that only takes messages costs half: where nobody looks, TwoFly has one of those.
+    if (!parent && !really) parent = HWND_MESSAGE;
     return ::CreateWindowExW(ex, cls, name, style, x, y, w, h, parent, menu, inst, p);
 }
 

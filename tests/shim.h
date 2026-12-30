@@ -39,7 +39,7 @@ BOOL NextProcess(HANDLE snap, LPPROCESSENTRY32W pe);
 
 ATOM Register(const WNDCLASSEXW* wc);  // the main window also listens to the tests (agent.h)
 BOOL Show(HWND h, int how);
-// A control costs 10 to 50 ms on some PCs, and TwoFly makes 20 on its main window for HOST and SETTINGS. They are left out,
+// Making a window can cost 10 to 50 ms, one after the other for the whole PC, and TwoFly has 20 controls for HOST and SETTINGS. They are left out,
 // unless a test needs them (TFT_CONTROLS=1); the buttons that TwoFly draws itself, and the questions, are there.
 HWND Create(DWORD ex, LPCWSTR cls, LPCWSTR name, DWORD style, int x, int y, int w, int h, HWND parent, HMENU menu, HINSTANCE inst, LPVOID p);
 

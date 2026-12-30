@@ -467,20 +467,13 @@ HANDLE Spawn(const S& exe, const S& cmd, const Env& env, const S& dir, DWORD* pi
 }
 
 HWND Find(DWORD pid, const wchar_t* cls) {
-    struct Look {
-        DWORD pid;
-        const wchar_t* cls;
-        HWND found;
-    } look{pid, cls, nullptr};
-    EnumWindows([](HWND h, LPARAM p) CALLBACK -> BOOL {
-        auto& l = *(Look*)p;
-        DWORD id = 0;
-        wchar_t c[64];
-        GetWindowThreadProcessId(h, &id);
-        if (id == l.pid && GetClassNameW(h, c, 64) && !wcscmp(c, l.cls)) l.found = h;
-        return !l.found;
-    }, (LPARAM)&look);
-    return look.found;
+    for (HWND top : {HWND_MESSAGE, (HWND) nullptr})
+        for (HWND h = nullptr; (h = FindWindowExW(top, h, cls, nullptr));) {
+            DWORD id = 0;
+            GetWindowThreadProcessId(h, &id);
+            if (id == pid) return h;
+        }
+    return nullptr;
 }
 
 Lab::Lab(const S& name) {
