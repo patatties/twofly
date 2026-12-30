@@ -4784,7 +4784,7 @@ void DoAction(const Hit& h, bool dbl) {
     InvalidateRect(g_wnd, nullptr, FALSE);
 }
 
-// The trash cans on the screen, for tools\\test-delete.ps1: the exe and where it is.
+// The trash cans on the screen, for the tests: the exe and where it is.
 std::string TrashDump() {
     std::string dump;
     for (const auto& h : g_hits)
@@ -4853,11 +4853,11 @@ void SaveScreenshot(const std::wstring& path, HWND dialog = nullptr) {
         if (!note.empty()) list += "reminder|" + note + "\n";
         util::WriteFile(path + L".txt", list);
     }
-    if (g_screen == kSettings && !dialog && Env(L"TWOFLY_TESTMODE") == L"1") {  // for tools\\test-location.ps1
+    if (g_screen == kSettings && !dialog && Env(L"TWOFLY_TESTMODE") == L"1") {  // for the tests
         const LocationLook l = LocationNow();
         util::WriteFile(path + L".txt", util::N(L"location|" + l.path + L"|" + (l.moving ? L"moving " + std::to_wstring(l.percent) : L"") + L"|" + l.message + L"|" + l.rest) + "\n");
     }
-    // the cards as text, for tools\\test-download.ps1 and test-location.ps1
+    // the cards as text, for the tests
     if (g_screen == kGames && !dialog && (download::HasLink() || GetEnvironmentVariableW(L"TWOFLY_TEST_MOVE", nullptr, 0) || GetEnvironmentVariableW(L"TWOFLY_TEST_DELETE", nullptr, 0))) {
         std::string dump;
         for (size_t i = 0; i < g_games.size(); ++i) {

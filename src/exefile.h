@@ -9,7 +9,7 @@
 //   exe, signature, note    what TwoFly 0.5.1 to 0.7.0 make of a signed release when they update themselves: a broken signature
 // Signing changes two fields in the headers and adds the table (and up to 7 zeros before it), nothing else.
 //
-// The files come from anywhere (a half sync, a damaged disk): no offset or size in them is trusted. Tests: tools\test-signing.ps1.
+// The files come from anywhere (a half sync, a damaged disk): no offset or size in them is trusted. Tests: tests\test-update.cpp.
 #include <string>
 
 namespace exefile {

@@ -1,4 +1,4 @@
-// Test of src/exefile.cpp on whole, cut off and damaged files; test-signing.ps1 builds it with AddressSanitizer, which ends it at
+// Test of src/exefile.cpp on whole, cut off and damaged files; tools\test.ps1 -All builds it with AddressSanitizer, which ends it at
 // the first byte read outside a file. usage: exefile-test <signed exe> <the same exe signed with a note in it> <signed exe, note>
 #include "../src/exefile.cpp"
 

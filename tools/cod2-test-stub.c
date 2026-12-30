@@ -1,4 +1,4 @@
-// A stand-in for CoD2Online.exe in background tests of TwoFly's CoD2 card (tools\test-cod2.ps1).
+// A stand-in for CoD2Online.exe in background tests of TwoFly's CoD2 card (tests\test-releases.cpp).
 // It logs its command line and working folder to stub-args.txt next to itself, exits with the number in
 // stub-exit.txt or TWOFLY_TEST_STUBEXIT (default 0) after TWOFLY_TEST_STUBSLEEP milliseconds or when the file TWOFLY_TEST_STUBHOLD is gone, and on exit 0 writes TWOFLY_TEST_STUBVERSION (e.g. 0.2.6) to
 // %TWOFLY_TEST_PROFILE_ROOT%\CoD2-Online\mod-version.txt as the real launcher does on --update-only.

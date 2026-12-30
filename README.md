@@ -349,7 +349,7 @@ makes that file and ends, and the launcher starts it again. Tests: `TwoFly.exe -
 send; `TWOFLY_TEST_GAMESMAC_URL=<folder or URL>` replaces the games' release downloads for `twofly-mac.json`,
 the Mac app (`macos/gamesmac.sh`) and `checksums.txt`; `TWOFLY_GAMESMAC_SHOTS=<path prefix>` (test mode) saves `<prefix>-<state>.bmp` at every step of a run.
 A screenshot on GAMES with `TWOFLY_MAC=1` also writes `bar|<text>`, `card|<name>|mac or windows|v<version>` and
-`status|<the line at the bottom>` lines. `tools\test-gamesmac.ps1` runs all of it on Windows with a fake helper.
+`status|<the line at the bottom>` lines. `tests\test-gamesmac.cpp` does all of it on Windows with a stand-in for the helper.
 On a Mac the launcher also sets `TWOFLY_COD2_SETTINGS` (`r_fullscreen=0 com_maxfps=0`), the CoD2 Online settings string:
 `CoD2Online.exe` applies it to the game at every start (borderless fullscreen window, no frame-rate limit; the resolution
 stays the player's choice), so the settings do not depend on `My Games`. A `card|` line ends with `|wait` when that game cannot
@@ -363,15 +363,31 @@ check, no folder watch), `TWOFLY_TEST_UPDATEGAME=<game id>` (presses UPDATE on t
 `TWOFLY_TEST_PROFILE_ROOT=<folder>` (replaces `Documents\My Games` for the games' profiles) keeps update tests away
 from real profiles.
 
-Tests of CHECK FOR UPDATES: `tools\test-github.ps1` stands in for GitHub's API, release feeds and `releases/latest`
+### Testing
+
+`powershell -ExecutionPolicy Bypass -File tools\test.ps1` builds what changed and runs what a normal change needs, `-All` runs
+everything (also the real `dist\TwoFly.exe`, so `tools\build.ps1` first, and `tools\sign.ps1`), `-Only <part of a name>[,<part>]` a few,
+`-List` shows the names. `-Details` shows every check, `-Keep` leaves the files. It ends with `ALL PASSED` and exit code 0, or not. Two
+cases only run when they are named: `-Only "a file of 5 GB"` and `-Only "a game of 2 GB"`.
+
+It is one native program (`tests\`) that holds the sources of TwoFly. Every case is a process of its own, and they run side by side, on a
+desktop that nobody sees, below normal priority, each in its own folder below `%LOCALAPPDATA%\Temp\twofly-tests` and with its own server on
+127.0.0.1. `tests\shim.h` comes before every TwoFly source: the clock runs 50 times as fast, windows are never shown, and nothing outside
+this PC is asked. `src` itself knows nothing of that. A new check goes into the `tests\test-*.cpp` of its subject: wait for a line in the
+log (`Saw`), for rest (`Idle`) or for the screen (`ShotWhen`), never for a time. Use `SLOW_CASE` for a variant of something that `CASE`
+tests already, and `tests\test-real.cpp` only for what needs the real exe, because a start of that takes seconds.
+
+With `TWOFLY_TESTMODE=1` TwoFly.exe itself reaches nothing but 127.0.0.1 (`net::MayReach`). `TWOFLY_TEST_ONLINE=1` next to it lifts that,
+for the proof of a release with the real GitHub.
+
+CHECK FOR UPDATES (`tests\test-releases.cpp`). For a look by hand `tools\test-github.ps1` stands in for GitHub's API, release feeds and `releases/latest`
 redirects on this PC (answers, delays, the request limits, errors, and a list of what was asked); `TWOFLY_TEST_API=http://127.0.0.1:<port>` with `TWOFLY_TESTMODE=1` makes
 TwoFly ask it. A port where nothing listens is a PC without a connection. UPDATE itself still goes to GitHub.
 `TWOFLY_TEST_CHECKONE=<game id>` presses Check on that card. `TWOFLY_TEST_NOTES=<part of a path|twofly>` opens What's new of that card (or of TwoFly itself), and the screenshot then
 also saves the dialog (`<file.bmp>.dialog.bmp`) and its text (`.dialog.txt`). `TWOFLY_TEST_SIZE=<width>x<height>` sets the
 window size (not below the minimum).
 
-Tests of the private downloads: `tools\test-download.ps1 [-Case <part of a name>] [-Big]` runs its own small server with made-up
-files (`-Big`: also one of 5 GB). Switches, only with `TWOFLY_TESTMODE=1`: `TWOFLY_TEST_LINK=<link>` uses a link without
+The private downloads (`tests\test-download.cpp`). Switches, only with `TWOFLY_TESTMODE=1`: `TWOFLY_TEST_LINK=<link>` uses a link without
 saving it (`http://127.0.0.1:<port>/#<code>` is allowed then), `TWOFLY_TEST_DOWNLOAD=<step>;...` presses the buttons on the
 cards (`get:<id>`, `pause:<id>@<percent>`, `resume:<id>`, `cancel:<id>@<percent>`, `removelink`),
 `TWOFLY_TEST_LINKDIALOG=<link>|open` opens the link dialog, `TWOFLY_TEST_USERPROFILE=<folder>` replaces `%USERPROFILE%` (with only
@@ -379,21 +395,20 @@ cards (`get:<id>`, `pause:<id>@<percent>`, `resume:<id>`, `cancel:<id>@<percent>
 disk says. With a link, a screenshot of GAMES also writes the cards as text (`<file.bmp>.txt`). `tools\cod2-test-stub.c` stands
 in for a game that updates itself (`TWOFLY_TEST_STUBSLEEP=<ms>`, `TWOFLY_TEST_STUBEXIT=<code>`).
 
-Tests of the signature and the note in TwoFly.exe: `tools\test-note.ps1` and `tools\test-signing.ps1` (makes a throwaway
-certificate as a file, and goes from the released 0.7.0 with a link to signed versions). `TWOFLY_TEST_FAILAT=!<step>` with
+The signature and the note in TwoFly.exe: `tests\test-update.cpp`, and `tools\test-sign.ps1` for `tools\sign.ps1` with the real signtool
+(a throwaway certificate as a file, no timestamp; `-All` runs it). `TWOFLY_TEST_FAILAT=!<step>` with
 `TWOFLY_TESTMODE=1` ends TwoFly while it replaces itself (`Step` in `src/update.cpp`), `nolink` takes the route of a disk without
 hard links.
 
-Tests of the Games location: `tools\test-location.ps1 [-Case <part of a name>] [-Shots <folder>] [-Big <exe>]` (made-up games in
-`%TEMP%`; `-Big` also moves a copy of that exe, with times). Switches, only with `TWOFLY_TESTMODE=1`:
+The Games location (`tests\test-location.cpp`). Switches, only with `TWOFLY_TESTMODE=1`:
 `TWOFLY_TEST_MOVE=<step>;...` presses the buttons (`change:<folder>`, `cancel@<percent>`, `rest`, `wait@<seconds>`, on a Mac `pick`),
 `TWOFLY_TEST_ANSWER=yes|yes+|yes-|no` answers the question (`+` ticks the box, `-` clears it), `TWOFLY_TEST_MOVECOPY=1` takes the
 route of another disk, `TWOFLY_TEST_MOVERATE=<KB/s>` makes it slow, `TWOFLY_TEST_MOVEFULL=<bytes>` fills the disk after that much,
 and `TWOFLY_TEST_FAILAT=[!]<step>` fails or ends TwoFly at a step (`Step` in `src/location.cpp`). A screenshot of SETTINGS also
 writes `location|<path>|<moving and percent>|<message>|<link>` as text.
 
-Tests of the red trash can: `tools\test-delete.ps1 [-Case <part of a name>] [-Shots <folder>]` (made-up games in `%TEMP%`; every
-delete is checked against the whole tree before it, and what went to the real Recycle Bin is taken out again). Switches, only
+The red trash can (`tests\test-delete.cpp`: every delete is checked against the whole tree before it, and what went to the real
+Recycle Bin is taken out again). Switches, only
 with `TWOFLY_TESTMODE=1`: `TWOFLY_TEST_DELETE=<step>;...` presses buttons on GAMES (`<part of a path>` the trash can of that card,
 `play:<part>`, `update:<part>`, `wait@<seconds>`), `TWOFLY_TEST_ANSWER=yes|no` answers the question, `TWOFLY_TEST_NOBIN=<n>` lets the
 bin refuse from the n-th file on, `TWOFLY_TEST_DELETEWAIT=<ms>` waits before the first file goes, `TWOFLY_TEST_HOVER=<part of a

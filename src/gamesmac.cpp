@@ -115,7 +115,7 @@ struct Known {
     const char* name;
     const char* prefix;  // the URL starts with this
     const char* arch;    // "" = any
-    bool testOnly;       // only with TWOFLY_TESTMODE=1 (macos/smoke-test.sh, tools\test-gamesmac.ps1)
+    bool testOnly;       // only with TWOFLY_TESTMODE=1 (macos/smoke-test.sh, tests\test-gamesmac.cpp)
 };
 const Known kKnown[] = {
     {"mach9", "https://github.com/athei/mach9/releases/download/", "arm64", false},

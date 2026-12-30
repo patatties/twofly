@@ -56,7 +56,8 @@ bool IsHex64(const std::string& s) {
 namespace {
 bool Testing() {
     wchar_t v[4];
-    return GetEnvironmentVariableW(L"TWOFLY_TESTMODE", v, 4) == 1 && v[0] == L'1';
+    auto on = [&](const wchar_t* name) { return GetEnvironmentVariableW(name, v, 4) == 1 && v[0] == L'1'; };
+    return on(L"TWOFLY_TESTMODE") && !on(L"TWOFLY_TEST_ONLINE");
 }
 }  // namespace
 

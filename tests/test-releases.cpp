@@ -97,6 +97,12 @@ CASE("releases: a full feed, and Check on a card") {
     p.Cards();
     Check(!p.s.Requests("^feed gta2-online 429").empty(), "feed limit: the feed was asked and said 429");
     Check(Rx(p.Cache("gta2-online"), "^0\\.4\\.20\t"), "feed limit: the last known list stays");
+    p.s.Forget();
+    App& b = p.Start({{"TWOFLY_TEST_CHECKONE", "gta2"}});  // the start asks, and then Check on the card does not
+    b.Saw("check .*GTA2");
+    b.Idle();
+    b.Close();
+    Check(p.s.Requests("^feed").size() <= 1, "feed limit: after that nothing is asked for a while");
 }
 CASE("cod2: the card and UPDATE") {
     Pc p("a");

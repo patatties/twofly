@@ -13,7 +13,7 @@
 // means that nothing is deleted. My Games\TwoFly\delete-<pc>.job has what still has to go: after a crash or a power cut the
 // next start, or the next delete, does the rest, but only files with the same size and date, and only while the exe is gone.
 //
-// Tests (TWOFLY_TESTMODE=1), see tools\test-delete.ps1: TWOFLY_TEST_FAILAT=[!]<step> (Step in the .cpp; "!" ends TwoFly
+// Tests (TWOFLY_TESTMODE=1), see tests\test-delete.cpp: TWOFLY_TEST_FAILAT=[!]<step> (Step in the .cpp; "!" ends TwoFly
 // there), TWOFLY_TEST_NOBIN=<n> (the bin refuses, from the n-th file on), TWOFLY_TEST_DELETEWAIT=<ms> (before the first file goes).
 #include <windows.h>
 

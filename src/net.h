@@ -31,7 +31,8 @@ struct Answer {
     uint64_t length = 0;  // Content-Length, 0 = not given
 };
 
-// Tests (TWOFLY_TESTMODE=1) never leave this PC: nothing but 127.0.0.1 can be reached. Every connection in src goes through here.
+// Tests (TWOFLY_TESTMODE=1) never leave this PC: nothing but 127.0.0.1 can be reached, unless TWOFLY_TEST_ONLINE=1 says that it is
+// meant (the proof of a release). Every connection in src goes through here.
 bool MayReach(const std::wstring& host);
 void* Connect(void* session, const std::wstring& host, unsigned short port);  // WinHttpConnect, or nullptr
 void StayLocal(void* request);  // and in a test it does not follow a redirect either

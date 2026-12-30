@@ -19,7 +19,7 @@
 // - One game at a time, over four connections; the others wait.
 //
 // Tests (TWOFLY_TESTMODE=1): TWOFLY_TEST_LINK=<link> is used and not saved (http://127.0.0.1 is allowed),
-// TWOFLY_TEST_FREE=<bytes> and TWOFLY_TEST_FAT32=1 replace what the disk says. See tools\test-download.ps1.
+// TWOFLY_TEST_FREE=<bytes> and TWOFLY_TEST_FAT32=1 replace what the disk says. See tests\test-download.cpp.
 #include <windows.h>
 
 #include <cstdint>

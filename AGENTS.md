@@ -81,7 +81,16 @@
   waarde verzinnen (leeg = de game zegt het niet). Een kolom met `optional` verschijnt pas als een lobby er een waarde
   voor stuurt: zo staan de sleutels klaar die TwoFly in gamesdev-tracker aan SWAT 4 en FlatOut 2 vraagt. Schakelaars
   van een game pas inbouwen als ze in zijn broncode staan, met de versie waarin ze uitkomen (`SwitchVersion`).
-- Testen op de achtergrond: `TWOFLY_TESTMODE=1` (geen focus), `TWOFLY_TAB=games|join|host|settings`,
+- Testen (Peter, 2026-12-30: tests mogen het werk niet ophouden): `powershell -ExecutionPolicy Bypass -File tools\test.ps1`.
+  - Zonder schakelaar: na elke wijziging in `src`. `-Only <deel van een naam>` tijdens het bouwen.
+  - `-All`: één keer per release op de definitieve, ondertekende `dist\TwoFly.exe`, en na een wijziging in verwijderen, verplaatsen, de
+    update, het ondertekenen of de Mac-kant.
+  - Alles blijft op deze pc: geen GitHub, geen venster, geen geluid, geen focus. Faalt er iets, lees dan de uitvoer (elke fout toont zijn
+    logregels) en herhaal niet op goed geluk.
+  - Een nieuwe toets komt in `tests\test-*.cpp`, nooit in een nieuw script dat TwoFly.exe steeds start en met `Start-Sleep` wacht. Zie
+    README, "Testing".
+  - `TWOFLY_TESTMODE=1` houdt ook de echte exe op deze pc. Alleen voor het bewijs van een release met de echte GitHub: `TWOFLY_TEST_ONLINE=1`.
+- Zelf iets bekijken op de achtergrond: `TWOFLY_TESTMODE=1` (geen focus), `TWOFLY_TAB=games|join|host|settings`,
   `TWOFLY_SOURCE=all|steam|lan|internet|favorites`, `TWOFLY_HOSTGAME=<game id>`, `TWOFLY_NOUPDATE=1`,
   `TWOFLY_SCREENSHOT=<bestand.bmp>` met `TWOFLY_SCREENSHOT_SECONDS=<n>` (slaat het venster op en sluit).
   JOIN-game, sortering en filters voor een test: `TWOFLY_JOIN_GAME=<game id|all>`, `TWOFLY_SORT=<kolom>[:d]`,
@@ -113,7 +122,7 @@
   of wijzigen gaat via `FileGate` (`src/main.cpp`), zodat een controle en een update elkaar niet raken. Of pre-releases
   meetellen staat in `games::PreReleases` en moet gelijk zijn aan wat de updater van die game doet (`src/gameupdate.cpp`).
   Release notes zijn onvertrouwde tekst: alleen via `releases::PlainText` in een tekstvak, met een maximum, nooit een link openen.
-  Testen: `tools\test-github.ps1` met `TWOFLY_TEST_API=http://127.0.0.1:<poort>` (zie README).
+  Testen: `tests\test-releases.cpp`; met de hand `tools\test-github.ps1` (zie README).
 - Eigen games van spelers (Peter, 2026-12-12): `Signatures()` in `src/modfolder.cpp` herkent originele mappen (naam en
   grootte bij de scan, SHA-256 op een thread, gecachet in `cache\hashes.txt`); een map is een kaart. INSTALL MOD kan nu
   bij Death Rally en GTA2. INSTALL MOD downloadt alleen modbestanden, nooit gamebestanden, en voert nooit een gedownload
@@ -140,7 +149,7 @@ Alleen de release-agent doet dit (nooit iets starten of testen vanaf `W:`).
      de melding zegt wat te doen. Breng dan geen niet-ondertekende release uit zonder het Peter te vragen.
    - Account, app-registratie en geheim staan buiten dit repo in `C:\DEV\GamesDev\_tools\signing` (README.md daar). Zet hier nooit
      een naam, id of geheim daarvan in, ook niet in release notes.
-   - Test na het ondertekenen, en breng precies die exe uit. Onderteken alleen TwoFly en onze eigen mods, nooit een hele game.
+   - Test na het ondertekenen (`tools\test.ps1 -All`), en breng precies die exe uit. Onderteken alleen TwoFly en onze eigen mods, nooit een hele game.
 5. Manifest: `powershell -ExecutionPolicy Bypass -File tools\make-manifest.ps1` schrijft `dist\twofly-manifest.txt`
    (LF-regeleinden). Is ondertekenen ingericht, dan weigert het script een exe zonder goede handtekening (`-Unsigned` zet dat uit):
    - `version X.Y.Z`
@@ -178,7 +187,7 @@ uitgebrachte exe neer zoals hij is. Alleen als `twofly.ini` niet te schrijven is
 link kwijt. TwoFly 0.5.1 t/m 0.7.0 plakken de notitie nog achter een ondertekende exe; de nieuwe versie haalt hem er bij de start
 zonder herstart weer af (`DropNote` in `src/update.cpp`). Een ondertekende vriendenkopie heeft een andere hash dan het manifest:
 dezelfde versie telt als actueel, en bij een levering door de sync vergelijkt `exefile::SameProgram` het programma zelf. Testen:
-`tools\test-signing.ps1` en `tools\test-note.ps1`.
+`tests\test-update.cpp`, `tests\test-real.cpp` en `tools\test-sign.ps1`.
 
 OneDrive op meerdere pc's (0.4.3, `src/cloud.cpp`): schrijven twee pc's elk een nieuwe versie van hetzelfde bestand
 voordat de sync de andere versie heeft gebracht, dan houdt OneDrive beide en hernoemt de lokale naar
@@ -190,7 +199,7 @@ UPDATE van een game kijkt vlak voor het schrijven opnieuw naar de versie op schi
 een uitgebrachte TwoFly.exe zijn die niet nieuwer is dan de draaiende (`kReleased` in `src/update.cpp` plus
 `cache\twofly-releases.txt` uit de manifests). Al het andere blijft staan en komt in de log, ook een
 ondertekende vriendenkopie. Testen:
-`TWOFLY_TEST_SYNCPENDING=1`, en `%OneDrive%` op een tijdelijke map zetten.
+`tests\test-update.cpp` (`TWOFLY_TEST_SYNCPENDING=1`, en `%OneDrive%` op een tijdelijke map).
 
 ## Elke wijziging: doel, toets en bewijs
 

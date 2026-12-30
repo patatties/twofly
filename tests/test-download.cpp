@@ -498,6 +498,9 @@ CASE("net: nothing but this PC in a test") {
     for (const wchar_t* host : {L"github.com", L"api.github.com", L"127.0.0.1.example.com", L"10.0.0.1", L"localhost", L""}) {
         Check(!net::MayReach(host) && !net::Connect(nullptr, host, 443), "not " + util::N(host));
     }
+    SetEnvironmentVariableW(L"TWOFLY_TEST_ONLINE", L"1");
+    Check(net::MayReach(L"github.com"), "TWOFLY_TEST_ONLINE=1: a release can still be proven with the real GitHub");
+    SetEnvironmentVariableW(L"TWOFLY_TEST_ONLINE", nullptr);
     SetEnvironmentVariableW(L"TWOFLY_TESTMODE", nullptr);
     Check(net::MayReach(L"github.com"), "for a player everything is as it was");
 }

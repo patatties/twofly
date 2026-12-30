@@ -13,7 +13,7 @@
 // closing TwoFly costs at most one file, and the next start goes on. While there are still games in the old place that is
 // scanned too (Folders).
 //
-// Tests (TWOFLY_TESTMODE=1), see tools\test-location.ps1: TWOFLY_TEST_MOVECOPY=1 (as if every folder is on another disk),
+// Tests (TWOFLY_TESTMODE=1), see tests\test-location.cpp: TWOFLY_TEST_MOVECOPY=1 (as if every folder is on another disk),
 // TWOFLY_TEST_MOVERATE=<KB/s>, TWOFLY_TEST_MOVEFULL=<bytes> (then the disk is full), TWOFLY_TEST_FREE=<bytes>,
 // TWOFLY_TEST_FAT32=1, TWOFLY_TEST_FAILAT=[!]<step> (Step in the .cpp; "!" ends TwoFly there).
 #include <windows.h>
