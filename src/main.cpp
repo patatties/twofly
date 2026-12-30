@@ -4220,6 +4220,7 @@ void AfterDelete() {
         g_keptBecause[g_deleting] = r->text;
         g_deleting.clear();
         SayDelete(name + " is not deleted. " + r->text);
+        if (i >= 0 && !g_games[i].checked) ReadVersionsAsync({i});  // that was skipped while the delete had its files
         if (r->state == Result::kNoBin) {
             q.head = title + L" is not deleted.";
             q.lines = {W(r->text), L"You can delete it yourself in its folder."};
