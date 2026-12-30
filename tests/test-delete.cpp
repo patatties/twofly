@@ -516,6 +516,14 @@ CASE("delete: put back after a kill") {
     Check(Count(cards, "^game\\|Death Rally\\|") == 1, "the game was put back meanwhile: it stays", cards);
     p.Gone({}, "nothing is deleted");
 }
+CASE("delete: a file changes after a kill") {
+    Pc p("a");
+    Put(p.user, kRally);
+    p.Start({{"TWOFLY_TEST_DELETE", "DeathRally.exe"}, {"TWOFLY_TEST_FAILAT", "!delete-exe"}}).Ended();
+    Put(p.user + "\\DeathRally.dat", "new");
+    p.Cards();
+    Check(Read(p.user + "\\DeathRally.dat") == "new" && !There(p.user + "\\DeathRally.bin"), "that one stays, the rest goes", p.Log());
+}
 CASE("delete: the offer comes back") {
     Pc p("a");
     Put(p.user, Cod2());

@@ -39,6 +39,13 @@ HANDLE Open(LPCWSTR path, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES sa, D
     static std::wstring log;  // util::Log is one at a time
     static HANDLE kept = INVALID_HANDLE_VALUE;
     const size_t n = wcslen(path);
+    static bool damage = !Var(L"TFT_DAMAGE").empty();  // a disk that does not keep what was written to it, once
+    if (damage && access == GENERIC_READ && n > 16 && !wcscmp(path + n - 16, L".twofly-move.tmp")) {
+        const HANDLE h = ::CreateFileW(path, GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+        DWORD w;
+        damage = !(h != INVALID_HANDLE_VALUE && ::WriteFile(h, "?", 1, &w, nullptr));
+        CloseHandle(h);
+    }
     if (access != FILE_APPEND_DATA || n < 11 || wcscmp(path + n - 11, L"\\twofly.log")) return ::CreateFileW(path, access, share, sa, how, flags, like);
     if (kept == INVALID_HANDLE_VALUE || log != path) log = path, kept = ::CreateFileW(path, access, share, sa, how, flags, like);
     HANDLE h = INVALID_HANDLE_VALUE;

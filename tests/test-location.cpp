@@ -259,6 +259,24 @@ CASE("location: CANCEL") {
     const S log = p.Change(p.to + ";cancel@1", kSlow);
     Check(Has(log, "Nothing was moved") && p.AllIn(p.old) && !There(p.to) && p.Place().empty(), "CANCEL in the first game: all as it was", log);
 }
+CASE("location: a copy that is damaged, a file that changes") {
+    {
+        Pc p("a");
+        p.PutGames(p.old);
+        const S log = p.Change(p.to, kCopy + Env{{"TFT_DAMAGE", "1"}});
+        Check(Has(log, "does not arrive undamaged on that disk") && p.AllIn(p.old), "a copy that is not what was written: it says so, the games stay whole where they were", log);
+    }
+    Pc p("b");
+    p.PutGames(p.old, {"GTA2"});
+    p.Start(Env{{"TWOFLY_TEST_MOVE", "change:" + p.to}, {"TWOFLY_TEST_FAILAT", "!move-named"}} + kCopy).Ended();
+    const S file = p.old + "\\GTA2\\empty.dat";
+    Put(file, "new");
+    App& a = p.Start();
+    a.Saw("move: over: ");
+    a.Idle();
+    a.Close();
+    Check(Read(file) == "new" && Has(p.Log(), "stays: it is not what was moved") && !There(p.old + "\\GTA2\\GTA2.exe") && p.AllIn(p.to, {"GTA2"}), "killed after the copy, then a file in the old place changes: that one stays", p.Log());
+}
 CASE("location: the disk is full") {
     {
         Pc p("a");
