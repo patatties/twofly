@@ -1,7 +1,7 @@
 # The signature of TwoFly.exe and the private link in it: tools\sign.ps1, src\exefile.cpp, and what a friend's TwoFly.exe goes
 # through from the released 0.7.0 to signed ones. The exes are signed with a certificate that this script makes as a file and throws
 # away: none goes into a certificate store. Windows does not trust it, so a signature is judged by whether the file is intact.
-# Two newer versions are built from the sources here; -Exe is the one under test.
+# Two newer versions are built from the sources here; -Exe is the one under test, signed (as a release) or not.
 # The link is made up and points to a port of this PC where nothing listens. TwoFly runs with TWOFLY_TESTMODE=1 (no focus, no games).
 # From the internet: the timestamps, and the released 0.7.0 (only in memory; on the disk comes a copy with a note, as friends have).
 # usage: powershell -ExecutionPolicy Bypass -File tools\test-signing.ps1 [-Exe dist\TwoFly.exe] [-Toolchain <llvm-mingw\bin>]
@@ -137,9 +137,9 @@ foreach ($c in @('AADSTS7000222: The provided client secret keys are expired.', 
 }
 Check 'after all these failures the file is as it was, and nothing is left behind' ((Is $target $u8) -and -not (Test-Path "$out\target.signing.exe"))
 Check 'the secret is nowhere on the disk' (-not (@(Get-ChildItem $g -Recurse -File | Select-String -SimpleMatch $secret -List).Count))
-New-Item -ItemType Directory "$out\repo\tools", "$out\repo\dist" -Force | Out-Null; Copy-Item "$PSScriptRoot\sign.ps1", "$PSScriptRoot\make-manifest.ps1" "$out\repo\tools"; Copy-Item "$PSScriptRoot\..\VERSION" "$out\repo"; [IO.File]::WriteAllBytes("$out\repo\dist\TwoFly.exe", $bare)
+New-Item -ItemType Directory "$out\repo\tools", "$out\repo\dist" -Force | Out-Null; Copy-Item "$PSScriptRoot\sign.ps1", "$PSScriptRoot\make-manifest.ps1" "$out\repo\tools"; Copy-Item "$PSScriptRoot\..\VERSION" "$out\repo"; [IO.File]::WriteAllBytes("$out\repo\dist\TwoFly.exe", $u8)
 $t = Tool "$out\repo\tools\make-manifest.ps1" '-Signing', $g; Check 'signing is set up: no manifest for an exe that is not signed' ($script:ended -ne 0 -and -not (Test-Path "$out\repo\dist\twofly-manifest.txt"))
-$t = Tool "$out\repo\tools\make-manifest.ps1" '-Signing', "$out\nothing"
+[IO.File]::WriteAllBytes("$out\repo\dist\TwoFly.exe", $bare); $t = Tool "$out\repo\tools\make-manifest.ps1" '-Signing', "$out\nothing"
 Check 'signing is not set up: the manifest as always' ($script:ended -eq 0 -and [IO.File]::ReadAllText("$out\repo\dist\twofly-manifest.txt") -ceq "version $version`nlauncher $version $(Sha $bare) $($bare.Length) TwoFly.exe`n")
 
 '== src\exefile.cpp: whole, cut off and damaged files'
@@ -154,7 +154,8 @@ $t | Select-Object -First 40; Check 'exefile-test' ($e -eq 0 -and $t -match '^IN
 Place 'link' ($bare + $note); $l = Go
 Check 'first start: the link is in twofly.ini' ((Ini) -match "(?m)^link=$([regex]::Escape($link))\r?$" -and $l -match 'is in the settings now')
 Check 'it is used, and not in the log' ($l -match 'no connection for the list' -and $l -notmatch $code -and $l -notmatch '127\.0\.0\.1:9')
-Check 'an exe that is not signed keeps its note' (Is $x ($bare + $note))
+if (Intact (Resolve-Path $Exe).Path) { Check 'this exe is signed: the note behind it is gone again' ((Is $x $bare) -and (Intact $x)) }
+else { Check 'an exe that is not signed keeps its note' (Is $x ($bare + $note)) }
 Put ($bare); $l = Go; Check 'an exe without the note still has the link' ($l -match 'no connection for the list' -and $l -notmatch $code)
 Put ($bare + (Note $link2)); $null = Go; Check 'a newer copy with another link: that one counts' ((Ini) -match [regex]::Escape($link2))
 Put ($bare); $null = Go @{ TWOFLY_TEST_DOWNLOAD = 'removelink' }
