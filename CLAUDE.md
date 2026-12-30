@@ -211,3 +211,7 @@ Geldt voor elke wijziging aan deze game, groot of klein (volledige uitleg: `C:\D
 3. **Bewijs** — voer de toets uit op het echte product (niet alleen een unittest of mock), leg de uitkomst vast (voor/na, commando's, logs, screenshots) en beoordeel eerlijk of het spel of de UI er niet slechter van wordt. Mislukt de toets of wordt het drukker, trager of onnodig ingewikkelder: niet shipen — terugdraaien of opnieuw ontwerpen, en eerlijk melden.
 
 **Klaar = doel vastgelegd + toets uitgevoerd + bewijs geleverd.** Zonder die drie is een wijziging niet af, ook niet als hij compileert en de tests groen zijn.
+
+## Prestaties van games
+
+Elke game moet vloeiend draaien, op Windows én op de Mac (`C:\DEV\GamesDev\AGENTS.md` 5.5). Voor TwoFly betekent dat: terwijl een game draait, kost TwoFly geen merkbare fps en veroorzaakt het geen haperingen. Raakt een wijziging wat TwoFly tijdens het spelen doet, of hoe het een game start (ook op de Mac), meet dan de frametijden met en zonder TwoFly.
