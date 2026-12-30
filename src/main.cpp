@@ -5732,6 +5732,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     util::Log(std::string("start, version ") + TWOFLY_VERSION);
     update::CleanupOld();
+    download::SaveGivenLink();
     g_folder = Env(L"TWOFLY_GAMES_DIR");
     std::replace(g_folder.begin(), g_folder.end(), L'/', L'\\');
     if (g_folder.empty()) g_folder = util::ExeDir();

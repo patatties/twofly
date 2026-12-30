@@ -13,6 +13,8 @@
 #include <vector>
 
 #include "cloud.h"
+#include "download.h"
+#include "exefile.h"
 #include "gameupdate.h"
 #include "games.h"
 #include "util.h"
@@ -176,18 +178,12 @@ bool ParseManifest(const std::string& text, Manifest* m) {
     return !m->version.empty();
 }
 
-// See ExeNote in update.h.
-constexpr size_t kNote = 512;
-constexpr char kNoteMark[] = "\nTWOFLY-NOTE-1\n";
+using exefile::kNote;
 
-bool HasNote(const std::string& exe) {
-    return exe.size() > kNote && !exe.compare(exe.size() - kNote, sizeof kNoteMark - 1, kNoteMark);
-}
-
-// The file without its note.
+// The file without the note after it. A note inside a signature stays: without it the file would be no release either.
 std::string ReadBare(const std::wstring& path) {
     std::string body = util::ReadFile(path);
-    if (HasNote(body)) body.resize(body.size() - kNote);
+    if (body.size() > kNote && exefile::NoteAt(body) == body.size() - kNote) body.resize(body.size() - kNote);
     return body;
 }
 
@@ -258,7 +254,8 @@ bool ConflictName(const std::wstring& name, const std::wstring& stem) {
 }
 
 // Recycles OneDrive conflict copies of TwoFly next to it: only "<stem>-<anything>.exe" whose size and SHA-256 are
-// exactly those of a released TwoFly.exe not newer than the running one. Everything else stays, and is logged.
+// exactly those of a released TwoFly.exe not newer than the running one. Everything else stays, and is logged: also a signed
+// copy with a note, because no manifest knows its hash.
 void CleanupConflictCopies(const std::string& current) {
     std::wstring exe = util::ExePath();
     size_t slash = exe.find_last_of(L'\\');
@@ -310,6 +307,78 @@ void CleanupConflictCopies(const std::string& current) {
 // The exe on disk is the release already (another PC or OneDrive put it there).
 bool ExeIs(const std::wstring& exe, unsigned long long size, const std::string& sha) { return HasHash(exe, size, sha); }
 
+// The sync is not done with the exe. Test: TWOFLY_TEST_SYNCPENDING=1 (with TWOFLY_TESTMODE=1) acts as if it never finishes.
+bool SyncBusy(const std::wstring& exe) {
+    return cloud::SyncPending(exe) || (Env(L"TWOFLY_TESTMODE") == L"1" && Env(L"TWOFLY_TEST_SYNCPENDING") == L"1");
+}
+
+// Background tests: TWOFLY_TEST_FAILAT=!<step> ends TwoFly there as if it was killed (update-written, update-linked, update-moved),
+// and "nolink" takes the route of a disk without hard links.
+bool TestAt(const wchar_t* what) { return Env(L"TWOFLY_TESTMODE") == L"1" && Env(L"TWOFLY_TEST_FAILAT").find(what) != std::wstring::npos; }
+void Step(const wchar_t* name) {
+    if (TestAt((std::wstring(L"!") + name).c_str())) TerminateProcess(GetCurrentProcess(), 9);
+}
+
+// The whole file is on the disk before it gets the name of the exe: a power cut must not leave an exe of zeros.
+bool WriteFresh(const std::wstring& path, const std::string& body) {
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    DWORD w = 0;
+    const bool ok = WriteFile(h, body.data(), (DWORD)body.size(), &w, nullptr) && w == body.size() && FlushFileBuffers(h);
+    CloseHandle(h);
+    if (!ok) DeleteFileW(path.c_str());
+    else Step(L"update-written");
+    return ok;
+}
+
+// <exe>.new takes the place of the exe (which may be running), and that becomes <exe>.old. Where the disk can do it (NTFS)
+// there is a TwoFly.exe at every moment: .old is a second name of the same file, and .new takes the first name over in one
+// step. Elsewhere, and under Wine, the exe is renamed first. "" or what went wrong; the exe is then as it was.
+std::string SwapIn(const std::wstring& exe) {
+    const std::wstring fresh = exe + L".new", old = exe + L".old";
+    DeleteFileW(old.c_str());
+    if (!cloud::IsWine() && !TestAt(L"nolink") && !(GetFileAttributesW(exe.c_str()) & FILE_ATTRIBUTE_READONLY) &&
+        CreateHardLinkW(old.c_str(), exe.c_str(), nullptr)) {
+        Step(L"update-linked");
+        if (MoveFileExW(fresh.c_str(), exe.c_str(), MOVEFILE_REPLACE_EXISTING)) return {};
+        DeleteFileW(old.c_str());
+    }
+    std::string wrong;
+    if (!MoveFileExW(exe.c_str(), old.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+        wrong = "cannot rename the running exe, error " + std::to_string(GetLastError());
+    } else {
+        Step(L"update-moved");
+        if (MoveFileExW(fresh.c_str(), exe.c_str(), MOVEFILE_REPLACE_EXISTING)) return {};
+        wrong = "putting the new exe in place failed, old one restored";
+        MoveFileExW(old.c_str(), exe.c_str(), MOVEFILE_REPLACE_EXISTING);
+    }
+    DeleteFileW(fresh.c_str());
+    return wrong;
+}
+
+// TwoFly 0.5.1 to 0.7.0 put their note behind every new exe, also behind a signed one, and that breaks its signature. As soon as
+// the link is in the settings the note has no use there: the file becomes what was signed. This TwoFly just runs on.
+// What does not work now (a folder that cannot be written, a sync that is busy) waits for the next start.
+void DropNote() {
+    const std::wstring exe = util::ExePath(), fresh = exe + L".new", old = exe + L".old";
+    const std::string mine = util::ReadFile(exe);
+    size_t size = 0;
+    if (!exefile::NoteAfterSignature(mine, &size)) return;
+    const std::string name = util::N(exe), what = "update: the note behind " + name + " breaks its signature, ";
+    if (!download::NoteIsKept(exefile::NoteText(mine))) return util::Log(what + "but its link is not in the settings: it stays");
+    if (cloud::Synced(exe) && SyncBusy(exe)) return util::Log(what + "but the sync is still busy: next start");
+    // The TwoFly that wrote this file may still be closing: it runs from .old.
+    if (!cloud::WaitFor([&] { return DeleteFileW(old.c_str()) || GetLastError() == ERROR_FILE_NOT_FOUND; }, 15000))
+        return util::Log(what + "but the previous one is still in use: next start");
+    if (!WriteFresh(fresh, mine.substr(0, size))) return util::Log(what + "but the folder cannot be written: next start");
+    if (util::ReadFile(exe) != mine) {  // the sync brought another one
+        DeleteFileW(fresh.c_str());
+        return util::Log(what + "but the file has just changed: next start");
+    }
+    const std::string wrong = SwapIn(exe);
+    util::Log(wrong.empty() ? "update: " + name + " is again as it was signed, without the note behind it" : what + "but " + wrong);
+}
+
 std::wstring PostponeFile() { return util::DataDir() + L"\\cache\\update-postponed.txt"; }
 
 std::mutex g_lock;
@@ -329,19 +398,7 @@ std::string LatestVersion() {
 }
 
 std::string ExeNote() {
-    static const std::string note = [] {
-        std::string tail(kNote + 1, '\0');
-        DWORD got = 0;
-        LARGE_INTEGER at;
-        at.QuadPart = -(LONGLONG)tail.size();
-        HANDLE f = CreateFileW(util::ExePath().c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-                               OPEN_EXISTING, 0, nullptr);
-        if (f == INVALID_HANDLE_VALUE) return std::string();
-        const bool ok = SetFilePointerEx(f, at, nullptr, FILE_END) && ReadFile(f, &tail[0], (DWORD)tail.size(), &got, nullptr) &&
-                        got == tail.size() && HasNote(tail);
-        CloseHandle(f);
-        return ok ? std::string(tail.c_str() + 1 + sizeof kNoteMark - 1) : std::string();  // up to the first zero
-    }();
+    static const std::string note = exefile::NoteText(util::ReadFile(util::ExePath()));
     return note;
 }
 
@@ -383,7 +440,9 @@ void CleanupOld() {
     DeleteFileW((exe + L".new").c_str());
 }
 
-Result Run(const std::string& current, const std::function<bool()>& mayRestart, std::string* msg, bool userClick) {
+namespace {
+
+Result Update(const std::string& current, const std::function<bool()>& mayRestart, std::string* msg, bool userClick) {
     if (current.find("-dev") != std::string::npos || (!userClick && Env(L"TWOFLY_SELFUPDATED") == L"1") ||
         Env(L"TWOFLY_NOUPDATE") == L"1") {
         if (!userClick) CleanupConflictCopies(current);
@@ -496,6 +555,9 @@ Result Run(const std::string& current, const std::function<bool()>& mayRestart, 
         *msg = "update failed (see the log)";
         return Result::Failed;
     }
+    // A signed copy with a note (exefile.h) has a hash of its own: it is the release when it is the same program.
+    auto arrived = [&] { return ExeIs(exe, m.launcherSize, m.launcherSha) || exefile::SameProgram(util::ReadFile(exe), body); };
+    if (arrived()) return delivered("on disk, as a copy of its own");
 
     // A synced folder (OneDrive on several PCs): give the sync a few seconds to deliver the same release, and do
     // not write over a TwoFly.exe the sync is still busy with (postponed for at most 3 starts).
@@ -503,12 +565,8 @@ Result Run(const std::string& current, const std::function<bool()>& mayRestart, 
         long state = cloud::PlaceholderState(exe);
         util::Log("update: " + util::N(exe) + " is in a synced folder (placeholder state " + std::to_string(state) +
                   "), waiting up to 5 s for v" + m.launcherVersion + " to arrive");
-        if (cloud::WaitFor([&] { return ExeIs(exe, m.launcherSize, m.launcherSha); }, 5000))
-            return delivered("after waiting for the sync");
-        // test: TWOFLY_TEST_SYNCPENDING=1 (with TWOFLY_TESTMODE=1) acts as if the sync never finishes
-        bool pending = cloud::SyncPending(exe) ||
-                       (Env(L"TWOFLY_TESTMODE") == L"1" && Env(L"TWOFLY_TEST_SYNCPENDING") == L"1");
-        if (pending) {
+        if (cloud::WaitFor(arrived, 5000)) return delivered("after waiting for the sync");
+        if (SyncBusy(exe)) {
             int n = atoi(util::ReadFile(PostponeFile()).c_str());
             if (n < 3) {
                 util::WriteFile(PostponeFile(), std::to_string(n + 1));
@@ -523,36 +581,42 @@ Result Run(const std::string& current, const std::function<bool()>& mayRestart, 
         }
     }
 
-    const std::string mine = util::ReadFile(exe);  // a note goes along to the new version
-    if (HasNote(mine)) body += mine.substr(mine.size() - kNote);
+    // A link that is not in the settings (they cannot be written) goes along in the exe. That breaks the signature of a signed one,
+    // but the player keeps his link; DropNote puts it right at a later start.
+    std::string note = exefile::NoteText(util::ReadFile(exe));
+    if (note.empty()) note = ExeNote();
+    const bool carry = !download::NoteIsKept(note);
+    if (carry) util::Log("update: the link that came with TwoFly is not in the settings: it goes along in the new TwoFly.exe");
 
-    std::wstring fresh = exe + L".new", old = exe + L".old";
-    if (!util::WriteFile(fresh, body)) {
+    const std::wstring fresh = exe + L".new";
+    if (!WriteFresh(fresh, carry ? body + exefile::Note(note) : body)) {
         util::Log("update: cannot write " + util::N(fresh) + " (read-only folder?)");
         *msg = "update failed: read-only folder";
         return Result::Failed;
     }
     // Last look before the swap: did the release arrive while downloading?
-    if (ExeIs(exe, m.launcherSize, m.launcherSha)) {
+    if (arrived()) {
         DeleteFileW(fresh.c_str());
         return delivered("just before the swap");
     }
-    DeleteFileW(old.c_str());
-    if (!MoveFileExW(exe.c_str(), old.c_str(), MOVEFILE_REPLACE_EXISTING)) {
-        util::Log("update: cannot rename the running exe, error " + std::to_string(GetLastError()));
-        DeleteFileW(fresh.c_str());
-        *msg = "update failed (see the log)";
-        return Result::Failed;
-    }
-    if (!MoveFileExW(fresh.c_str(), exe.c_str(), MOVEFILE_REPLACE_EXISTING)) {
-        util::Log("update: putting the new exe in place failed, old one restored");
-        MoveFileExW(old.c_str(), exe.c_str(), MOVEFILE_REPLACE_EXISTING);
-        DeleteFileW(fresh.c_str());
+    const std::string wrong = SwapIn(exe);
+    if (!wrong.empty()) {
+        util::Log("update: " + wrong);
         *msg = "update failed (see the log)";
         return Result::Failed;
     }
     util::Log("update: TwoFly updated from " + current + " to " + m.launcherVersion);
     return restart();
+}
+
+}  // namespace
+
+Result Run(const std::string& current, const std::function<bool()>& mayRestart, std::string* msg, bool userClick) {
+    const Result r = Update(current, mayRestart, msg, userClick);
+    // Not before the update: a new exe makes it needless, and two swaps in one start get in each other's way (.old is in use).
+    const bool off = current.find("-dev") != std::string::npos || Env(L"TWOFLY_NOUPDATE") == L"1";
+    if (!userClick && !off && r != Result::Restarting) DropNote();
+    return r;
 }
 
 }  // namespace update

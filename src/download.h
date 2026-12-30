@@ -9,9 +9,9 @@
 // The link is https://<host>/#<code>. GET /list.json gives the list, GET /c/<sha256> one chunk of a file; both with
 // "Authorization: Bearer <code>". A wrong code is a 404. There are no ranges: a chunk (32 MB) is what is fetched again.
 //
-// - The link is kept in My Games\TwoFly\twofly.ini only, or in a copy of TwoFly.exe that someone made for his friends
-//   (update::ExeNote). It is never logged (util::Hide), never sent to another host
-//   (redirects are not followed) and never part of the feedback.
+// - The link is kept in My Games\TwoFly\twofly.ini only. It can come with a copy of TwoFly.exe that someone made for his friends
+//   (update::ExeNote): the first start puts it in the ini, because an update does not take it along. It is never logged
+//   (util::Hide), never sent to another host (redirects are not followed) and never part of the feedback.
 // - Every chunk is written to "<file>.twofly.tmp" next to where the file goes, and counts only when its SHA-256 is right.
 //   Which chunks count is kept in My Games\TwoFly\downloads\<id>-<key>.job, so a stop or a crash loses at most what was
 //   under way. At the end every file is read back and checked as a whole; then the files get their names, the exe last.
@@ -79,6 +79,13 @@ struct Item {
 
 // Before anything is logged: what is saved must not appear in the log.
 void HideSavedLink();
+
+// The link that came with this copy of TwoFly goes to twofly.ini, unless the player has one of his own or removed it. At the
+// start, before there is a window: nothing else writes the link then. Without a writable ini it stays in the exe.
+void SaveGivenLink();
+// The exe does not have to carry this note (update::ExeNote) any more: its link is in twofly.ini, the player has one of his own
+// or removed it, or there is no link in the note.
+bool NoteIsKept(const std::string& note);
 
 // folder: the one that holds Games (used on a Mac). msg is posted to wnd when a state or the list changes. Reads the saved link, picks up
 // the unfinished downloads and asks for the list.

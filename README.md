@@ -138,8 +138,9 @@ without it. With a link:
   after that, the exe last, so a half download never looks like a game. A file that is there already is never overwritten.
 - When the files are in place the game's normal UPDATE runs once (the game is not started), then PLAY is ready. If that
   update does not work, PLAY is there anyway, with UPDATE next to it.
-- The link is kept in `twofly.ini` on your PC only, or in the TwoFly.exe that someone made for you: then there is nothing to
-  paste, and it stays after an update. It is never in a log or in "send debug logs". Replace or remove it in SETTINGS.
+- The link is kept in `twofly.ini` on your PC only. The TwoFly.exe that someone made for you can bring it: then there is nothing
+  to paste, and the first start puts it in `twofly.ini`, so it stays after an update. It is never in a log or in "send debug
+  logs". Replace or remove it in SETTINGS; a link that you removed does not come back by itself.
 
 ## Deleting a game
 
@@ -377,6 +378,11 @@ cards (`get:<id>`, `pause:<id>@<percent>`, `resume:<id>`, `cancel:<id>@<percent>
 `TWOFLY_TEST_DATA` it is a folder in there), and `TWOFLY_TEST_FREE=<bytes>` and `TWOFLY_TEST_FAT32=1` replace what the
 disk says. With a link, a screenshot of GAMES also writes the cards as text (`<file.bmp>.txt`). `tools\cod2-test-stub.c` stands
 in for a game that updates itself (`TWOFLY_TEST_STUBSLEEP=<ms>`, `TWOFLY_TEST_STUBEXIT=<code>`).
+
+Tests of the signature and the note in TwoFly.exe: `tools\test-note.ps1` and `tools\test-signing.ps1` (makes a throwaway
+certificate as a file, and goes from the released 0.7.0 with a link to signed versions). `TWOFLY_TEST_FAILAT=!<step>` with
+`TWOFLY_TESTMODE=1` ends TwoFly while it replaces itself (`Step` in `src/update.cpp`), `nolink` takes the route of a disk without
+hard links.
 
 Tests of the Games location: `tools\test-location.ps1 [-Case <part of a name>] [-Shots <folder>] [-Big <exe>]` (made-up games in
 `%TEMP%`; `-Big` also moves a copy of that exe, with times). Switches, only with `TWOFLY_TESTMODE=1`:

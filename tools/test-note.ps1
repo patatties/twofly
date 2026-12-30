@@ -1,5 +1,5 @@
-# A copy of TwoFly.exe with a note after it (update.h ExeNote): a download link in it is used without pasting, stays gone
-# once removed, and goes along with an update. Nothing is asked from the internet: the link points to a port of this PC
+# A copy of TwoFly.exe with a note after it (update.h ExeNote): a download link in it is used without pasting, goes to the settings,
+# stays gone once removed, and is still there after an update. With signed exes: test-signing.ps1. Nothing is asked from the internet: the link points to a port of this PC
 # where nothing listens. usage: powershell -ExecutionPolicy Bypass -File tools\test-note.ps1 [-Exe dist\TwoFly.exe]
 param([string]$Exe = "$PSScriptRoot\..\dist\TwoFly.exe")
 $ErrorActionPreference = 'Stop'
@@ -34,7 +34,7 @@ Check 'without a note there is no link' ($l -and $l -notmatch 'for the list')
 $l = Run 'note' @{}
 Check 'the link in the note is used' ($l -match 'no connection for the list')
 Check 'the link is not in the log' ($l -notmatch $code -and $l -notmatch '127\.0\.0\.1:9')
-Check 'and it is not copied to twofly.ini' (-not (Select-String -Path "$out\note\data\*.ini" -Pattern $code -Quiet))
+Check 'it is in twofly.ini now' (Select-String -Path "$out\note\data\*.ini" -Pattern $code -Quiet)
 $null = Run 'note' @{ TWOFLY_TEST_DOWNLOAD = 'removelink' }
 $l = Run 'note' @{}
 Check 'removed in SETTINGS: it stays gone' ($l -and $l -notmatch 'for the list')
@@ -46,7 +46,8 @@ $new = $bare + [byte[]](, 7); [IO.File]::WriteAllBytes("$feed\TwoFly.exe", $new)
 $l = Run 'update' @{ TWOFLY_NOUPDATE = $null; TWOFLY_UPDATE_URL = $feed }
 Start-Sleep 8
 $now = [IO.File]::ReadAllBytes("$out\update\TwoFly.exe")
-Check 'an update puts the new version in place, with the note' ((Sha $now) -eq (Sha ($new + $note)))
+Check 'an update puts the new version in place as it was released, without the note' ((Sha $now) -eq (Sha $new))
+Check 'the link is kept, and not in the log' ((Select-String -Path "$out\update\data\*.ini" -Pattern $code -Quiet) -and $l -notmatch $code)
 $l = Run 'update' @{ TWOFLY_NOUPDATE = $null; TWOFLY_UPDATE_URL = $feed }
 Check 'the updated copy counts as that release: nothing is written again' ($l -match 'already is v99\.0\.0' -and $l -notmatch 'updated from')
 Start-Sleep 6

@@ -16,7 +16,8 @@
 // sync is still busy is not written (postponed for at most 3 starts, cache\update-postponed.txt).
 // At start (not on a SETTINGS click) OneDrive conflict copies "TwoFly-<PC name>.exe" next to the exe go to the Recycle
 // Bin, but only when size and SHA-256 are exactly those of a released TwoFly.exe not newer than the running one
-// (table in update.cpp plus cache\twofly-releases.txt from manifests). Anything else stays and is logged.// TWOFLY_UPDATE_URL=<folder or http(s) URL> replaces the release download folder (for tests).
+// (table in update.cpp plus cache\twofly-releases.txt from manifests). Anything else stays and is logged.
+// TWOFLY_UPDATE_URL=<folder or http(s) URL> replaces the release download folder (for tests).
 #include <functional>
 #include <string>
 
@@ -33,9 +34,11 @@ void CleanupOld();
 Result Run(const std::string& currentVersion, const std::function<bool()>& mayRestart, std::string* message,
            bool userClick = false);
 
-// Someone who hands out TwoFly.exe can put a note in his copy: 512 bytes after the exe itself, "\nTWOFLY-NOTE-1\n", then
-// the text, the rest zeros. A download link in it (download.h) saves his friends the pasting. The released exe has no
-// note. An update keeps it, and it does not count when the exe is compared with a release. "" = no note.
+// Someone who hands out TwoFly.exe can put a note in his copy (exefile.h says where). A download link in it saves his friends
+// the pasting. The released exe has no note, and it does not count when the exe is compared with a release. The first start
+// moves the link to the settings (download::SaveGivenLink), so an update brings the released exe as it is, with its signature;
+// only when the settings cannot be written the note goes along. A note that an older TwoFly put behind a signed exe is
+// taken off again (DropNote in update.cpp). "" = no note.
 std::string ExeNote();
 
 // Only fetches the manifest: newest version (and the feedback webhook) for the SETTINGS tab.

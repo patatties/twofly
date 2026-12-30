@@ -132,17 +132,28 @@ Alleen de release-agent doet dit (nooit iets starten of testen vanaf `W:`).
 2. Openingsscherm bijwerken: de lijst met wat TwoFly doet (`kFeatures` bovenin `src/main.cpp`) klopt met deze
    release, en nergens staat dat TwoFly games bevat; README ("What each game can do", "Not yet") ook.
 3. Bouwen: `powershell -ExecutionPolicy Bypass -File tools\build.ps1`.
-4. Manifest: `powershell -ExecutionPolicy Bypass -File tools\make-manifest.ps1` schrijft `dist\twofly-manifest.txt`
-   (LF-regeleinden):
+4. Ondertekenen: `powershell -ExecutionPolicy Bypass -File tools\sign.ps1 dist\TwoFly.exe`. Altijd na het bouwen en vóór het
+   manifest: het manifest krijgt de hash van de ondertekende exe, en elke byte die er daarna bij komt breekt de handtekening.
+   - Exitcode 0 = ondertekend, met tijdstempel, en nagekeken. Zonder tijdstempel is een handtekening na een paar dagen niets waard.
+   - Exitcode 3 = ondertekenen is op deze pc nog niet ingericht: ga verder met de niet-ondertekende exe, zoals altijd.
+   - Exitcode 1 = mislukt (geheim ontbreekt, klopt niet of is verlopen, geen verbinding, geen recht): de exe is ongewijzigd en
+     de melding zegt wat te doen. Breng dan geen niet-ondertekende release uit zonder het Peter te vragen.
+   - Account, app-registratie en geheim staan buiten dit repo in `C:\DEV\GamesDev\_tools\signing` (README.md daar). Zet hier nooit
+     een naam, id of geheim daarvan in, ook niet in release notes.
+   - Test na het ondertekenen, en breng precies die exe uit. Onderteken alleen TwoFly en onze eigen mods, nooit een hele game.
+5. Manifest: `powershell -ExecutionPolicy Bypass -File tools\make-manifest.ps1` schrijft `dist\twofly-manifest.txt`
+   (LF-regeleinden). Is ondertekenen ingericht, dan weigert het script een exe zonder goede handtekening (`-Unsigned` zet dat uit):
    - `version X.Y.Z`
    - `launcher X.Y.Z <sha256> <grootte> TwoFly.exe`
    - `file <sha256> <grootte> <pad onder My Games\TwoFly> <assetnaam>` voor elk bestand in `dist\data\` (nu geen)
    - optioneel `feedback <discord-webhook>` (`-Feedback <url>`) om de ingebouwde webhook te vervangen.
-5. GitHub-release `vX.Y.Z` op `patatties/twofly` met als assets `TwoFly.exe`, `twofly-manifest.txt` en elk
+6. GitHub-release `vX.Y.Z` op `patatties/twofly` met als assets `TwoFly.exe`, `twofly-manifest.txt` en elk
    `file`-asset met precies de assetnaam uit het manifest. De release moet "latest" zijn, geen pre-release en geen
    draft: TwoFly haalt `releases/latest/download/twofly-manifest.txt`.
-6. De exe uit de release naar `OneDrive\games\TwoFly.exe` en `W:\games\TwoFly.exe` brengen (de kopie voor vrienden maken zoals
-   `C:\DEV\GamesDev\AGENTS.md` 9.1 zegt, dus niet kaal kopiëren), en controleren dat
+7. De exe uit de release naar `OneDrive\games\TwoFly.exe` en `W:\games\TwoFly.exe` brengen (de kopie voor vrienden maken zoals
+   `C:\DEV\GamesDev\AGENTS.md` 9.1 zegt, dus niet kaal kopiëren). Van een ondertekende release maakt `r2.py bake` een kopie die
+   opnieuw ondertekend is, met een eigen grootte en hash; `r2.py check <kopie> <uitgebrachte exe>` zegt of hij klopt. Doe dit direct
+   na de release: een TwoFly die zichzelf in die map bijwerkt zet er de kale exe neer, zonder link. Daarna controleren dat
    OneDrive hem heeft gesynchroniseerd: `powershell -ExecutionPolicy Bypass -File tools\check-onedrive-sync.ps1 <pad>`
    (pollt tot 10 minuten; attribuut 0x420 bewijst na het overschrijven van een bestand niets, het script kijkt naar
    de IN_SYNC-bit van de placeholder-status).
@@ -160,6 +171,15 @@ en `TWOFLY_SELFUPDATED=1` op hetzelfde tabblad; de volgende start ruimt `.old` o
 `TWOFLY_SELFUPDATED=1` of `TWOFLY_NOUPDATE=1`. Lokaal testen: `TWOFLY_UPDATE_URL=<map met manifest en assets>` op
 een kopie van de exe in een tijdelijke map.
 
+De link van vrienden en de handtekening (`src/exefile.h`): de kopie voor vrienden heeft 512 bytes met de downloadlink. Zonder
+handtekening staan ze achter de exe, met handtekening ervoor (exe, notitie, handtekening). De eerste start zet de link in
+`twofly.ini` (`[downloads] link`, `linkfrom=exe`; `none` = de speler heeft hem weggehaald, dat blijft zo), dus een update zet de
+uitgebrachte exe neer zoals hij is. Alleen als `twofly.ini` niet te schrijven is gaat de notitie nog mee, anders is de speler zijn
+link kwijt. TwoFly 0.5.1 t/m 0.7.0 plakken de notitie nog achter een ondertekende exe; de nieuwe versie haalt hem er bij de start
+zonder herstart weer af (`DropNote` in `src/update.cpp`). Een ondertekende vriendenkopie heeft een andere hash dan het manifest:
+dezelfde versie telt als actueel, en bij een levering door de sync vergelijkt `exefile::SameProgram` het programma zelf. Testen:
+`tools\test-signing.ps1` en `tools\test-note.ps1`.
+
 OneDrive op meerdere pc's (0.4.3, `src/cloud.cpp`): schrijven twee pc's elk een nieuwe versie van hetzelfde bestand
 voordat de sync de andere versie heeft gebracht, dan houdt OneDrive beide en hernoemt de lokale naar
 `<naam>-<pc-naam>.<ext>` (zo ontstond `TwoFly-Gaming-Pc.exe`, gelijk aan 0.4.1). Daarom schrijft de update niets als de
@@ -168,7 +188,8 @@ een TwoFly.exe waar de sync nog mee bezig is niet geschreven (hooguit 3 starts u
 UPDATE van een game kijkt vlak voor het schrijven opnieuw naar de versie op schijf. Bij de start gaan
 `TwoFly-<iets>.exe` naast TwoFly naar de Prullenbak (nooit hard wissen), alleen als grootte en SHA-256 precies die van
 een uitgebrachte TwoFly.exe zijn die niet nieuwer is dan de draaiende (`kReleased` in `src/update.cpp` plus
-`cache\twofly-releases.txt` uit de manifests). Al het andere blijft staan en komt in de log. Testen:
+`cache\twofly-releases.txt` uit de manifests). Al het andere blijft staan en komt in de log, ook een
+ondertekende vriendenkopie. Testen:
 `TWOFLY_TEST_SYNCPENDING=1`, en `%OneDrive%` op een tijdelijke map zetten.
 
 ## Elke wijziging: doel, toets en bewijs

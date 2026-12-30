@@ -59,15 +59,26 @@ void HideLink(const Link& link) {
     util::Hide(link.base.substr(link.base.find("//") + 2));
 }
 
-// The player removed the link that came with his copy of TwoFly (update::ExeNote).
+// twofly.ini, [downloads]: link is the player's link, or "none" when he removed the one that came with his copy of TwoFly
+// (update::ExeNote). linkfrom=exe says that it came with a copy: a copy with another link then counts more than this one.
 constexpr char kNoLink[] = "none";
+
+std::string OwnLink() { return util::N(util::IniGet(L"twofly.ini", L"downloads", L"link")); }
+bool FromExe() { return util::IniGet(L"twofly.ini", L"downloads", L"linkfrom") == L"exe"; }
+
+// A link that came with a copy of TwoFly is not needed in that copy: it is in the settings, or the player does not want it.
+bool Kept(const Link& given) {
+    const std::string own = OwnLink();
+    Link link;
+    return own == kNoLink || (ParseLink(own, &link) && (!FromExe() || (link.base == given.base && link.code == given.code)));
+}
 
 // The link that the player pasted, else the one that came with his copy of TwoFly.
 Link SavedLink() {
-    Link link;
-    const std::string own = util::N(util::IniGet(L"twofly.ini", L"downloads", L"link"));
-    if (!ParseLink(own, &link) && own != kNoLink) ParseLink(update::ExeNote(), &link);
-    return link;
+    Link link, given;
+    const std::string own = OwnLink();
+    if (own == kNoLink || (ParseLink(own, &link) && !FromExe())) return link;
+    return ParseLink(update::ExeNote(), &given) ? given : link;
 }
 
 // ---------------------------------------------------------------- the list
@@ -1159,6 +1170,22 @@ void HideSavedLink() {
     if (link.ok()) HideLink(link);
 }
 
+bool NoteIsKept(const std::string& note) {
+    Link given;
+    return !ParseLink(note, &given) || Kept(given);
+}
+
+void SaveGivenLink() {
+    Link given;
+    if (!ParseLink(update::ExeNote(), &given) || Kept(given)) return;
+    util::IniSet(L"twofly.ini", L"downloads", L"link", util::W(given.base + "/#" + given.code));
+    Link now;  // read back: only what is really there counts
+    if (!ParseLink(OwnLink(), &now) || now.base != given.base || now.code != given.code)
+        return Log("the link that came with TwoFly cannot be saved in the settings: it stays in TwoFly.exe");
+    util::IniSet(L"twofly.ini", L"downloads", L"linkfrom", L"exe");
+    Log("the link that came with TwoFly is in the settings now");
+}
+
 void Start(HWND wnd, UINT msg, const std::wstring& folder) {
     Engine& e = E();
     e.wnd = wnd;
@@ -1207,7 +1234,10 @@ void SetLink(const Link& link, const std::vector<Spec>& list) {
         for (const auto& j : e.jobs) j->failed = false;  // it may work now
         keep = e.keepLink;
     }
-    if (keep) util::IniSet(L"twofly.ini", L"downloads", L"link", util::W(link.base + "/#" + link.code));
+    if (keep) {
+        util::IniDeleteKey(L"twofly.ini", L"downloads", L"linkfrom");
+        util::IniSet(L"twofly.ini", L"downloads", L"link", util::W(link.base + "/#" + link.code));
+    }
     Log("a link was saved");
     e.wake.notify_all();
 }
@@ -1226,8 +1256,9 @@ void RemoveLink() {
             if (j->stage != kPlaced && !j->cancelled) j->cancelled = true, j->stop = true, dropped.push_back(j);
     }
     Link given;
-    if (ParseLink(update::ExeNote(), &given)) util::IniSet(L"twofly.ini", L"downloads", L"link", util::W(kNoLink));
+    if (ParseLink(update::ExeNote(), &given) || FromExe()) util::IniSet(L"twofly.ini", L"downloads", L"link", util::W(kNoLink));
     else util::IniDeleteKey(L"twofly.ini", L"downloads", L"link");
+    util::IniDeleteKey(L"twofly.ini", L"downloads", L"linkfrom");
     for (const auto& j : dropped) Save(*j);
     Log("the link was removed");
     e.wake.notify_all();
