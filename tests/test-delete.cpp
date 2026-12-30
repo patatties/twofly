@@ -226,13 +226,7 @@ CASE("delete: too big for the bin") {
     p.NoList();
     Put(p.user, kThing);
     const S huge = p.user + "\\Some Thing\\huge.pak";
-    HANDLE h = CreateFileW(util::W(huge).c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, 0, nullptr);
-    DWORD got;
-    LARGE_INTEGER size;
-    size.QuadPart = 8ll << 40;
-    DeviceIoControl(h, 0x900C4 /* FSCTL_SET_SPARSE */, nullptr, 0, nullptr, 0, &got, nullptr);
-    if (!SetFilePointerEx(h, size, nullptr, FILE_BEGIN) || !SetEndOfFile(h)) Check(false, "a sparse file of 8 TB");
-    CloseHandle(h);
+    Sparse(huge, 8ull << 40);
     p.Look();
     const S log = p.Press("Thing.exe");
     p.Gone({}, "really too big for the bin of this disk (a sparse file of 8 TB): nothing is deleted");

@@ -14,6 +14,7 @@ enum Ask : WPARAM {
     kIdle = 1,  // 1: the lists are read, and nothing is being updated, deleted, moved or put in place
     kShot = 2,  // writes the picture and the text of the tab (TWOFLY_SCREENSHOT) now
     kRead = 3,  // 1: as kIdle, but a move, a delete or an update may go on
+    kPercent = 5,  // of the move that goes on, plus 1; 0 = there is none
     kPress = 4,  // lp: new std::string, "<button>:<card, folder or id>" (app.cpp)
 };
 constexpr char kVersionMark[] = "TFT-VERSION:";

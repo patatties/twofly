@@ -61,6 +61,8 @@ bool SameFiles(const S& folder, const Files& files);  // all there, byte for byt
 bool NoneOf(const S& folder, const Files& files);
 std::vector<S> Tree(const S& root);  // one line per file, folder and link: name, size, SHA-256, read-only
 S Sha(const S& bytes);
+bool PutWide(const S& path, const S& text);  // in UTF-16, as Windows writes an .ini
+void Sparse(const S& path, unsigned long long size);  // that big, and it takes no room
 S Ini(const S& path);  // a file in UTF-16 as UTF-8
 
 // ---- one thing after another, without a fixed wait
@@ -121,6 +123,7 @@ struct App {
     size_t from = 0;  // where its log begins
     HWND Window(const wchar_t* cls = L"TwoFlyV2", int ms = 15000);
     bool Ask(tft::Ask what, int ms = 15000);
+    int Percent();  // of the move that goes on, -1 = there is none
     bool Idle(int ms = 15000) { return Ask(tft::kIdle, ms); }
     void Press(const S& what);                   // "delete:FIFA98.exe", "change:C:\\Games", "get:gta2", ...: app.cpp
     S Shot();                                    // the tab as text, now

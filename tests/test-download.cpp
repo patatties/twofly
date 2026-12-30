@@ -49,8 +49,7 @@ struct Dl : Lab {
     }
     void All() { Publish(s, {rally, gta, cod}); }
     void SetLink(const S& link) {
-        const std::wstring w = util::W("[downloads]\r\nlink=" + link + "\r\n");
-        Put(data + "\\twofly.ini", "\xFF\xFE" + S((const char*)w.data(), w.size() * 2));
+        PutWide(data + "\\twofly.ini", "[downloads]\r\nlink=" + link + "\r\n");
     }
     S IniText() { return t::Ini(data + "\\twofly.ini"); }
     Offer NewGta() { return MakeOffer(s, "gta2", "GTA2", "0.4.2", {{"GTA2.exe", kGtaNew}}); }

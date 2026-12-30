@@ -1,7 +1,10 @@
 // TwoFly itself in the test program: main.cpp as it is, with a window that also answers the tests.
+#include <objbase.h>
 #define wWinMain TwoFlyMain
+#define CoInitializeEx(a, b) CoInitializeEx(a, COINIT_MULTITHREADED)  // the other kind makes a window; this thread needs none
 #include "../src/main.cpp"
 #undef wWinMain
+#undef CoInitializeEx
 #undef RegisterClassExW
 #undef CreateProcessW
 
@@ -25,6 +28,7 @@ void Press(const std::string& what) {
     const std::string button = what.substr(0, c), rest = what.substr(c + 1);
     util::Log("test: press " + what);
     if (button == "change") return ChangeLocation(W(rest));
+    if (button == "rest") return DoAction(Hit{{}, kLocRest, 0}, false);
     if (button == "pick") return DoAction(Hit{{}, kLocPick, 0}, false);
     if (button == "stop") return DoAction(Hit{{}, kLocCancel, 0}, false);
     for (const auto& b : {std::make_pair("get", kDlGet), std::make_pair("pause", kDlPause), std::make_pair("cancel", kDlCancel)})
@@ -48,6 +52,7 @@ LRESULT CALLBACK Proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         return 1;
     }
     if (wp == kPress) return Press(*std::unique_ptr<std::string>((std::string*)lp)), 1;
+    if (wp == kPercent) return location::Active() ? location::Now().percent + 1 : 0;
     if (!Read()) return 0;
     if (wp == kRead) return 1;
     return !g_updating && !g_deleteBusy && !g_deleted && !location::Active() && g_settling.empty() && g_gameUpdating.empty() && !g_readDlg &&

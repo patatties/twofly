@@ -194,6 +194,20 @@ std::vector<S> Tree(const S& root) {
     std::sort(out.begin(), out.end());
     return out;
 }
+bool PutWide(const S& path, const S& text) {
+    const std::wstring w = L"\xFEFF" + W(text);
+    return Put(path, S((const char*)w.data(), w.size() * 2));
+}
+void Sparse(const S& path, unsigned long long size) {
+    MakeDir(N(files::Parent(W(path))));
+    HANDLE h = CreateFileW(W(path).c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, 0, nullptr);
+    DWORD got;
+    LARGE_INTEGER to;
+    to.QuadPart = (LONGLONG)size;
+    DeviceIoControl(h, FSCTL_SET_SPARSE, nullptr, 0, nullptr, 0, &got, nullptr);
+    if (!SetFilePointerEx(h, to, nullptr, FILE_BEGIN) || !SetEndOfFile(h)) Check(false, "cannot make the sparse file " + path);
+    CloseHandle(h);
+}
 S Ini(const S& path) {
     const S raw = Read(path);
     const size_t mark = raw.compare(0, 2, "\xFF\xFE") == 0 ? 2 : 0;
@@ -565,6 +579,11 @@ bool App::Ask(tft::Ask what, int ms) {
     }, ms);
     if (!ok) Check(false, "TwoFly comes to rest", Log());
     return ok && Running();
+}
+int App::Percent() {
+    DWORD_PTR r = 0;
+    SendMessageTimeoutW(Window(), tft::kAgent, tft::kPercent, 0, SMTO_NORMAL, 10000, &r);
+    return (int)r - 1;
 }
 void App::Press(const S& what) {
     COPYDATASTRUCT d{0, (DWORD)what.size(), (void*)what.data()};

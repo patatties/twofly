@@ -75,11 +75,11 @@ int wmain(int argc, wchar_t** argv) {
 
     std::vector<const Case*> todo;
     for (const auto& c : Cases()) {
-        const bool asked = std::any_of(only.begin(), only.end(), [&](const S& p) { return Has(c.name, p); });
+        const bool asked = std::any_of(only.begin(), only.end(), [&](const S& p) { return Has(c.name, p) && (c.kind != 2 || p == S(c.name).substr(S(c.name).find(' ') + 1)); });
         if (only.empty() ? c.kind == 0 || (all && c.kind == 1) : asked) todo.push_back(&c);
     }
     if (list) {
-        for (const auto* c : todo) std::printf("%s%s\n", c->name, c->kind == 2 ? "  (only with -Only)" : c->kind ? "  (-All)" : "");
+        for (const auto* c : todo) std::printf("%s%s\n", c->name, c->kind == 2 ? "  (only with -Only and its whole name, without the part before the colon)" : c->kind ? "  (-All)" : "");
         return 0;
     }
     if (todo.empty()) return std::printf("no such test\n"), 2;
