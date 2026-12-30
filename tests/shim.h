@@ -25,6 +25,8 @@ UINT_PTR Timer(HWND h, UINT_PTR id, UINT ms, TIMERPROC f);
 // TFT_EXE: the TwoFly.exe that this process stands for: a small file with a version in it (fakeexe.h).
 DWORD ModuleFile(HMODULE m, wchar_t* buf, DWORD n);
 std::string Version();
+// The log stays open: a virus scanner looks at every file that is closed after it was written to, and that is one line here.
+HANDLE Open(LPCWSTR path, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES sa, DWORD how, DWORD flags, HANDLE like);
 BOOL Start(LPCWSTR app, LPWSTR cmd, LPSECURITY_ATTRIBUTES a, LPSECURITY_ATTRIBUTES b, BOOL inherit, DWORD flags, LPVOID env, LPCWSTR dir,
            LPSTARTUPINFOW si, LPPROCESS_INFORMATION pi);
 
@@ -69,6 +71,7 @@ using tft_condition = ::tft::Condition;
 #define GetTickCount64() ::tft::Tick64()
 #define SetTimer(h, id, ms, f) ::tft::Timer(h, id, ms, f)
 #define GetModuleFileNameW(m, b, n) ::tft::ModuleFile(m, b, n)
+#define CreateFileW(p, a, s, sa, h, f, t) ::tft::Open(p, a, s, sa, h, f, t)
 #define CreateProcessW ::tft::Start
 #define WinHttpConnect(s, h, p, z) ::tft::Connect(s, h, p, z)
 #define sendto ::tft::SendTo

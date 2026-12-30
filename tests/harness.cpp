@@ -107,6 +107,8 @@ S Swap(S text, const S& from, const S& to) {
 // ---------------------------------------------------------------- files
 
 S Bytes(size_t n, unsigned seed) {
+    static const bool app = GetEnvironmentVariableW(L"TFT_ROLE", nullptr, 0) != 0;
+    if (app) return S(n, '\0');  // the constants of the tests are of no use to a TwoFly
     S out(n, '\0');
     unsigned long long x = seed * 0x9E3779B97F4A7C15ull + 1;
     for (size_t i = 0; i < n; i += 8) {
@@ -472,7 +474,8 @@ HANDLE Spawn(const S& exe, const S& cmd, const Env& env, const S& dir, DWORD* pi
     si.cb = sizeof si;
     PROCESS_INFORMATION pi{};
     std::wstring c = W(cmd), block = Block(env);
-    if (!CreateProcessW(W(exe).c_str(), &c[0], nullptr, nullptr, FALSE, CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT, &block[0], dir.empty() ? nullptr : W(dir).c_str(), &si, &pi)) {
+    if (!CreateProcessW(W(exe).c_str(), &c[0], nullptr, nullptr, FALSE, (exe == Me() ? DETACHED_PROCESS : CREATE_NO_WINDOW) | CREATE_UNICODE_ENVIRONMENT,  // no console: that is a process more
+                        &block[0], dir.empty() ? nullptr : W(dir).c_str(), &si, &pi)) {
         Check(false, "cannot start " + exe + ", error " + std::to_string(GetLastError()));
         return nullptr;
     }
@@ -499,11 +502,12 @@ Lab::Lab(const S& name) {
     env = {{"TWOFLY_TESTMODE", "1"}, {"TWOFLY_TEST_DATA", data}, {"TWOFLY_GAMES_DIR", top}, {"TWOFLY_NOUPDATE", "1"}, {"TWOFLY_TAB", "games"},
            {"TWOFLY_TEST_USERPROFILE", tree + "\\user"}, {"TWOFLY_TEST_PROFILE_ROOT", saves}, {"TWOFLY_TEST_LOCALAPPDATA", local},
            {"TWOFLY_TEST_LOBBIES", dir + "\\lobbies.txt"}, {"TWOFLY_TEST_API", Nobody()}, {"TWOFLY_SCREENSHOT", dir + "\\shot.bmp"},
-           {"TWOFLY_SCREENSHOT_SECONDS", "100000"}, {"TWOFLY_TEST_STUBVERSION", "0.2.6"}, {"TFT_ROLE", "app"},
+           {"TWOFLY_SCREENSHOT_SECONDS", "100000"}, {"TWOFLY_TEST_STUBVERSION", "0.2.6"}, {"TFT_ROLE", "app"}, {"TFT_EXE", N(files::Parent(W(Me()))) + "\\stub.exe"},
            {"OneDrive", ""}, {"OneDriveConsumer", ""}, {"OneDriveCommercial", ""}};
 }
 Lab::~Lab() {
     for (auto& a : apps) a.Kill();
+    CloseHandle(log);
 }
 App& Lab::Start(const Env& more, const S& arguments) {
     ++g_starts;
@@ -517,7 +521,18 @@ App& Lab::Start(const Env& more, const S& arguments) {
     apps.push_back(a);
     return apps.back();
 }
-S Lab::Log() { return Read(data + "\\logs\\twofly.log"); }
+S Lab::Log() {
+    if (log == INVALID_HANDLE_VALUE)
+        log = CreateFileW(W(data + "\\logs\\twofly.log").c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+    LARGE_INTEGER size{};
+    if (log == INVALID_HANDLE_VALUE || !GetFileSizeEx(log, &size)) return {};
+    S all((size_t)size.QuadPart, '\0');
+    OVERLAPPED at{};
+    DWORD n = 0;
+    ReadFile(log, &all[0], (DWORD)all.size(), &n, &at);
+    all.resize(n);
+    return all;
+}
 S Lab::Tool(const S& what, const Env& more) {
     Env all = more;
     all["TWOFLY_TEST_OUT"] = dir + "\\out.txt";
@@ -548,8 +563,11 @@ int Lab::Chunks() {
     WIN32_FIND_DATAW fd;
     HANDLE h = FindFirstFileW(W(data + "\\downloads\\*.job").c_str(), &fd);
     if (h == INVALID_HANDLE_VALUE) return 0;
-    do most = std::max(most, Count(Read(data + "\\downloads\\" + N(fd.cFileName)), "^c [0-9a-f]{64} 1$"));
-    while (FindNextFileW(h, &fd));
+    do {
+        int n = 0;
+        for (const auto& l : Lines(Read(data + "\\downloads\\" + N(fd.cFileName)))) n += l.size() == 68 && l.compare(0, 2, "c ") == 0 && l.back() == '1';
+        most = std::max(most, n);
+    } while (FindNextFileW(h, &fd));
     FindClose(h);
     return most;
 }
@@ -573,9 +591,11 @@ HWND App::Window(const wchar_t* cls, int ms) {
 }
 bool App::Ask(tft::Ask what, int ms) {
     const HWND h = Window();
+    int times = 0;  // twice: a thread says that it is done just before it posts what the window has to do
     const bool ok = Until([&] {
         DWORD_PTR r = 0;
-        return (SendMessageTimeoutW(h, tft::kAgent, what, 0, SMTO_NORMAL, 10000, &r) && r) || !Running();
+        times = SendMessageTimeoutW(h, tft::kAgent, what, 0, SMTO_NORMAL, 10000, &r) && r ? times + 1 : 0;
+        return times == 2 || !Running();
     }, ms);
     if (!ok) Check(false, "TwoFly comes to rest", Log());
     return ok && Running();
@@ -608,9 +628,13 @@ S App::Log() {
 }
 bool App::Saw(const S& re, int ms) {
     bool seen = false;
+    size_t at = 0;  // the lines before it were looked at
     Until([&] {
         const bool over = !Running();  // looked at first: what it wrote last still counts
-        return (seen = Rx(Log(), re)) || over;
+        const S log = Log();
+        const size_t end = log.rfind('\n') + 1;  // npos + 1 = 0
+        if (end > at) seen = Rx(log.substr(at, end - at), re), at = end;
+        return seen || over;
     }, ms);
     if (!seen) Say("     (not in the log: " + re + ")");
     return seen;

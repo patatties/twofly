@@ -106,6 +106,8 @@ int wmain(int argc, wchar_t** argv) {
     std::vector<Busy> busy;
     size_t next = 0;
     int pass = 0, fail = 0, starts = 0, broken = 0;
+    double cpu = 0;
+    int processes = 0;
     while (next < todo.size() || !busy.empty()) {
         while (next < todo.size() && (int)busy.size() < jobs) {
             const int index = (int)(todo[next] - &Cases()[0]);
@@ -131,7 +133,7 @@ int wmain(int argc, wchar_t** argv) {
             s.dwFlags = STARTF_USESTDHANDLES;
             s.hStdOutput = s.hStdError = out;
             PROCESS_INFORMATION pi{};
-            if (!CreateProcessW(me, &cmd[0], nullptr, nullptr, TRUE, CREATE_NO_WINDOW | CREATE_SUSPENDED, nullptr, nullptr, &s, &pi)) return std::printf("cannot start\n"), 2;
+            if (!CreateProcessW(me, &cmd[0], nullptr, nullptr, TRUE, DETACHED_PROCESS | CREATE_SUSPENDED, nullptr, nullptr, &s, &pi)) return std::printf("cannot start\n"), 2;
             AssignProcessToJobObject(r.job, pi.hProcess);
             ResumeThread(pi.hThread);
             CloseHandle(pi.hThread);
@@ -152,6 +154,9 @@ int wmain(int argc, wchar_t** argv) {
             DWORD code = 1;
             GetExitCodeProcess(r.process, &code);
             CloseHandle(r.process);
+            JOBOBJECT_BASIC_ACCOUNTING_INFORMATION used{};
+            QueryInformationJobObject(r.job, JobObjectBasicAccountingInformation, &used, sizeof used, nullptr);
+            cpu += (double)(used.TotalUserTime.QuadPart + used.TotalKernelTime.QuadPart) / 1e7, processes += used.TotalProcesses;
             CloseHandle(r.job);  // and with it whatever the case left running
             const S text = Read(r.dir + ".out");
             int p = 0, f = 0, n = 0;
@@ -170,6 +175,8 @@ int wmain(int argc, wchar_t** argv) {
                 if (crashed) std::printf("  FAIL %s\n", late ? "it does not end" : ("it ended with " + std::to_string(code)).c_str());
                 std::fflush(stdout);
             }
+            else for (const auto& l : Lines(text))
+                if (Has(l, "(not in the log:")) std::printf("%s waited for nothing%s\n", r.c->name, l.c_str());
             if (!f && !crashed && !keep) Drop(r.dir), Drop(r.dir + ".out");
             busy.erase(busy.begin() + i);
         }
@@ -182,6 +189,7 @@ int wmain(int argc, wchar_t** argv) {
     RemoveDirectoryW(W(root).c_str());
     if (fail || broken || keep) std::printf("Output: %s\n", root.c_str());
     std::printf("%d cases, %d checks, %d failed, TwoFly started %d times inside the test program, %.1f s\n", (int)todo.size(), pass + fail, fail + broken, starts, Now() - begin);
+    if (verbose) std::printf("%.1f s of processor time in %d processes\n", cpu, processes);
     std::printf(fail || broken ? "FAILED\n" : "ALL PASSED\n");
     return fail || broken ? 1 : 0;
 }

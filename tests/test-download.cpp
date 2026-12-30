@@ -79,7 +79,7 @@ struct Dl : Lab {
     bool Right(const S& bytes = kGta) { return Read(user + "\\GTA2\\GTA2.exe") == bytes; }
 };
 int Fetched(Server& s) { return (int)s.Requests("^200 /c/").size(); }
-int Asked(Server& s) { return (int)s.Requests("/c/").size(); }
+int Asked(Server& s) { return (int)s.Requests("^[0-9]+ /c/").size(); }
 const char kGtaReady[] = "GTA2 Online is ready to play";
 
 }  // namespace

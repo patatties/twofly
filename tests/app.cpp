@@ -44,6 +44,7 @@ LRESULT CALLBACK Proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         const auto* d = (const COPYDATASTRUCT*)lp;
         return PostMessageW(h, kAgent, kPress, (LPARAM) new std::string((const char*)d->lpData, d->cbData));
     }
+    if (msg == WM_DESTROY) g_closing = true;
     if (msg != kAgent) return g_real(h, msg, wp, lp);
     if (wp == kShot) {
         RefreshOffers();
@@ -55,6 +56,7 @@ LRESULT CALLBACK Proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     if (wp == kPercent) return location::Active() ? location::Now().percent + 1 : 0;
     if (!Read()) return 0;
     if (wp == kRead) return 1;
+    if (HIWORD(GetQueueStatus(QS_POSTMESSAGE))) return 0;  // what a thread has just told it comes first
     return !g_updating && !g_deleteBusy && !g_deleted && !location::Active() && g_settling.empty() && g_gameUpdating.empty() && !g_readDlg &&
            std::none_of(g_offers.begin(), g_offers.end(), [](const download::Item& i) { return i.state == download::State::Placed; });
 }

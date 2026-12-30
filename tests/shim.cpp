@@ -27,15 +27,23 @@ double Now() {
     return (double)c.QuadPart * per;
 }
 void Visited(const std::string& where) {
-    const std::wstring file = Var(L"TFT_NET");
-    if (file.empty()) return;
-    HANDLE h = CreateFileW(file.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS, 0, nullptr);
+    static const HANDLE h = CreateFileW(Var(L"TFT_NET").c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS, 0, nullptr);
     DWORD w;
     const std::string line = where + "\n";
-    if (h != INVALID_HANDLE_VALUE) ::WriteFile(h, line.data(), (DWORD)line.size(), &w, nullptr), CloseHandle(h);
+    ::WriteFile(h, line.data(), (DWORD)line.size(), &w, nullptr);
 }
 }  // namespace
 
+HANDLE Open(LPCWSTR path, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES sa, DWORD how, DWORD flags, HANDLE like) {
+    static std::wstring log;  // util::Log is one at a time
+    static HANDLE kept = INVALID_HANDLE_VALUE;
+    const size_t n = wcslen(path);
+    if (access != FILE_APPEND_DATA || n < 11 || wcscmp(path + n - 11, L"\\twofly.log")) return ::CreateFileW(path, access, share, sa, how, flags, like);
+    if (kept == INVALID_HANDLE_VALUE || log != path) log = path, kept = ::CreateFileW(path, access, share, sa, how, flags, like);
+    HANDLE h = INVALID_HANDLE_VALUE;
+    if (kept != INVALID_HANDLE_VALUE) DuplicateHandle(GetCurrentProcess(), kept, GetCurrentProcess(), &h, 0, FALSE, DUPLICATE_SAME_ACCESS);
+    return h;
+}
 int Speed() {
     static const int n = [] {
         const int v = _wtoi(Var(L"TFT_SPEED").c_str());
@@ -43,7 +51,10 @@ int Speed() {
     }();
     return n;
 }
-void Nap(DWORD ms) { ms == INFINITE ? ::Sleep(ms) : ::Sleep(ms && ms / Speed() == 0 ? 1 : ms / Speed()); }
+bool g_closing;  // TwoFly closes: what it waits for then is its own threads, and those are not faster
+void Nap(DWORD ms) {
+    if (g_closing) return ::Sleep(ms / 5);
+    ms == INFINITE ? ::Sleep(ms) : ::Sleep(ms && ms / Speed() == 0 ? 1 : ms / Speed()); }
 ULONGLONG Tick64() { return (ULONGLONG)(Now() * Speed()); }
 DWORD Tick() { return (DWORD)Tick64(); }
 UINT_PTR Timer(HWND h, UINT_PTR id, UINT ms, TIMERPROC f) { return ::SetTimer(h, id, ms / Speed() < 10 ? 10 : ms / Speed(), f); }
@@ -73,7 +84,7 @@ BOOL Start(LPCWSTR app, LPWSTR cmd, LPSECURITY_ATTRIBUTES a, LPSECURITY_ATTRIBUT
     if (GetFileAttributesW(exe.c_str()) == INVALID_FILE_ATTRIBUTES) return SetLastError(ERROR_FILE_NOT_FOUND), FALSE;
     wchar_t me[MAX_PATH];
     ::GetModuleFileNameW(nullptr, me, MAX_PATH);
-    return ::CreateProcessW(me, cmd, a, b, inherit, flags | CREATE_NO_WINDOW, env, dir, si, pi);
+    return ::CreateProcessW(me, cmd, a, b, inherit, flags | DETACHED_PROCESS, env, dir, si, pi);
 }
 
 HINTERNET Connect(HINTERNET s, LPCWSTR host, INTERNET_PORT port, DWORD zero) {

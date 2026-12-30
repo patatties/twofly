@@ -577,7 +577,7 @@ CASE("location: on a Mac, pick, move and cancel") {
     a.Press("stop");
     const S cancel = p.Request("cancel");
     p.Say(kReady + "note=Stopped. Nothing was moved.\n");
-    a.Saw("Stopped\\. Nothing was moved");
+    a.ShotWhen("Stopped\\. Nothing was moved");
     a.Close();
     Check(!pick.empty() && Has(move, "action=move\nto=/Volumes/Disk/TwoFly\n") && !cancel.empty(), "pick, move and cancel reach the Mac side", a.Log());
     Check(Has(Swap(pick, Group(pick, "^id=(\\S+)"), "ID"), "version=2\nid=ID\naction=pick\ngames=1\nunit=Call of Duty 2 Online\nitem=CoD2 Online\n") && !Has(pick, "notes") && !Has(pick, "Photos"), "pick names the games on GAMES and their folders, nothing else", pick);

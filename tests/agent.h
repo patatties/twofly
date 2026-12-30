@@ -24,5 +24,6 @@ int RunApp(HINSTANCE inst);  // TwoFly itself, in this process
 DWORD ModuleFile(HMODULE m, wchar_t* buf, DWORD n);
 std::string Version();
 int Speed();
+extern bool g_closing;
 
 }  // namespace tft

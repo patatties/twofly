@@ -147,6 +147,7 @@ struct Lab {
     S Log();
     S Tool(const S& what, const Env& more = {});  // --mod-test: its answer
     S Cards(const Env& more = {}, const S& re = "");  // one start, until it is idle (or says this): the tab as text
+    HANDLE log = INVALID_HANDLE_VALUE;            // stays open, as in shim.cpp
     S Section(const S& name);                     // of twofly.ini
     void Alive(int seconds = 30);                 // the helper of the Mac app is there
     int Chunks();                                 // checked chunks of the unfinished download that has the most
