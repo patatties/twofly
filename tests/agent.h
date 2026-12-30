@@ -19,6 +19,7 @@ enum Ask : WPARAM {
 };
 constexpr char kVersionMark[] = "TFT-VERSION:";
 
+int ModTest(const std::string& what, const std::wstring& part = L"");  // what --mod-test does, in this process
 int RunApp(HINSTANCE inst);  // TwoFly itself, in this process
 
 DWORD ModuleFile(HMODULE m, wchar_t* buf, DWORD n);

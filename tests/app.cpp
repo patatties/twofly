@@ -69,6 +69,8 @@ ATOM Register(const WNDCLASSEXW* wc) {
     return ::RegisterClassExW(&mine);
 }
 
+int ModTest(const std::string& what, const std::wstring& part) { return ::ModTest(what, part); }
+
 int RunApp(HINSTANCE inst) {
     // Windows does not let anybody change or delete a program that runs: the stand-in for TwoFly.exe is held like one.
     const std::wstring exe = Env(L"TFT_EXE");

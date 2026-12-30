@@ -146,10 +146,12 @@ struct Lab {
     App& Start(const Env& more = {}, const S& arguments = "");
     S Log();
     S Tool(const S& what, const Env& more = {});  // --mod-test: its answer
+    S Here(const S& what, const Env& more = {});  // the same without a start, for what does not remember anything
     S Cards(const Env& more = {}, const S& re = "");  // one start, until it is idle (or says this): the tab as text
     HANDLE log = INVALID_HANDLE_VALUE;            // stays open, as in shim.cpp
     S Section(const S& name);                     // of twofly.ini
-    void Alive(int seconds = 30);                 // the helper of the Mac app is there
+    void Alive(int seconds = 8);  // at most 10 s off counts
+                    // the helper of the Mac app is there
     int Chunks();                                 // checked chunks of the unfinished download that has the most
     bool WaitChunks(int n);
     std::vector<S> Leftovers();                   // temporary files and jobs

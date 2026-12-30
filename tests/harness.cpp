@@ -540,6 +540,25 @@ S Lab::Tool(const S& what, const Env& more) {
     if (Start(all, "--mod-test " + what).Ended() < 0) Check(false, "--mod-test " + what + " ends");
     return Read(dir + "\\out.txt");
 }
+S Lab::Here(const S& what, const Env& more) {
+    Env all = env;
+    for (const auto& kv : more) all[kv.first] = kv.second;
+    all["TWOFLY_TEST_OUT"] = dir + "\\out.txt";
+    for (const S own : {"TFT_ROLE", "TFT_EXE"}) all.erase(own);
+    std::map<std::wstring, std::pair<bool, std::wstring>> was;
+    for (const auto& kv : all) {
+        wchar_t b[2048];
+        const std::wstring name = W(kv.first);
+        const DWORD n = GetEnvironmentVariableW(name.c_str(), b, 2048);
+        was[name] = {n != 0, std::wstring(b, n)};
+        SetEnvironmentVariableW(name.c_str(), kv.second.empty() ? nullptr : W(kv.second).c_str());
+    }
+    Drop(dir + "\\out.txt");
+    Sleep(25);  // the beat of the Mac helper is read once a second, and a second is 20 ms here
+    tft::ModTest(what);
+    for (const auto& w : was) SetEnvironmentVariableW(w.first.c_str(), w.second.first ? w.second.second.c_str() : nullptr);
+    return Read(dir + "\\out.txt");
+}
 S Lab::Cards(const Env& more, const S& re) {
     App& a = Start(more);
     S text;
