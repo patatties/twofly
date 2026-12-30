@@ -99,6 +99,15 @@ int wmain(int argc, wchar_t** argv) {
     const HDESK desk = CreateDesktopW(L"TwoFlyTests", nullptr, nullptr, 0, GENERIC_ALL, nullptr);
     if (!desk) return std::printf("no desktop for the tests, error %lu\n", GetLastError()), 2;
     const S root = base + "\\" + std::to_string(GetCurrentProcessId());
+    WIN32_FIND_DATAW fd;  // what earlier runs left, for who wanted to look at it
+    const HANDLE find = FindFirstFileW(W(base + "\\*").c_str(), &fd);
+    for (BOOL more = find != INVALID_HANDLE_VALUE; more; more = FindNextFileW(find, &fd)) {
+        const DWORD id = (DWORD)_wtoi(fd.cFileName);
+        const HANDLE p = id ? OpenProcess(SYNCHRONIZE, FALSE, id) : nullptr;
+        if (p) CloseHandle(p);
+        else if (id) Drop(base + "\\" + N(fd.cFileName));
+    }
+    FindClose(find);
     MakeDir(root);
     SetFileAttributesW(W(root).c_str(), FILE_ATTRIBUTE_NOT_CONTENT_INDEXED);  // Windows Search has no use for them
     Put(root + "\\lobbies.txt", "");  // JOIN is empty; one file for all of them: a virus scanner looks at every new file
@@ -161,6 +170,7 @@ int wmain(int argc, wchar_t** argv) {
             JOBOBJECT_BASIC_ACCOUNTING_INFORMATION used{};
             QueryInformationJobObject(r.job, JobObjectBasicAccountingInformation, &used, sizeof used, nullptr);
             cpu += (double)(used.TotalUserTime.QuadPart + used.TotalKernelTime.QuadPart) / 1e7, processes += used.TotalProcesses;
+            TerminateJobObject(r.job, 1);
             CloseHandle(r.job);  // and with it whatever the case left running
             const S text = Read(r.dir + ".out");
             int p = 0, f = 0, n = 0;

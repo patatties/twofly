@@ -107,10 +107,11 @@ int Lookup(const char* host, const char* service, const addrinfo* hints, addrinf
 
 namespace {
 bool Ours(DWORD pid) {
-    static const HANDLE job = OpenJobObjectW(JOB_OBJECT_QUERY, FALSE, Var(L"TFT_JOB").c_str());
+    const HANDLE job = OpenJobObjectW(JOB_OBJECT_QUERY, FALSE, Var(L"TFT_JOB").c_str());  // not kept: the job ends with its last handle
     BOOL in = FALSE;
     HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
     if (h) IsProcessInJob(h, job, &in), CloseHandle(h);
+    if (job) CloseHandle(job);
     return !job || in;
 }
 }  // namespace
