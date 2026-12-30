@@ -144,6 +144,7 @@ struct Lab {
     Env env;
     std::deque<App> apps;
     App& Start(const Env& more = {}, const S& arguments = "");
+    App& Next();                                  // the TwoFly that one of them started in its place
     S Log();
     S Tool(const S& what, const Env& more = {});  // --mod-test: its answer
     S Here(const S& what, const Env& more = {});  // the same without a start, for what does not remember anything
@@ -156,12 +157,16 @@ struct Lab {
     bool WaitChunks(int n);
     std::vector<S> Leftovers();                   // temporary files and jobs
 };
+S Get(const S& variable);  // of the environment
+unsigned long Icacls(const S& words);  // 0 = done
 S StubExe();  // stands in for a game: writes down how it was started
 HANDLE Spawn(const S& exe, const S& cmd, const Env& env = {}, const S& dir = "", DWORD* pid = nullptr);
 HANDLE RunStub(const S& exe, const S& hold, const S& dir = "");  // runs until the file hold is gone
 void Finish(HANDLE process, const S& hold);
 HWND Find(DWORD pid, const wchar_t* cls);
 
+// The files that a test put in the Recycle Bin from below this folder: out of it again; their names.
+std::vector<S> FromBinBelow(const S& folder);
 // What a delete put in the Recycle Bin, by the log; and out of it again.
 std::vector<S> Bin(const S& log);
 void FromBin(const S& log);

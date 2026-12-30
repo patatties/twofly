@@ -1,6 +1,7 @@
 #include "harness.h"
 
 #include <shellapi.h>
+#include <sddl.h>
 #include <shlobj.h>
 #include <winioctl.h>
 
@@ -494,6 +495,11 @@ HWND Find(DWORD pid, const wchar_t* cls) {
     return nullptr;
 }
 
+S Get(const S& name) {
+    wchar_t b[2048];
+    return N(std::wstring(b, GetEnvironmentVariableW(W(name).c_str(), b, 2048)));
+}
+
 Lab::Lab(const S& name) {
     dir = Opt().root + "\\" + name, data = dir + "\\data", tree = dir + "\\tree", top = tree + "\\app", games = top + "\\Games";
     user = tree + "\\user\\TwoFly", saves = tree + "\\saves", out = tree + "\\outside", local = dir + "\\local", fresh = dir + "\\new";
@@ -518,6 +524,28 @@ App& Lab::Start(const Env& more, const S& arguments) {
     a.from = Log().size();
     const S as = all.count("TFT_EXE") && !all["TFT_EXE"].empty() ? all["TFT_EXE"] : Me();
     a.process = Spawn(Me(), "\"" + as + "\"" + (arguments.empty() ? "" : " " + arguments), all, "", &a.pid);
+    apps.push_back(a);
+    return apps.back();
+}
+App& Lab::Next() {
+    App a;
+    a.lab = this;
+    const HANDLE job = OpenJobObjectW(JOB_OBJECT_QUERY, FALSE, W(Get("TFT_JOB")).c_str());
+    Until([&] {
+        for (HWND top : {HWND_MESSAGE, (HWND) nullptr})
+            for (HWND h = nullptr; (h = FindWindowExW(top, h, L"TwoFlyV2", nullptr));) {
+                DWORD id = 0;
+                GetWindowThreadProcessId(h, &id);
+                if (std::any_of(apps.begin(), apps.end(), [&](const App& x) { return x.pid == id; })) continue;
+                BOOL ours = FALSE;
+                HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | SYNCHRONIZE, FALSE, id);
+                if (p && IsProcessInJob(p, job, &ours) && ours) return a.process = p, a.pid = id, true;
+                if (p) CloseHandle(p);
+            }
+        return false;
+    });
+    CloseHandle(job);
+    if (!a.pid) Check(false, "there is a TwoFly that was started by itself", Log());
     apps.push_back(a);
     return apps.back();
 }
@@ -673,6 +701,14 @@ void App::Kill() {
     if (Running()) TerminateProcess(process, 77), WaitForSingleObject(process, 10000);
 }
 
+DWORD Icacls(const S& words) {
+    DWORD code = 1;
+    HANDLE h = Spawn("C:\\Windows\\SysWOW64\\icacls.exe", "icacls " + words);
+    WaitForSingleObject(h, 20000);
+    GetExitCodeProcess(h, &code);
+    CloseHandle(h);
+    return code;
+}
 S StubExe() {
     static const S bytes = Read(N(files::Parent(W(Me()))) + "\\stub.exe");
     return bytes;
@@ -691,6 +727,39 @@ std::vector<S> Bin(const S& log) {
     std::vector<S> out;
     for (const auto& l : Lines(log))
         if (Has(l, "in the bin: ")) out.push_back(l.substr(l.find("in the bin: ") + 12));
+    return out;
+}
+std::vector<S> FromBinBelow(const S& folder) {
+    std::vector<S> out;
+    HANDLE token = nullptr;
+    BYTE user[256];
+    DWORD n = 0;
+    LPWSTR sid = nullptr;
+    OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token);
+    if (!GetTokenInformation(token, TokenUser, user, sizeof user, &n) || !ConvertSidToStringSidW(((TOKEN_USER*)user)->User.Sid, &sid)) return out;
+    CloseHandle(token);
+    const S bin = folder.substr(0, 2) + "\\$Recycle.Bin\\" + N(sid);
+    LocalFree(sid);
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW(W(bin + "\\$I*").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return out;
+    FILETIME now;
+    GetSystemTimeAsFileTime(&now);
+    do {
+        // only what came in during the last minutes: 1 in the high part is 7 minutes
+        if (now.dwHighDateTime - fd.ftLastWriteTime.dwHighDateTime > 2) continue;
+        const S raw = Read(bin + "\\" + N(fd.cFileName));  // version, size, date, length, the path it had
+        if (raw.size() < 30) continue;
+        std::wstring was((raw.size() - 28) / 2, L'\0');
+        memcpy(&was[0], raw.data() + 28, was.size() * 2);
+        const S from = N(was.c_str());
+        if (from.compare(0, folder.size() + 1, folder + "\\") != 0) continue;
+        out.push_back(from.substr(from.rfind('\\') + 1));
+        Drop(bin + "\\$R" + N(fd.cFileName).substr(2));
+        Drop(bin + "\\" + N(fd.cFileName));
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    std::sort(out.begin(), out.end());
     return out;
 }
 void FromBin(const S& log) {

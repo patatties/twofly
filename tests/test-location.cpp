@@ -273,27 +273,15 @@ CASE("location: the disk is full") {
     Check(Has(log, "games location: The disk is full"), "full during the move: a clear message", log);
     Check(p.Safe() && !Has(p.where, "=both") && p.Clean(), "every game whole in one place, no half files", p.where);
 }
-static DWORD Icacls(const S& words) {
-    DWORD code = 1;
-    HANDLE h = Spawn(util::N(L"C:\\Windows\\SysWOW64\\icacls.exe"), "icacls " + words);
-    WaitForSingleObject(h, 20000);
-    GetExitCodeProcess(h, &code);
-    CloseHandle(h);
-    return code;
-}
-static S Var(const wchar_t* name) {
-    wchar_t b[512];
-    return util::N(std::wstring(b, GetEnvironmentVariableW(name, b, 512)));
-}
 CASE("location: folders that cannot be used") {
     Pc p("a");
     p.PutGames(p.old);
     const S locked = p.dir + "\\locked", cloud = p.dir + "\\cloud";
     MakeDir(locked);
     MakeDir(cloud + "\\Empty");
-    if (Icacls("\"" + locked + "\" /deny \"" + Var(L"USERNAME") + ":(OI)(CI)(W)\"")) Check(false, "icacls");
+    if (Icacls("\"" + locked + "\" /deny \"" + Get("USERNAME") + ":(OI)(CI)(W)\"")) Check(false, "icacls");
     const Env refused = {{locked, "does not let TwoFly write there"}, {p.old + "\\Inside", "is inside .* where your games are now"}, {p.tree + "\\user", "That is your games location already"},
-                         {"\\\\localhost\\share\\games", "network folder"}, {Var(L"ProgramW6432") + "\\Games", "belongs to Windows"}, {Var(L"ProgramFiles") + "\\Games", "belongs to Windows"}, {Var(L"SystemRoot") + "\\Temp\\Games", "belongs to Windows"},
+                         {"\\\\localhost\\share\\games", "network folder"}, {Get("ProgramW6432") + "\\Games", "belongs to Windows"}, {Get("ProgramFiles") + "\\Games", "belongs to Windows"}, {Get("SystemRoot") + "\\Temp\\Games", "belongs to Windows"},
                          {"Q:\\Games", "That disk is not there"}, {cloud + "\\Empty", "is synced \\(OneDrive\\)"}};
     App& a = p.Start({{"OneDrive", cloud}});
     a.Idle();

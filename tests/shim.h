@@ -22,7 +22,7 @@ DWORD Tick();
 ULONGLONG Tick64();
 UINT_PTR Timer(HWND h, UINT_PTR id, UINT ms, TIMERPROC f);
 
-// TFT_EXE: the TwoFly.exe that this process stands for: a small file with a version in it (fakeexe.h).
+// TFT_EXE: the TwoFly.exe that this process stands for: a small file with a version in it (test-update.cpp).
 DWORD ModuleFile(HMODULE m, wchar_t* buf, DWORD n);
 std::string Version();
 // The log stays open: a virus scanner looks at every file that is closed after it was written to, and that is one line here.
