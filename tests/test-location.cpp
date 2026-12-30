@@ -539,7 +539,7 @@ const S kReady = "state=ready\npath=~/Games/TwoFly\n", kPath = "path=~/Games/Two
 const S kMoving = "state=moving\n" + kPath + "to=/Volumes/Disk/TwoFly\npercent=42\ngame=Call of Duty 2\nnumber=1\ncount=1\n";
 }  // namespace
 
-CASE("location: on a Mac, SETTINGS") {
+SLOW_CASE("location: on a Mac, SETTINGS") {
     Mac p("a");
     for (const S flag : {"", "1"}) {  // no switch, or the one that no Mac app ever set: an older Mac app with this exe in it
         p.Say(kReady);
@@ -589,7 +589,7 @@ CASE("location: on a Mac, pick, move and cancel") {
     Check(Has(Swap(pick, Group(pick, "^id=(\\S+)"), "ID"), "version=2\nid=ID\naction=pick\ngames=1\nunit=Call of Duty 2 Online\nitem=CoD2 Online\n") && !Has(pick, "notes") && !Has(pick, "Photos"), "pick names the games on GAMES and their folders, nothing else", pick);
     Check(Has(a.Log(), "question: Keep your games here? | /Volumes/Disk/TwoFly | 1 game (4.7 GB) moves there from ~/Games/TwoFly | 111.8 GB is free there."), "the question: how many, how big, from where, to where, the free space", a.Log());
 }
-CASE("location: on a Mac, a shared folder and an open game") {
+SLOW_CASE("location: on a Mac, a shared folder and an open game") {
     Mac p("a");
     p.Say("state=picked\nid=q1\n" + kPath + "to=~/Mine\nfrom=~/Library/CloudStorage/OneDrive-Personal/games/Games\ngames=1\nbytes=5000000000\nfree=120000000000\nsynced=yes\n");
     App& a = p.Start({{"TWOFLY_TEST_ANSWER", "no"}});
