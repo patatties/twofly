@@ -151,15 +151,15 @@ CASE("exefile: whole, cut off and damaged files") {
     Check(cut, "cut off anywhere");
     Check(damaged, "damaged headers and tables");
 }
-SLOW_CASE("exefile: with AddressSanitizer") {
-    const S d = Opt().root + "\\asan", exe = Get("TFT_ASAN");
-    Put(d, {{"a.exe", S8()}, {"b.exe", Signed(U8() + Note())}, {"c.exe", S8() + Note()}});
-    DWORD code = 1;
-    const S out = d + "\\out.txt";
-    HANDLE h = Spawn("C:\\Windows\\SysWOW64\\cmd.exe", "cmd /c \"\"" + exe + "\" \"" + d + "\\a.exe\" \"" + d + "\\b.exe\" \"" + d + "\\c.exe\" > \"" + out + "\" 2>&1\"");
+SLOW_CASE("sign: tools\\sign.ps1 and the real signtool") {
+    const S d = Opt().root + "\\sign", out = Opt().root + "\\sign.txt";
+    MakeDir(d);
+    Put(Opt().root + "\\small.exe", StubExe());
+    HANDLE h = Spawn("C:\\Windows\\System32\\cmd.exe", "cmd /c \"powershell -NoProfile -ExecutionPolicy Bypass -File \"" + Opt().tools + "\\test-sign.ps1\" -Exe \"" + Opt().exe + "\" -Out \"" + d + "\" -Small \"" + Opt().root + "\\small.exe\" -Asan \"" + Get("TFT_ASAN") + "\" > \"" + out + "\" 2>&1\"");
     WaitForSingleObject(h, INFINITE);
-    GetExitCodeProcess(h, &code);
-    Check(!code && Rx(Read(out), "^INFO"), "exefile-test: no byte outside a file is read", Read(out));
+    int n = 0;
+    for (const auto& l : Lines(Read(out))) Say(l), n += l.compare(0, 5, "PASS ") == 0 || l.compare(0, 5, "FAIL ") == 0;
+    Check(n == 25, "all of tools\\test-sign.ps1 was done: " + std::to_string(n));
 }
 
 CASE("update: the link goes to the settings") {

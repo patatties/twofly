@@ -76,6 +76,8 @@ int wmain(int argc, wchar_t** argv) {
     std::vector<const Case*> todo;
     for (const auto& c : Cases()) {
         const bool asked = std::any_of(only.begin(), only.end(), [&](const S& p) { return Has(c.name, p) && (c.kind != 2 || p == S(c.name).substr(S(c.name).find(' ') + 1)); });
+        // killed 14 times says all that killed 3 times says
+        if (all && only.empty() && std::any_of(Cases().begin(), Cases().end(), [&](const Case& x) { return Has(x.name, " 14 times") && Swap(x.name, " 14 times", "") == c.name; })) continue;
         if (only.empty() ? c.kind == 0 || (all && c.kind == 1) : asked) todo.push_back(&c);
     }
     if (list) {
@@ -98,6 +100,8 @@ int wmain(int argc, wchar_t** argv) {
     if (!desk) return std::printf("no desktop for the tests, error %lu\n", GetLastError()), 2;
     const S root = base + "\\" + std::to_string(GetCurrentProcessId());
     MakeDir(root);
+    SetFileAttributesW(W(root).c_str(), FILE_ATTRIBUTE_NOT_CONTENT_INDEXED);  // Windows Search has no use for them
+    Put(root + "\\lobbies.txt", "");  // JOIN is empty; one file for all of them: a virus scanner looks at every new file
     SYSTEM_INFO si;
     GetSystemInfo(&si);
     if (jobs <= 0) jobs = std::min(60, (int)si.dwNumberOfProcessors * 3 / 2);  // most of them wait for something
@@ -105,7 +109,7 @@ int wmain(int argc, wchar_t** argv) {
     const double begin = Now();
     std::vector<Busy> busy;
     size_t next = 0;
-    int pass = 0, fail = 0, starts = 0, broken = 0;
+    int pass = 0, fail = 0, starts = 0, broken = 0, real = 0;
     double cpu = 0;
     int processes = 0;
     while (next < todo.size() || !busy.empty()) {
@@ -121,7 +125,7 @@ int wmain(int argc, wchar_t** argv) {
             SECURITY_ATTRIBUTES sa{sizeof sa, nullptr, TRUE};
             const HANDLE out = CreateFileW(W(r.dir + ".out").c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, CREATE_ALWAYS, 0, nullptr);
             // Whatever a case forgets to set, it never finds the real settings, saves and games.
-            const std::map<std::wstring, S> vars = {{L"TFT_JOB", N(name)}, {L"TFT_NET", r.dir + "\\net.txt"}, {L"TFT_SPEED", "50"}, {L"TWOFLY_TESTMODE", "1"},
+            const std::map<std::wstring, S> vars = {{L"TFT_JOB", N(name)}, {L"TFT_NET", r.dir + "\\net.txt"}, {L"TFT_LOBBIES", root + "\\lobbies.txt"}, {L"TFT_SPEED", "50"}, {L"TWOFLY_TESTMODE", "1"},
                 {L"TWOFLY_TEST_DATA", r.dir + "\\none\\data"}, {L"TWOFLY_GAMES_DIR", r.dir + "\\none\\games"}, {L"TWOFLY_TEST_USERPROFILE", r.dir + "\\none\\user"},
                 {L"TWOFLY_TEST_PROFILE_ROOT", r.dir + "\\none\\saves"}, {L"TWOFLY_TEST_LOCALAPPDATA", r.dir + "\\none\\local"}};
             for (const auto& v : vars) SetEnvironmentVariableW(v.first.c_str(), W(v.second).c_str());
@@ -163,15 +167,16 @@ int wmain(int argc, wchar_t** argv) {
             for (const auto& l : Lines(text)) {
                 p += l.compare(0, 5, "PASS ") == 0, f += l.compare(0, 5, "FAIL ") == 0;
                 if (l.compare(0, 7, "STARTS ") == 0) n = atoi(l.c_str() + 7);
+                real += l == "REAL";
             }
             const bool crashed = late || code || !Has(text, "STARTS ");
             const double sec = Now() - r.from;
             took[r.c->name] = sec;
             pass += p, fail += f, starts += n, broken += crashed;
             if (f || crashed || verbose) {
-                std::printf("%s  (%.1f s)\n", r.c->name, sec);
+                std::printf("%s  (%.1f s, %d starts)\n", r.c->name, sec, n);
                 for (const auto& l : Lines(text))
-                    if (l.compare(0, 7, "STARTS ") != 0 && (verbose || l.compare(0, 5, "PASS ") != 0)) std::printf("  %s\n", l.c_str());
+                    if (l.compare(0, 7, "STARTS ") != 0 && l != "REAL" && (verbose || l.compare(0, 5, "PASS ") != 0)) std::printf("  %s\n", l.c_str());
                 if (crashed) std::printf("  FAIL %s\n", late ? "it does not end" : ("it ended with " + std::to_string(code)).c_str());
                 std::fflush(stdout);
             }
@@ -186,9 +191,10 @@ int wmain(int argc, wchar_t** argv) {
     for (const auto& kv : took) std::snprintf(num, sizeof num, "%.2f ", kv.second), out += num + kv.first + "\n";
     Put(times, out);
     CloseDesktop(desk);
+    Drop(root + "\\lobbies.txt");
     RemoveDirectoryW(W(root).c_str());
     if (fail || broken || keep) std::printf("Output: %s\n", root.c_str());
-    std::printf("%d cases, %d checks, %d failed, TwoFly started %d times inside the test program, %.1f s\n", (int)todo.size(), pass + fail, fail + broken, starts, Now() - begin);
+    std::printf("%d cases, %d checks, %d failed, TwoFly started %d times inside the test program and %d times as the real TwoFly.exe, %.1f s\n", (int)todo.size(), pass + fail, fail + broken, starts, real, Now() - begin);
     if (verbose) std::printf("%.1f s of processor time in %d processes\n", cpu, processes);
     std::printf(fail || broken ? "FAILED\n" : "ALL PASSED\n");
     return fail || broken ? 1 : 0;

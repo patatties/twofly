@@ -27,6 +27,7 @@ double Now() {
     return (double)c.QuadPart * per;
 }
 void Visited(const std::string& where) {
+    if (where.compare(0, 7, "OUTSIDE") != 0) return;
     static const HANDLE h = CreateFileW(Var(L"TFT_NET").c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS, 0, nullptr);
     DWORD w;
     const std::string line = where + "\n";

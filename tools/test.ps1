@@ -62,10 +62,18 @@ if (Newer "$out\twofly.res.o" ([IO.Directory]::GetFiles("$root\res") + "$root\VE
     [IO.File]::WriteAllText("$out\version.h", "#define TF_VER_MAJOR $($v[0])`n#define TF_VER_MINOR $($v[1])`n#define TF_VER_PATCH $($v[2])`n#define TF_VER_STRING `"$version`"`n")
     & "$Toolchain\i686-w64-mingw32-windres.exe" -I "$root\res" -I $out -O coff -o "$out\twofly.res.o" "$root\res\twofly.rc"
 }
+if ($All) {
+    if (Newer "$out\exefile-test.exe" "$PSScriptRoot\exefile-test.cpp", "$root\src\exefile.cpp", "$root\src\exefile.h") {
+        $jobs_ += Launch $cxx "-std=c++17 -O1 -fsanitize=address `"$PSScriptRoot\exefile-test.cpp`" -o `"$out\exefile-test.exe`""
+    }
+    $env:PATH = "$Toolchain\..\i686-w64-mingw32\bin;$env:PATH"; $env:TFT_ASAN = "$out\exefile-test.exe"
+}
 Finish $jobs_
 $program = "$out\twofly-tests.exe"
+# There are hundreds of starts: a DLL is loaded when it is needed.
+$lazy = ('winhttp', 'dwmapi', 'uxtheme', 'comctl32', 'ole32', 'shell32', 'crypt32', 'bcrypt', 'version', 'imm32', 'winmm', 'ws2_32' | ForEach-Object { "-Wl,-Xlink=-delayload:$_.dll" }) -join ' '
 if (Newer $program (@($objects | ForEach-Object { $_.Trim('"') }) + "$out\twofly.res.o")) {
-    Finish @(Launch $cxx "-municode -static -s $($objects -join ' ') `"$out\twofly.res.o`" -o `"$program`" -lwinhttp -lws2_32 -lbcrypt -lshlwapi -lshell32 -lole32 -ldwmapi -luxtheme -lcomctl32 -lgdi32 -luser32 -luuid -lversion -lwinmm -lcrypt32 -limm32 -lpsapi")
+    Finish @(Launch $cxx "-municode -static -s $lazy $($objects -join ' ') `"$out\twofly.res.o`" -o `"$program`" -lwinhttp -lws2_32 -lbcrypt -lshlwapi -lshell32 -lole32 -ldwmapi -luxtheme -lcomctl32 -lgdi32 -luser32 -luuid -lversion -lwinmm -lcrypt32 -limm32 -lpsapi -ldelayimp")
 }
 if ($jobs_) { Write-Host "built in $([Math]::Round($watch.Elapsed.TotalSeconds, 1)) s" }
 if ($BuildOnly) { exit 0 }

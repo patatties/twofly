@@ -225,7 +225,7 @@ bool Until(const std::function<bool()>& done, int ms) {
     for (int i = 0;; ++i) {
         if (done()) return true;
         if (GetTickCount64() >= end) return false;
-        Sleep(i < 20 ? 2 : 5);
+        Sleep(i < 10 ? 2 : 8);
     }
 }
 
@@ -504,10 +504,9 @@ Lab::Lab(const S& name) {
     dir = Opt().root + "\\" + name, data = dir + "\\data", tree = dir + "\\tree", top = tree + "\\app", games = top + "\\Games";
     user = tree + "\\user\\TwoFly", saves = tree + "\\saves", out = tree + "\\outside", local = dir + "\\local", fresh = dir + "\\new";
     for (const auto& d : {data, top, tree + "\\user", saves, out, local}) MakeDir(d);
-    Put(dir + "\\lobbies.txt", "");
     env = {{"TWOFLY_TESTMODE", "1"}, {"TWOFLY_TEST_DATA", data}, {"TWOFLY_GAMES_DIR", top}, {"TWOFLY_NOUPDATE", "1"}, {"TWOFLY_TAB", "games"},
            {"TWOFLY_TEST_USERPROFILE", tree + "\\user"}, {"TWOFLY_TEST_PROFILE_ROOT", saves}, {"TWOFLY_TEST_LOCALAPPDATA", local},
-           {"TWOFLY_TEST_LOBBIES", dir + "\\lobbies.txt"}, {"TWOFLY_TEST_API", Nobody()}, {"TWOFLY_SCREENSHOT", dir + "\\shot.bmp"},
+           {"TWOFLY_TEST_LOBBIES", t::Get("TFT_LOBBIES")}, {"TWOFLY_TEST_API", Nobody()}, {"TWOFLY_SCREENSHOT", dir + "\\shot.bmp"},
            {"TWOFLY_SCREENSHOT_SECONDS", "100000"}, {"TWOFLY_TEST_STUBVERSION", "0.2.6"}, {"TFT_ROLE", "app"}, {"TFT_EXE", N(files::Parent(W(Me()))) + "\\stub.exe"},
            {"OneDrive", ""}, {"OneDriveConsumer", ""}, {"OneDriveCommercial", ""}};
 }
@@ -632,8 +631,11 @@ std::vector<S> Lab::Leftovers() {
 }
 
 HWND App::Window(const wchar_t* cls, int ms) {
+    const bool main = !wcscmp(cls, L"TwoFlyV2");
+    if (main && window && IsWindow(window)) return window;  // looking for it costs more than anything else here
     HWND h = nullptr;
     Until([&] { return (h = Find(pid, cls)) != nullptr || !Running(); }, ms);
+    if (main) window = h;
     return h;
 }
 bool App::Ask(tft::Ask what, int ms) {

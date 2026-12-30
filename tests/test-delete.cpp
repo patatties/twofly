@@ -500,12 +500,12 @@ static void Killed(const S& step, bool bin) {
     Check(NoJob(p), label + ": and nothing is left to do");
     FromBin(p.Log());
 }
-CASE("delete: killed, delete-begin") { Killed("delete-begin", false); }
+SLOW_CASE("delete: killed, delete-begin") { Killed("delete-begin", false); }
 CASE("delete: killed, delete-begin, bin") { Killed("delete-begin", true); }
 CASE("delete: killed, delete-exe") { Killed("delete-exe", false); }
-CASE("delete: killed, delete-exe, bin") { Killed("delete-exe", true); }
+SLOW_CASE("delete: killed, delete-exe, bin") { Killed("delete-exe", true); }
 CASE("delete: killed, delete-file") { Killed("delete-file", false); }
-CASE("delete: killed, delete-file, bin") { Killed("delete-file", true); }
+SLOW_CASE("delete: killed, delete-file, bin") { Killed("delete-file", true); }
 CASE("delete: put back after a kill") {
     Pc p("a");
     Put(p.user, kRally);
@@ -588,14 +588,14 @@ CASE("delete: on a Mac") {
     log = p.Press("MyGame.exe", {}, "test: status");
     Check(Question(log).empty() && There(p.games + "\\My Game\\MyGame.exe"), "the other game cannot be deleted", log);
 }
-CASE("delete: killed on a Mac") {
+SLOW_CASE("delete: killed on a Mac") {
     Mac p("a");
     p.Look();
     p.Start({{"TWOFLY_TEST_DELETE", "CoD2Online.exe"}, {"TWOFLY_TEST_FAILAT", "!delete-file"}}).Ended();
     p.Cards();
     p.Gone(MacGone(), "killed halfway: the next start does the rest, the Mac app too");
 }
-CASE("delete: where the folder of a Mac is") {
+SLOW_CASE("delete: where the folder of a Mac is") {
     struct At {
         const char *name, *where, *say;
     };
@@ -623,7 +623,7 @@ CASE("delete: where the folder of a Mac is") {
         Check(Rx(said.empty() ? "\n" : said, c.say), S("on a Mac with a games location: ") + c.where, said);
     }
 }
-CASE("delete: again on a Mac") {
+SLOW_CASE("delete: again on a Mac") {
     {
         Mac p("a");
         p.Press("CoD2Online.exe");

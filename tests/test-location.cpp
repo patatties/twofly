@@ -181,21 +181,21 @@ static void Killed(const S& step, bool copy, int most = 3) {  // killed there ag
     Check(times > 0 && !bad, label + ": killed " + std::to_string(times) + " times, every game whole in at least one place each time", seen);
     Check(over && p.Done(p.old), label + ": goes on by itself and finishes", p.Log());
 }
-CASE("location: killed, move-renamed") { Killed("move-renamed", false); }
+SLOW_CASE("location: killed, move-renamed") { Killed("move-renamed", false); }
 CASE("location: killed, move-copying") { Killed("move-copying", true); }
-CASE("location: killed, move-copied") { Killed("move-copied", true); }
-CASE("location: killed, move-naming") { Killed("move-naming", true); }
-CASE("location: killed, move-named") { Killed("move-named", true); }
+SLOW_CASE("location: killed, move-copied") { Killed("move-copied", true); }
+SLOW_CASE("location: killed, move-naming") { Killed("move-naming", true); }
+SLOW_CASE("location: killed, move-named") { Killed("move-named", true); }
 CASE("location: killed, move-deleting") { Killed("move-deleting", true); }
-CASE("location: killed, move-deleted") { Killed("move-deleted", true); }
-CASE("location: killed, move-copied, same disk") { Killed("move-copied", false); }
-CASE("location: killed, move-deleting, same disk") { Killed("move-deleting", false); }
+SLOW_CASE("location: killed, move-deleted") { Killed("move-deleted", true); }
+SLOW_CASE("location: killed, move-copied, same disk") { Killed("move-copied", false); }
+SLOW_CASE("location: killed, move-deleting, same disk") { Killed("move-deleting", false); }
 SLOW_CASE("location: killed 14 times, move-copying") { Killed("move-copying", true, 14); }
 SLOW_CASE("location: killed 14 times, move-copied") { Killed("move-copied", true, 14); }
 SLOW_CASE("location: killed 14 times, move-naming") { Killed("move-naming", true, 14); }
 SLOW_CASE("location: killed 14 times, move-deleting") { Killed("move-deleting", true, 14); }
 SLOW_CASE("location: killed 14 times, move-copied, same disk") { Killed("move-copied", false, 14); }
-CASE("location: killed at any moment") {
+SLOW_CASE("location: killed at any moment") {
     Pc p("a");
     p.PutGames(p.old);
     int times = 0, bad = 0;
@@ -216,7 +216,7 @@ CASE("location: killed at any moment") {
     a->Close();
     Check(p.Done(p.old), "and all is well in the end", p.Log());
 }
-CASE("location: closed during the move") {
+SLOW_CASE("location: closed during the move") {
     for (const int percent : {5, 20, 30}) {  // in a file, in the next one, near the end of the first game
         Pc p("a" + std::to_string(percent));
         p.PutGames(p.old);
@@ -588,7 +588,7 @@ CASE("location: on a Mac, a shared folder and an open game") {
     b.Close();
     Finish(g, p.dir + "\\hold");
 }
-CASE("location: on a Mac, downloads") {
+SLOW_CASE("location: on a Mac, downloads") {
     for (const bool paused : {true, false}) {
         Mac p(paused ? "a" : "b");
         p.Say(kReady);

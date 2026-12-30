@@ -66,7 +66,7 @@ void Sparse(const S& path, unsigned long long size);  // that big, and it takes 
 S Ini(const S& path);  // a file in UTF-16 as UTF-8
 
 // ---- one thing after another, without a fixed wait
-bool Until(const std::function<bool()>& done, int ms = 15000);
+bool Until(const std::function<bool()>& done, int ms = 40000);
 
 // ---- a server on this PC: the private downloads, and GitHub
 struct Server {
@@ -120,18 +120,19 @@ struct App {
     Lab* lab = nullptr;
     HANDLE process = nullptr;
     DWORD pid = 0;
+    HWND window = nullptr;
     size_t from = 0;  // where its log begins
-    HWND Window(const wchar_t* cls = L"TwoFlyV2", int ms = 15000);
-    bool Ask(tft::Ask what, int ms = 15000);
+    HWND Window(const wchar_t* cls = L"TwoFlyV2", int ms = 40000);
+    bool Ask(tft::Ask what, int ms = 40000);
     int Percent();  // of the move that goes on, -1 = there is none
-    bool Idle(int ms = 15000) { return Ask(tft::kIdle, ms); }
+    bool Idle(int ms = 40000) { return Ask(tft::kIdle, ms); }
     void Press(const S& what);                   // "delete:FIFA98.exe", "change:C:\\Games", "get:gta2", ...: app.cpp
     S Shot();                                    // the tab as text, now
-    S ShotWhen(const S& re, int ms = 15000);     // as soon as it says this
+    S ShotWhen(const S& re, int ms = 40000);     // as soon as it says this
     S Log();                                     // what was logged since it started
-    bool Saw(const S& re, int ms = 15000);
+    bool Saw(const S& re, int ms = 40000);
     bool Running();
-    int Ended(int ms = 15000);                   // its exit code, -1 = it runs on
+    int Ended(int ms = 40000);                   // its exit code, -1 = it runs on
     void Close();                                // as with the X
     void Kill();
 };

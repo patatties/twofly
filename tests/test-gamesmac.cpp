@@ -152,6 +152,7 @@ CASE("gamesmac: only games with a Mac app") {
     Check(p.Names(p.Here("gamesmac")) == two, "a package that is not valid does not count");
     Put(at2, gta);
     Check(p.Names(p.Here("gamesmac")) == two + ", GTA2 Online", "a valid package of another game: its card is there too");
+    p.env["TWOFLY_TEST_LOBBIES"] = p.dir + "\\lobbies.txt";
     Put(p.dir + "\\lobbies.txt", "cod2\t\t\tname=Two lobby\tmap=mp_toujane\tcl=1\tmax=8\ngta2\t\t\tname=Gta lobby\tcl=1\tmax=4\ncod4\t\t\tname=Four lobby\tcl=1\tmax=8\n");
     auto lobbies = [&](const Env& more, const S& until) {
         const S list = p.Cards(Env{{"TWOFLY_TAB", "join"}, {"TWOFLY_JOIN_GAME", "all"}, {"TWOFLY_SOURCE", "steam"}, {"TFT_STEAM", "1"}, {"TWOFLY_MAC", more.count("TWOFLY_MAC") ? "" : "1"}}, until);
@@ -160,12 +161,12 @@ CASE("gamesmac: only games with a Mac app") {
             if (Has(list, n + " lobby")) all += n + " ";
         return all;
     };
-    S j = lobbies({}, "Gta lobby");
+    S j = lobbies({}, "Four lobby");
     Check(j == "Four Gta Two ", "JOIN lists the games with a Mac app: " + j);
     Drop(p.top + "\\GamesMac\\GTA2");
-    j = lobbies({}, "Two lobby");
+    j = lobbies({}, "Four lobby");
     Check(j == "Four Two ", "JOIN without that package: " + j);
-    j = lobbies({{"TWOFLY_MAC", ""}}, "Gta lobby");
+    j = lobbies({{"TWOFLY_MAC", ""}}, "Four lobby");
     Check(j == "Four Gta Two ", "JOIN on Windows lists them all: " + j);
     Drop(p.game);
     App& a = p.Start();
