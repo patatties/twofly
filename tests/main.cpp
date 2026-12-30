@@ -76,10 +76,10 @@ int wmain(int argc, wchar_t** argv) {
     std::vector<const Case*> todo;
     for (const auto& c : Cases()) {
         const bool asked = std::any_of(only.begin(), only.end(), [&](const S& p) { return Has(c.name, p); });
-        if (only.empty() ? all || !c.kind : asked) todo.push_back(&c);
+        if (only.empty() ? c.kind == 0 || (all && c.kind == 1) : asked) todo.push_back(&c);
     }
     if (list) {
-        for (const auto* c : todo) std::printf("%s%s\n", c->name, c->kind ? "  (-All)" : "");
+        for (const auto* c : todo) std::printf("%s%s\n", c->name, c->kind == 2 ? "  (only with -Only)" : c->kind ? "  (-All)" : "");
         return 0;
     }
     if (todo.empty()) return std::printf("no such test\n"), 2;
@@ -144,7 +144,7 @@ int wmain(int argc, wchar_t** argv) {
         WaitForMultipleObjects((DWORD)wait.size(), wait.data(), FALSE, 1000);
         for (size_t i = 0; i < busy.size();) {
             const Busy r = busy[i];
-            const bool late = Now() - r.from > 90;
+            const bool late = Now() - r.from > (r.c->kind == 2 ? 900 : 90);
             if (WaitForSingleObject(r.process, 0) != WAIT_OBJECT_0 && !late) {
                 ++i;
                 continue;

@@ -196,9 +196,10 @@ std::vector<S> Tree(const S& root) {
 }
 S Ini(const S& path) {
     const S raw = Read(path);
-    if (raw.size() < 2 || raw.compare(0, 2, "\xFF\xFE") != 0) return raw;
-    std::wstring w((raw.size() - 2) / 2, L'\0');
-    memcpy(&w[0], raw.data() + 2, w.size() * 2);
+    const size_t mark = raw.compare(0, 2, "\xFF\xFE") == 0 ? 2 : 0;
+    if (raw.size() < 2 || (!mark && raw[1])) return raw;
+    std::wstring w((raw.size() - mark) / 2, L'\0');
+    memcpy(&w[0], raw.data() + mark, w.size() * 2);
     return N(w);
 }
 
@@ -529,11 +530,14 @@ S Lab::Section(const S& name) {
 }
 void Lab::Alive(int seconds) { Put(dir + "\\bridge\\alive", std::to_string((long long)time(nullptr) + seconds)); }
 int Lab::Chunks() {
+    int most = 0;
     WIN32_FIND_DATAW fd;
     HANDLE h = FindFirstFileW(W(data + "\\downloads\\*.job").c_str(), &fd);
     if (h == INVALID_HANDLE_VALUE) return 0;
+    do most = std::max(most, Count(Read(data + "\\downloads\\" + N(fd.cFileName)), "^c [0-9a-f]{64} 1$"));
+    while (FindNextFileW(h, &fd));
     FindClose(h);
-    return Count(Read(data + "\\downloads\\" + N(fd.cFileName)), "^c [0-9a-f]{64} 1$");
+    return most;
 }
 bool Lab::WaitChunks(int n) {
     const bool ok = Until([&] { return Chunks() >= n; });

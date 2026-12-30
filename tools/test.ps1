@@ -65,7 +65,7 @@ if (Newer "$out\twofly.res.o" ([IO.Directory]::GetFiles("$root\res") + "$root\VE
 Finish $jobs_
 $program = "$out\twofly-tests.exe"
 if (Newer $program (@($objects | ForEach-Object { $_.Trim('"') }) + "$out\twofly.res.o")) {
-    Finish @(Launch $cxx "-municode -static -s $($objects -join ' ') `"$out\twofly.res.o`" -o `"$program`" -lwinhttp -lws2_32 -lbcrypt -lshlwapi -lshell32 -lole32 -ldwmapi -luxtheme -lcomctl32 -lgdi32 -luser32 -luuid -lversion -lwinmm -lcrypt32 -limm32")
+    Finish @(Launch $cxx "-municode -static -s $($objects -join ' ') `"$out\twofly.res.o`" -o `"$program`" -lwinhttp -lws2_32 -lbcrypt -lshlwapi -lshell32 -lole32 -ldwmapi -luxtheme -lcomctl32 -lgdi32 -luser32 -luuid -lversion -lwinmm -lcrypt32 -limm32 -lpsapi")
 }
 if ($jobs_) { Write-Host "built in $([Math]::Round($watch.Elapsed.TotalSeconds, 1)) s" }
 if ($BuildOnly) { exit 0 }

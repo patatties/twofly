@@ -21,7 +21,7 @@ using Files = std::vector<std::pair<S, S>>;  // a path below some folder, and th
 struct Case {
     const char* name;  // "delete: a file that is in use"
     void (*run)();
-    int kind;  // 0 fast, 1 only with --all
+    int kind;  // 0 fast, 1 only with --all, 2 only when it is asked for by name
 };
 std::vector<Case>& Cases();
 struct Add {
@@ -61,7 +61,7 @@ bool SameFiles(const S& folder, const Files& files);  // all there, byte for byt
 bool NoneOf(const S& folder, const Files& files);
 std::vector<S> Tree(const S& root);  // one line per file, folder and link: name, size, SHA-256, read-only
 S Sha(const S& bytes);
-S Ini(const S& path);  // a UTF-16 .ini as UTF-8
+S Ini(const S& path);  // a file in UTF-16 as UTF-8
 
 // ---- one thing after another, without a fixed wait
 bool Until(const std::function<bool()>& done, int ms = 15000);
@@ -146,7 +146,7 @@ struct Lab {
     S Cards(const Env& more = {}, const S& re = "");  // one start, until it is idle (or says this): the tab as text
     S Section(const S& name);                     // of twofly.ini
     void Alive(int seconds = 30);                 // the helper of the Mac app is there
-    int Chunks();                                 // checked chunks of the first unfinished download
+    int Chunks();                                 // checked chunks of the unfinished download that has the most
     bool WaitChunks(int n);
     std::vector<S> Leftovers();                   // temporary files and jobs
 };
