@@ -262,11 +262,9 @@ CASE("update: what is refused") {
         const S l = p.Go({{"TWOFLY_UPDATE_URL", b.feed(p)}});
         Check(p.Is(S8()) && !There(p.x + ".new") && Starts(l) == 1, S(b.what) + ": TwoFly.exe stays", l);
     }
-    Pc p("http", S8());  // the same over http, and the files that go to My Games
-    Server& s = *new Server;
-    const S good = "new words", files = "file " + Sha(good) + " 9 cache/words one.txt words.txt\nfile " + Sha(good) + " 9 ..\\evil.txt words.txt\n";
-    s.Set("/latest/x", "");
-    Put(p.dir + "\\web\\words.txt", good);
+    Pc p("files", S8());  // the files that go to My Games
+    const S good = "new words", files = "file " + Sha(good) + " 9 cache/words one.txt words.txt\nfile " + Sha(good) + " 9 ..\\evil.txt evil.txt\n";
+    Put(p.dir + "\\web", {{"words.txt", good}, {"evil.txt", good}});
     Put(p.dir + "\\web\\TwoFly.exe", S9());
     Put(p.dir + "\\web\\twofly-manifest.txt", "version 9.7.1\nlauncher 9.7.1 " + Sha(S9()) + " " + std::to_string(S9().size()) + " TwoFly.exe\n" + files);
     const S l = p.Go({{"TWOFLY_UPDATE_URL", p.dir + "\\web"}});

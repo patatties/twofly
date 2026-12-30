@@ -292,7 +292,7 @@ CASE("delete: refused while it is open, updated, moved or downloaded") {
         Put(p.user, Cod2());
         Put(p.user, kFifa);
         const HANDLE g = RunStub(p.user + "\\CoD2 Online\\CoD2Online.exe", hold);
-        Until([&] { return There(p.user + "\\CoD2 Online\\stub-args.txt"); });
+        Until([&] { return !Read(p.user + "\\CoD2 Online\\stub-args.txt").empty(); });
         p.Look();
         const S log = p.Press("CoD2Online.exe", {}, "delete: ");
         Check(Has(log, "delete: Call of Duty 2 Online is still open. Close it first") && Question(log).empty(), "started outside TwoFly: refused, no question", log);
@@ -393,7 +393,7 @@ CASE("delete: a file in use, for the bin") {
     const S hold = p.dir + "\\hold", helper = p.user + "\\Some Thing\\data\\tools\\helper.exe";
     Put(helper, StubExe());
     HANDLE g = RunStub(helper, hold);
-    Until([&] { return There(p.user + "\\Some Thing\\data\\tools\\stub-args.txt"); });
+    Until([&] { return !Read(p.user + "\\Some Thing\\data\\tools\\stub-args.txt").empty(); });
     p.Look();
     log = p.Press("Thing.exe");
     Check(Has(log, "delete: Thing is not deleted. "), "a program that runs from its folder", log);
@@ -401,7 +401,7 @@ CASE("delete: a file in use, for the bin") {
     Finish(g, hold);
     Put(p.out + "\\stub.exe", StubExe());
     g = RunStub(p.out + "\\stub.exe", hold, p.user + "\\Some Thing\\data");
-    Until([&] { return There(p.out + "\\stub-args.txt"); });
+    Until([&] { return !Read(p.out + "\\stub-args.txt").empty(); });
     p.Look();
     log = p.Press("Thing.exe");
     Check(Has(log, "delete: Thing is not deleted. "), "a program that has its folder open: the same", log);
