@@ -354,8 +354,11 @@ bool HelperAlive() {
     const ULONGLONG tick = GetTickCount64();
     if (lastRead && tick - lastRead < 1000) return last;
     lastRead = tick;
-    std::string beat = util::ReadFile(dir + L"\\alive");
-    const long long t = atoll(beat.c_str());
+    // The file cannot be read at the moment that a new one replaces it: then the last beat that was read counts. Without that
+    // a PLAY at that moment would start the Windows exe.
+    static long long t = 0;
+    const long long beat = atoll(util::ReadFile(dir + L"\\alive").c_str());
+    if (beat > 0) t = beat;
     const long long now = (long long)time(nullptr);
     last = t > 0 && now - t <= 10 && t - now <= 10;
     return last;
