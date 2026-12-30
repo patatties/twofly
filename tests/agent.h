@@ -1,0 +1,27 @@
+#pragma once
+// What a test asks of the window of a TwoFly that it started (app.cpp answers).
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
+#include <winhttp.h>
+
+#include <string>
+
+namespace tft {
+
+constexpr UINT kAgent = WM_APP + 0x3A0;
+enum Ask : WPARAM {
+    kIdle = 1,  // 1: the lists are read, and nothing is being updated, deleted, moved or put in place
+    kShot = 2,  // writes the picture and the text of the tab (TWOFLY_SCREENSHOT) now
+    kRead = 3,  // 1: as kIdle, but a move, a delete or an update may go on
+    kPress = 4,  // lp: new std::string, "<button>:<card, folder or id>" (app.cpp)
+};
+constexpr char kVersionMark[] = "TFT-VERSION:";
+
+int RunApp(HINSTANCE inst);  // TwoFly itself, in this process
+
+DWORD ModuleFile(HMODULE m, wchar_t* buf, DWORD n);
+std::string Version();
+int Speed();
+
+}  // namespace tft

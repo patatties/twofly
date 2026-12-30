@@ -17,6 +17,7 @@
 #include <thread>
 
 #include "json.h"
+#include "net.h"
 #include "util.h"
 
 #ifndef SIO_UDP_CONNRESET
@@ -46,6 +47,7 @@ std::string FormatIp(uint32_t ip) {
 std::string FormatAddress(uint32_t ip, uint16_t port) { return FormatIp(ip) + ":" + std::to_string(port); }
 
 bool Resolve(const std::string& host, uint32_t* ip) {
+    if (!net::MayReach(util::W(host))) return false;
     addrinfo hints{}, *res = nullptr;
     hints.ai_family = AF_INET;
     hints.ai_socktype = SOCK_DGRAM;
@@ -76,6 +78,7 @@ SOCKET UdpSocket(uint16_t bindPort, bool broadcast, bool reuse) {
 }
 
 void SendTo(SOCKET s, uint32_t ip, uint16_t port, const std::string& data) {
+    if (!net::MayReach(util::W(FormatIp(ip)))) return;
     sockaddr_in to{};
     to.sin_family = AF_INET;
     to.sin_addr.s_addr = htonl(ip);
@@ -666,7 +669,7 @@ bool HttpGetIw4x(std::string* body) {
     WinHttpSetTimeouts(s, 3000, 3000, 4000, 6000);
     DWORD status = 0;
     bool ok = false;
-    HINTERNET c = WinHttpConnect(s, std::wstring(host, uc.dwHostNameLength).c_str(), uc.nPort, 0);
+    HINTERNET c = net::Connect(s, std::wstring(host, uc.dwHostNameLength), uc.nPort);
     HINTERNET r = c ? WinHttpOpenRequest(c, L"GET", pq.c_str(), nullptr, WINHTTP_NO_REFERER,
                                          WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE)
                     : nullptr;

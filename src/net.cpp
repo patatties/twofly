@@ -53,6 +53,24 @@ bool IsHex64(const std::string& s) {
 
 // ---------------------------------------------------------------- HTTP
 
+namespace {
+bool Testing() {
+    wchar_t v[4];
+    return GetEnvironmentVariableW(L"TWOFLY_TESTMODE", v, 4) == 1 && v[0] == L'1';
+}
+}  // namespace
+
+bool MayReach(const std::wstring& host) { return !Testing() || host == L"127.0.0.1"; }
+
+void* Connect(void* session, const std::wstring& host, unsigned short port) {
+    return MayReach(host) ? WinHttpConnect((HINTERNET)session, host.c_str(), port, 0) : nullptr;
+}
+
+void StayLocal(void* request) {
+    DWORD never = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+    if (request && Testing()) WinHttpSetOption((HINTERNET)request, WINHTTP_OPTION_REDIRECT_POLICY, &never, sizeof never);
+}
+
 Client::Client(const wchar_t* agent, int connectMs, int sendMs, int receiveMs) {
     HINTERNET s = WinHttpOpen(agent, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     if (!s) s = WinHttpOpen(agent, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
@@ -80,10 +98,11 @@ Answer Client::Get(const std::wstring& url, const std::wstring& headers, bool re
     const bool secure = uc.nScheme == INTERNET_SCHEME_HTTPS;
     if (!secure && !(plainHttp && uc.nScheme == INTERNET_SCHEME_HTTP)) return out;
     const std::wstring pq = std::wstring(path, uc.dwUrlPathLength) + std::wstring(extra, uc.dwExtraInfoLength);
-    HINTERNET c = WinHttpConnect((HINTERNET)session_, std::wstring(host, uc.dwHostNameLength).c_str(), uc.nPort, 0);
+    HINTERNET c = Connect(session_, std::wstring(host, uc.dwHostNameLength), uc.nPort);
     HINTERNET r = c ? WinHttpOpenRequest(c, L"GET", pq.c_str(), nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
                                          secure ? WINHTTP_FLAG_SECURE : 0)
                     : nullptr;
+    StayLocal(r);
     bool ready = r != nullptr;
     if (r && !redirects) {
         DWORD off = WINHTTP_DISABLE_REDIRECTS;

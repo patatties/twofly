@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <set>
 
+#include "net.h"
 #include "update.h"
 #include "util.h"
 
@@ -244,7 +245,7 @@ bool Send(const std::string& text, const std::wstring& zipPath, std::string* err
         return false;
     }
     WinHttpSetTimeouts(s, 5000, 5000, 60000, 30000);
-    HINTERNET c = WinHttpConnect(s, std::wstring(host, uc.dwHostNameLength).c_str(), uc.nPort, 0);
+    HINTERNET c = net::Connect(s, std::wstring(host, uc.dwHostNameLength), uc.nPort);
     HINTERNET r = c ? WinHttpOpenRequest(c, L"POST", std::wstring(path, uc.dwUrlPathLength).c_str(), nullptr,
                                          WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE)
                     : nullptr;

@@ -14,6 +14,7 @@
 #include "games.h"
 #include "gameupdate.h"
 #include "json.h"
+#include "net.h"
 #include "util.h"
 
 namespace releases {
@@ -203,10 +204,11 @@ Reply Get(bool api, const std::wstring& path, const std::string& etag, bool foll
                               WINHTTP_NO_PROXY_BYPASS, 0);
     if (!s) return out;
     WinHttpSetTimeouts(s, 5000, 5000, 5000, 8000);
-    HINTERNET c = WinHttpConnect(s, host.c_str(), port, 0);
+    HINTERNET c = net::Connect(s, host, port);
     HINTERNET r = c ? WinHttpOpenRequest(c, L"GET", path.c_str(), nullptr, WINHTTP_NO_REFERER,
                                          WINHTTP_DEFAULT_ACCEPT_TYPES, flags)
                     : nullptr;
+    net::StayLocal(r);
     if (r && !follow) {
         DWORD off = WINHTTP_DISABLE_REDIRECTS;
         WinHttpSetOption(r, WINHTTP_OPTION_DISABLE_FEATURE, &off, sizeof off);

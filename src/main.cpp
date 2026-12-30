@@ -5716,7 +5716,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
         auto files = feedback::CollectLogs({util::LogDir()});
         std::wstring zip = util::DataDir() + L"\\cache\\feedback-logs.zip";
         std::string err;
-        bool ok = feedback::Zip(files, zip) && feedback::Send("**TwoFly v" TWOFLY_VERSION "** · test\nDry-run", zip, &err);
+        bool ok = feedback::Zip(files, zip) && feedback::Send(std::string("**TwoFly v") + TWOFLY_VERSION + "** · test\nDry-run", zip, &err);
         DeleteFileW(zip.c_str());
         return ok ? 0 : 1;
     }

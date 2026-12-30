@@ -1,0 +1,79 @@
+// TwoFly itself in the test program: main.cpp as it is, with a window that also answers the tests.
+#define wWinMain TwoFlyMain
+#include "../src/main.cpp"
+#undef wWinMain
+#undef RegisterClassExW
+#undef CreateProcessW
+
+#include "agent.h"
+
+namespace tft {
+namespace {
+
+WNDPROC g_real;
+
+bool Read() {
+    return !g_rescanning && !g_scanned && !g_folderTimer && download::List() != download::ListState::Asking &&
+           std::all_of(g_games.begin(), g_games.end(), [](const games::Game& g) { return g.checked; });
+}
+
+// Presses a button now, where TWOFLY_TEST_DELETE, _MOVE and _DOWNLOAD press theirs at a time of their own.
+void Press(const std::string& what) {
+    const size_t c = what.find(':');
+    const std::string button = what.substr(0, c), rest = what.substr(c + 1);
+    util::Log("test: press " + what);
+    if (button == "change") return ChangeLocation(W(rest));
+    if (button == "pick") return DoAction(Hit{{}, kLocPick, 0}, false);
+    if (button == "stop") return DoAction(Hit{{}, kLocCancel, 0}, false);
+    for (const auto& b : {std::make_pair("get", kDlGet), std::make_pair("pause", kDlPause), std::make_pair("cancel", kDlCancel)})
+        if (button == b.first) return RefreshOffers(), DoAction(Hit{{}, b.second, OfferArg(rest)}, false);
+    for (size_t i = 0; i < g_games.size(); ++i)
+        if (StrStrIW(g_games[i].exe.c_str(), W(rest).c_str()))
+            return DoAction(Hit{{}, button == "play" ? kPlay : button == "update" ? kUpdateGame : kDeleteGame, (int)i}, false), util::Log("test: status " + g_status);
+    util::Log("test: no card for " + rest);
+}
+
+LRESULT CALLBACK Proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_COPYDATA) {  // after this answer: a button may open a question
+        const auto* d = (const COPYDATASTRUCT*)lp;
+        return PostMessageW(h, kAgent, kPress, (LPARAM) new std::string((const char*)d->lpData, d->cbData));
+    }
+    if (msg != kAgent) return g_real(h, msg, wp, lp);
+    if (wp == kShot) {
+        RefreshOffers();
+        SaveScreenshot(Env(L"TWOFLY_SCREENSHOT"));
+        if (g_readDlg) SaveScreenshot(Env(L"TWOFLY_SCREENSHOT") + L".dialog.bmp", g_readDlg);
+        return 1;
+    }
+    if (wp == kPress) return Press(*std::unique_ptr<std::string>((std::string*)lp)), 1;
+    if (!Read()) return 0;
+    if (wp == kRead) return 1;
+    return !g_updating && !g_deleteBusy && !g_deleted && !location::Active() && g_settling.empty() && g_gameUpdating.empty() && !g_readDlg &&
+           std::none_of(g_offers.begin(), g_offers.end(), [](const download::Item& i) { return i.state == download::State::Placed; });
+}
+
+}  // namespace
+
+ATOM Register(const WNDCLASSEXW* wc) {
+    WNDCLASSEXW mine = *wc;
+    if (std::wstring(wc->lpszClassName) == L"TwoFlyV2") g_real = wc->lpfnWndProc, mine.lpfnWndProc = Proc;
+    return ::RegisterClassExW(&mine);
+}
+
+int RunApp(HINSTANCE inst) {
+    // Windows does not let anybody change or delete a program that runs: the stand-in for TwoFly.exe is held like one.
+    const std::wstring exe = Env(L"TFT_EXE");
+    if (!exe.empty()) {
+        HANDLE f = CreateFileW(exe.c_str(), GENERIC_READ | GENERIC_EXECUTE, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+        HANDLE m = CreateFileMappingW(f, nullptr, PAGE_READONLY | SEC_IMAGE, 0, 0, nullptr);
+        if (!m || !MapViewOfFile(m, FILE_MAP_READ, 0, 0, 0)) util::Log("test: TwoFly.exe is no program, error " + std::to_string(GetLastError()));
+        if (m) CloseHandle(m);
+        CloseHandle(f);
+    }
+    SetThemeAppProperties(0);
+    // No Steam: as if its worker runs already, and has ended by the time that TwoFly closes.
+    if (Env(L"TFT_STEAM").empty()) g_steamProc = CreateEventW(nullptr, TRUE, TRUE, nullptr);
+    return TwoFlyMain(inst, nullptr, GetCommandLineW(), SW_SHOWNOACTIVATE);
+}
+
+}  // namespace tft

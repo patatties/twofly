@@ -17,6 +17,7 @@
 #include "exefile.h"
 #include "gameupdate.h"
 #include "games.h"
+#include "net.h"
 #include "util.h"
 
 namespace update {
@@ -52,10 +53,11 @@ bool HttpGet(const std::wstring& url, std::string* body, size_t maxBytes) {
     if (!s) return false;
     WinHttpSetTimeouts(s, kTimeoutMs, kTimeoutMs, kTimeoutMs, kTimeoutMs * 10);
     bool ok = false;
-    HINTERNET c = WinHttpConnect(s, host, uc.nPort, 0);
+    HINTERNET c = net::Connect(s, host, uc.nPort);
     HINTERNET r = c ? WinHttpOpenRequest(c, L"GET", path, nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
                                          secure ? WINHTTP_FLAG_SECURE : 0)
                     : nullptr;
+    net::StayLocal(r);
     if (r && WinHttpSendRequest(r, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
         WinHttpReceiveResponse(r, nullptr)) {
         DWORD status = 0, len = sizeof status;

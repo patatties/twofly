@@ -1,6 +1,6 @@
 // A stand-in for CoD2Online.exe in background tests of TwoFly's CoD2 card (tools\test-cod2.ps1).
 // It logs its command line and working folder to stub-args.txt next to itself, exits with the number in
-// stub-exit.txt or TWOFLY_TEST_STUBEXIT (default 0) after TWOFLY_TEST_STUBSLEEP milliseconds, and on exit 0 writes TWOFLY_TEST_STUBVERSION (e.g. 0.2.6) to
+// stub-exit.txt or TWOFLY_TEST_STUBEXIT (default 0) after TWOFLY_TEST_STUBSLEEP milliseconds or when the file TWOFLY_TEST_STUBHOLD is gone, and on exit 0 writes TWOFLY_TEST_STUBVERSION (e.g. 0.2.6) to
 // %TWOFLY_TEST_PROFILE_ROOT%\CoD2-Online\mod-version.txt as the real launcher does on --update-only.
 // Never starts a game.
 #include <windows.h>
@@ -32,6 +32,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
     int code = 0;
     wchar_t num[16];
     if (GetEnvironmentVariableW(L"TWOFLY_TEST_STUBSLEEP", num, 16)) Sleep((DWORD)_wtoi(num));
+    wchar_t hold[MAX_PATH];
+    if (GetEnvironmentVariableW(L"TWOFLY_TEST_STUBHOLD", hold, MAX_PATH))
+        while (GetFileAttributesW(hold) != INVALID_FILE_ATTRIBUTES) Sleep(5);
     if (GetEnvironmentVariableW(L"TWOFLY_TEST_STUBEXIT", num, 16)) code = _wtoi(num);
     wsprintfW(path, L"%s\\stub-exit.txt", dir);
     HANDLE hf = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
