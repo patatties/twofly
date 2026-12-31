@@ -135,7 +135,7 @@ bool PartyStoreKey(const games::Game& mine, std::string* key) {
 void PartyManageKeys() {
     static std::string code;
     static std::set<std::string> done;
-    if (g_macOn || !partyui::InParty()) return;
+    if (!partyui::InParty()) return;
     const party::Snapshot now = partyui::Use().now();
     if (now.code != code) code = now.code, done.clear();
     if (now.state != party::State::Online) return;
@@ -153,7 +153,7 @@ void PartyManageKeys() {
 // player hears about it, only when he has to do something.
 bool PartyKey(const party::Game& g, int index, ULONGLONG until, std::string* line) {
     const games::Game& mine = g_games[index];
-    if (g_macOn || !partykeys::Ready(mine)) return true;
+    if (!partykeys::Ready(mine)) return true;
     const std::string name = util::N(PartyGameName(g.game));
     std::string key;
     partyui::KeyAnswer a = partyui::Use().askKey(g.game, &key);

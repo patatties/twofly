@@ -52,7 +52,7 @@ struct FakeService {
     struct Party { std::map<S, Member> members; std::map<S, S> games, hosts; std::vector<std::pair<S, S>> chat; S pin = "null"; std::vector<Key> keys; };
     std::recursive_mutex m;
     std::map<S, Party> parties;
-    std::atomic<int> relayed{0};
+    std::atomic<int> relayed{0}, asks{0}, real{0};  // questions for a key, and those that the real service would answer from its own stock
     SOCKET listen_;
     int port = 0;
 
@@ -119,6 +119,7 @@ struct FakeService {
             return Holders(p, me.pc);
         }
         if (t == "ask") {
+            ++asks, real += !j.Get("test");
             for (auto& k : p.keys)
                 if (k.guest == me.pc) return k.noted ? To(p, me.pc, "{\"t\":\"key\"," + game + ",\"key\":" + Str(k.key) + "}") : Holders(p, k.owner);
             for (auto& k : p.keys)
@@ -692,6 +693,8 @@ CASE("party: keys of the owner, one for every guest") {
     S all;
     for (Player* p : {&a2, &b2, &d}) all += p->Chat() + p->Seen();
     Check(!Has(all, "MADEUP"), "a key is never in what the window shows of the party");
+    // Also when TwoFly asks again by itself, because the owner is away or has not answered
+    Check(service.asks > 5 && !service.real, "a test says so in every question, or it uses up a real key", std::to_string(service.real) + " of " + std::to_string(service.asks));
 }
 
 // Two tunnels without a party, and somebody in between who writes down everything and sends what he likes.

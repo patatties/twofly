@@ -443,6 +443,12 @@ public:
         if (online_) Text("{\"t\":\"back\"" + Field("game", game) + Field("guest", guest) + "}");
         return online_;
     }
+    // The only place that makes this question. A test never uses up a key of the service: only what somebody in the party offers.
+    static std::string AskLine(const std::string& game) {
+        wchar_t v[4];
+        const bool test = GetEnvironmentVariableW(L"TWOFLY_TESTMODE", v, 4) == 1 && v[0] == L'1';
+        return "{\"t\":\"ask\"" + Field("game", game) + (test ? Yes("test", true) : "") + "}";
+    }
     KeyAnswer Ask(const std::string& game, std::string* key) {
         std::lock_guard<std::mutex> l(m_);
         const double now = tunnel::Now();
@@ -452,9 +458,7 @@ public:
         const KeyAnswer said = a.what;
         if (now - a.asked > (said == KeyAnswer::Waiting ? 5000 : 1000)) {  // a "no" of a moment ago is an answer; after that it is asked again
             a.asked = now, a.what = KeyAnswer::Waiting;
-            wchar_t v[4];  // a test never uses up a key of the service: only what somebody in the party offers
-            const bool test = GetEnvironmentVariableW(L"TWOFLY_TESTMODE", v, 4) == 1 && v[0] == L'1';
-            if (online_) Text("{\"t\":\"ask\"" + Field("game", game) + (test ? Yes("test", true) : "") + "}");
+            if (online_) Text(AskLine(game));
             return KeyAnswer::Waiting;
         }
         return said;
@@ -497,7 +501,7 @@ public:
         const double now = tunnel::Now();
         if (online_)
             for (auto& a : answers_)  // the owner may be back
-                if (a.second.what == KeyAnswer::Waiting && now - a.second.asked > 5000) a.second.asked = now, Text("{\"t\":\"ask\"" + Field("game", a.first) + "}");
+                if (a.second.what == KeyAnswer::Waiting && now - a.second.asked > 5000) a.second.asked = now, Text(AskLine(a.first));
         bool changed = false, games = false, reached = false;
         for (auto it = members_.begin(); it != members_.end();) {
             One& x = it->second;

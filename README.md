@@ -120,7 +120,8 @@ shows the games on your own network.
   party has a key for your PC, TwoFly puts it in the game in the background, also over another one; the first one that it replaces stays beside
   it, encrypted, as `cdkey.own`. Do you own several copies of a game? HOST A GAME has "CD keys for your guests": type your own keys there once,
   and every guest gets one of them. Yours are kept encrypted on your PC (`partykeys.dat`), hidden until you press
-  "Show my keys", and are never in a log, in the chat, on a command line or in "send debug logs". (Not on a Mac yet.)
+  "Show my keys", and are never in a log, in the chat, on a command line or in "send debug logs".
+  It works the same on a Mac. Call of Duty 4 uses the key from its mod 0.6.3; with an older one TwoFly does not ask for a key.
 
 Which games go through the party is in `kPartyGames` (`src/partymain.h`): now Call of Duty 2 and Call of Duty 4. The others are not lost: HOST A GAME has
 the whole form for them, and "Also on your network" on LAN PARTY lists what is open there. Old names of tabs still work: `TWOFLY_TAB=join` opens

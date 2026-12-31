@@ -2919,7 +2919,7 @@ void PaintHost(HDC dc, const RECT& cr) {
         if (can) TextLink(dc, l.x + TextWidth(dc, t, g_fSmall) + S(10), py - S(4), simple ? L"Host it without the party" : L"Host it in the party", kHostOwn);
     }
     if (simple) {
-        if (partykeys::Takes(id) && !g_macOn) TextLink(dc, l.x, l.panel.bottom - S(34), L"CD keys for your guests", kPartyKeys);
+        if (partykeys::Takes(id)) TextLink(dc, l.x, l.panel.bottom - S(34), L"CD keys for your guests", kPartyKeys);
         return;
     }
     note(games::HostNetNote(g, net, who), kText);

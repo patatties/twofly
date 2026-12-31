@@ -107,6 +107,9 @@ prefix and the CD key copy below, so it does not matter which one starts the gam
   progress. The games have their own Windows environment, apart from TwoFly's: `~/Library/Application Support/TwoFly/prefix-mach9`, with the same `C:\TwoFly\Games`. Documents is
   the Mac's own in both, so `My Games` (settings, saves, logs) is shared. When that prefix has no CD key yet, the helper
   (and the app) copies the one of the older TwoFly.app's prefix into it, so the player is not asked again; the key is never logged.
+- In a LAN PARTY TwoFly puts the key of this Mac in the game's `cdkey.dat` in `My Games`, as on Windows. That works although the
+  game runs in another prefix: the file is the same one in both, and Wine's DPAPI goes by the user name, not by the prefix. The game takes
+  that key before one in the registry of its prefix. The party's tunnel is on `127.0.0.1`, which all prefixes share.
 - The runtime is a program of its own for macOS: the first time it reads a game in OneDrive (or Downloads, Desktop,
   Documents, iCloud Drive), macOS asks once whether "wine" may access those files. Choose Allow; the bar says so during
   that first start ("If macOS asks about OneDrive, choose Allow"). After Don't Allow, PLAY ends with the reason and

@@ -346,6 +346,51 @@ CASE("partyui: every PC in a party gets its own CD key, in the background") {
     t = run(p, "0.2.6");
     Check(!There(file) && !Has(p.Log().substr(p.Log().rfind("start, version")), "asked for a key"), "a version that would not find the key there: no key is used up", p.Log());
 }
+// The game runs in another Wine prefix there: its registry is a text file next to the bridge of the helper, and cdkey.dat is the same one.
+CASE("partyui: CD keys on a Mac") {
+    const S key = "MADEUPKEY00000000001";
+    Pc p("a", "some,keys,version=0.2.40");
+    p.Cod2("0.2.40");
+    const S support = p.dir + "\\support", file = p.saves + "\\CoD2-Online\\cdkey.dat";
+    MakeDir(support + "\\gamesmac"), MakeDir(p.dir + "\\macdir");
+    for (const auto& kv : Env{{"TWOFLY_MAC", "1"}, {"TWOFLY_MAC_DIR", p.dir + "\\macdir"}, {"TWOFLY_GAMESMAC_DIR", support + "\\gamesmac"}, {"TWOFLY_MAC_ARCH", "arm64"}, {"TWOFLY_MAC_OS", "27.2"}}) p.env[kv.first] = kv.second;
+    p.env["TWOFLY_TEST_STUBVERSION"] = "0.2.40";
+    {
+        App& a = p.Start();
+        Check(Until([&] { return There(file); }) && !Has(Read(file), key), "in the background, as on Windows", a.Log());
+        a.Idle();
+        Check(!Has(a.Shot(), "CD key") && !Has(a.Log(), key), "without a word", a.Log());
+        a.Press("party:host");
+        a.Press("keys:");
+        const HWND d = a.Window(L"TwoFlyDlg");
+        Check(d != nullptr, "the owner's own keys can be typed there too");
+        PostMessageW(d, WM_COMMAND, IDCANCEL, 0);
+        a.Idle();
+        a.Close();
+    }
+    // None left: only a player without any key hears about it, and the one in the game's own prefix counts.
+    const S none = "The party has no CD key left", reg = support + "\\prefix-mach9\\system.reg";
+    auto join = [&] {
+        Drop(file), Drop(p.args), Put(p.hold, "x");
+        App& a = p.Start({{"TWOFLY_TEST_STUBHOLD", p.hold}});
+        a.Idle();
+        a.Press("party:game:1");
+        Check(Until([&] { return Has(Ini(p.args), "+connect 127.0.0.1:28999"); }), "it joins", a.Log());
+        a.Idle();
+        const S t = a.Shot();
+        Drop(p.hold);
+        a.Saw("fake: playing nothing");
+        a.Close();
+        return t;
+    };
+    p.env["TFT_PARTY"] = "some,nokeys,version=0.2.40", p.env["TFT_SPEED"] = "2";
+    Put(reg, "WINE REGISTRY Version 2\n\n[Software\\\\Wow6432Node\\\\Activision\\\\Call of Duty 2] 1734567890\n\"InstallPath\"=\"C:\\\\x\"\n\n[Software\\\\Wow6432Node\\\\Activision\\\\Call of Duty 4] 1734567890\n\"codkey\"=\"MADEUPKEY00000000009\"\n");
+    S t = join();
+    Check(Has(t, none), "the key of another game is not one of this game", t);
+    Put(reg, "WINE REGISTRY Version 2\n\n[Software\\\\Wow6432Node\\\\Activision\\\\Call of Duty 2] 1734567890\n#time=1db\n\"codkey\"=\"MADEUPKEY00000000009\"\n\"version\"=\"1.3\"\n");
+    t = join();
+    Check(!Has(t, none) && !Has(p.Log(), "MADEUPKEY"), "who has one in the game's own prefix hears nothing", t);
+}
 CASE("partyui: a key in the file of both games") {
     const std::pair<S, S> games[] = {{"cod2", "\\CoD2-Online"}, {"cod4", "\\Call of Duty 4 - Modern Warfare"}};
     const S root = Get("TWOFLY_TEST_PROFILE_ROOT"), key = "MADEUPKEY00000000002";

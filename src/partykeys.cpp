@@ -11,7 +11,7 @@ namespace partykeys {
 namespace {
 
 // Where a game keeps its key. Both of these are our own builds, whose mod gives the key of cdkey.dat to the game: 20 characters, encrypted
-// with DPAPI (call-of-duty-2: src\core\cdkeystore.h, from mod 0.2.37; call-of-duty-4: src\common\cdkey.cpp).
+// with DPAPI (call-of-duty-2: src\core\cdkeystore.h, from mod 0.2.37; call-of-duty-4: src\common\cdkey.cpp, src\mod\registry.cpp).
 struct Way {
     const char* game;
     const char* since;             // the first version that reads the file on every way it is started
@@ -22,7 +22,9 @@ struct Way {
 const Way kWays[] = {
     {"cod2", "0.2.37", L"CoD2-Online", L"CoD2 Online CD key",
      {L"SOFTWARE\\Activision\\Call of Duty 2", L"Software\\Classes\\VirtualStore\\MACHINE\\SOFTWARE\\WOW6432Node\\Activision\\Call of Duty 2"}},
-    {"cod4", "0.5.0", L"Call of Duty 4 - Modern Warfare", L"cod4-online cd-key", {nullptr, nullptr}},  // reads cdkey.dat only
+    // The game opens its registry key with RegOpenKeyA, which the mod only answers from 0.6.3: before that cdkey.dat never reached the game.
+    {"cod4", "0.6.3", L"Call of Duty 4 - Modern Warfare", L"cod4-online cd-key",
+     {L"SOFTWARE\\Activision\\Call of Duty 4", L"Software\\Classes\\VirtualStore\\MACHINE\\SOFTWARE\\WOW6432Node\\Activision\\Call of Duty 4"}},
 };
 constexpr size_t kLength = 20;
 
@@ -45,6 +47,29 @@ bool HasValue(HKEY root, const wchar_t* path, REGSAM extra) {
     DWORD size = 0;
     const bool there = RegQueryValueExW(k, L"codkey", nullptr, nullptr, nullptr, &size) == ERROR_SUCCESS && size > 2;
     RegCloseKey(k);
+    return there;
+}
+
+// On a Mac the game runs in a Wine prefix of its own. cdkey.dat is the same file in both: Documents is the Mac's, and Wine's DPAPI goes by the
+// name of the user, not by the prefix. The registry of the game is not ours to open there; it is a text file (macos/gamesmac.sh copies the key
+// of an older TwoFly.app from "prefix" into the prefix of the games). The key in it is not kept.
+bool MacHasValue(const std::wstring& support, const wchar_t* path) {
+    std::string section = util::N(std::wstring(wcsrchr(path, L'\\') + 1)) + "]";
+    bool there = false;
+    WIN32_FIND_DATAW fd;
+    const HANDLE h = FindFirstFileW((support + L"\\prefix*").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    do {
+        for (const wchar_t* file : {L"\\system.reg", L"\\user.reg"}) {
+            std::string text = util::ReadFile(support + L"\\" + fd.cFileName + file);
+            for (size_t p = text.find(section); p != std::string::npos && !there; p = text.find(section, p + 1)) {
+                const size_t value = text.find("\n\"codkey\"=\"", p);
+                there = value != std::string::npos && value < text.find("\n[", p) && value + 11 < text.size() && text[value + 11] != '"';
+            }
+            Wipe(&text);
+        }
+    } while (!there && FindNextFileW(h, &fd));
+    FindClose(h);
     return there;
 }
 
@@ -104,6 +129,9 @@ bool HasOwn(const games::Game& g) {
     if (GetFileAttributesW(KeyFile(*w).c_str()) != INVALID_FILE_ATTRIBUTES) return true;
     const DWORD why = GetLastError();
     if (why != ERROR_FILE_NOT_FOUND && why != ERROR_PATH_NOT_FOUND) return true;  // cannot be told: leave it alone
+    wchar_t bridge[1024];  // <support>\gamesmac
+    const DWORD n = GetEnvironmentVariableW(L"TWOFLY_GAMESMAC_DIR", bridge, 1024);
+    if (n && n < 1024 && w->registry[0] && MacHasValue(std::wstring(bridge).substr(0, std::wstring(bridge).find_last_of(L'\\')), w->registry[0])) return true;
     if (Test()) return false;  // a test never looks at the player's registry
     if (w->registry[0] && HasValue(HKEY_LOCAL_MACHINE, w->registry[0], KEY_WOW64_32KEY)) return true;
     return w->registry[1] && HasValue(HKEY_CURRENT_USER, w->registry[1], 0);
