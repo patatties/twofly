@@ -1,7 +1,10 @@
 #pragma once
 // Carries the UDP of a game between the PCs of a party. The game itself only sees addresses on its own PC:
 //
-//   guest's game <-> 127.0.0.1:<port> (Open) <-> TwoFly ==== encrypted ==== TwoFly <-> 127.77.0.<n>:<own port per guest> <-> host's game
+//   guest's game <-> 127.0.0.1:<port> (Open) <-> TwoFly ==== encrypted ==== TwoFly <-> 127.90.0.<n>:<own port per guest> <-> host's game
+//
+// Not 127.77.x.y: the mods of Call of Duty 4, SWAT 4 and FlatOut 2 keep those for their Steam players, and a hosted Call of Duty 4 then
+// sent every answer to Steam (up to TwoFly 0.8.3 nobody could join one on Windows).
 //
 // - Per player all routes are tried at the same time: his addresses on the network, his address on the internet (a STUN server says
 //   which one that is, and both sides send at once so that both routers let the other one in), an address that turns up by itself,
@@ -167,7 +170,7 @@ private:
         std::vector<std::unique_ptr<Path>> paths;  // [0] is the relay
         Path* route = nullptr;
         double heard = -1, active = -1e9, burst = 0;
-        int changes = 0, number = 0;  // number: 127.77.0.<number>
+        int changes = 0, number = 0;  // number: 127.90.0.<number>
         struct Mail { uint32_t id; std::string text; double next, until; };
         std::deque<Mail> mail;
         std::deque<uint32_t> got;

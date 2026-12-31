@@ -330,7 +330,8 @@ SOCKET Udp(unsigned short* port) {
     WSAIoctl(s, _WSAIOW(IOC_VENDOR, 12), &off, sizeof off, nullptr, 0, &got, nullptr, nullptr);
     return s;
 }
-// Stands in for a game that is hosted: sends everything back, and knows from how many players it came.
+// Stands in for a game that is hosted: sends everything back, and knows from how many players it came. As with the mods of Call of Duty 4
+// and SWAT 4 (their src\mod\net.cpp), 127.77.x.y are its Steam players: what it sends there never leaves the game.
 struct Echo {
     unsigned short port = 0;
     std::mutex m;
@@ -345,7 +346,7 @@ struct Echo {
                 int size = sizeof a;
                 const int n = recvfrom(s, b, sizeof b, 0, (sockaddr*)&a, &size);
                 if (n < 0) continue;
-                sendto(s, b, n, 0, (sockaddr*)&a, size);
+                if ((ntohl(a.sin_addr.s_addr) & 0xFFFF0000) != 0x7F4D0000) sendto(s, b, n, 0, (sockaddr*)&a, size);
                 ++count;
                 std::lock_guard<std::mutex> l(m);
                 from.insert(Addr::From((const sockaddr_storage&)a).Text());

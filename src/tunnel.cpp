@@ -808,8 +808,8 @@ void Tunnel::In(Peer& p, Path* via, const Addr*, const unsigned char* d, size_t 
                     if (now - oldest->used < 10000) return;
                     Drop(*oldest);
                 }
-                Addr a;  // an address of its own for every guest, where the PC has those (a Mac has only 127.0.0.1)
-                a.ip[0] = 127, a.ip[1] = 77, a.ip[2] = (unsigned char)(p.number >> 8), a.ip[3] = (unsigned char)p.number;
+                Addr a;  // an address of its own for every guest, where the PC has those (a Mac has only 127.0.0.1). Never 127.77: see tunnel.h
+                a.ip[0] = 127, a.ip[1] = 90, a.ip[2] = (unsigned char)(p.number >> 8), a.ip[3] = (unsigned char)p.number;
                 SOCKET s = Socket(a);
                 if (s == INVALID_SOCKET) a.ip[1] = a.ip[2] = 0, a.ip[3] = 1, s = Socket(a);
                 if (s == INVALID_SOCKET) return;
