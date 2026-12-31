@@ -123,25 +123,49 @@ struct PartyRun {  // a game of the party that was joined from here: its address
 };
 std::vector<PartyRun> g_partyRuns;
 
-// A guest whose game has no key gets one of the party, when somebody hands them out. True: the game can start now. *line: what the
-// player hears about it, at most one line.
+// The key that the party has for this PC goes into the game. False: that did not work.
+bool PartyStoreKey(const games::Game& mine, std::string* key) {
+    const partykeys::Put did = partykeys::Store(mine, *key);
+    partykeys::Wipe(key);
+    if (did != partykeys::Put::Same) util::Log(std::string("party: the key of this PC for ") + mine.profile->id + (did == partykeys::Put::Stored ? " was put in the game" : " could not be put in the game"));
+    return did != partykeys::Put::Failed;
+}
+
+// In the background, for guests and host alike: every game here that takes a key gets the one of this PC. Once per party and game.
+void PartyManageKeys() {
+    static std::string code;
+    static std::set<std::string> done;
+    if (g_macOn || !partyui::InParty()) return;
+    const party::Snapshot now = partyui::Use().now();
+    if (now.code != code) code = now.code, done.clear();
+    if (now.state != party::State::Online) return;
+    for (const auto& g : g_games) {
+        if (!g.profile || done.count(g.profile->id) || !partykeys::Takes(g.profile->id) || !partykeys::Ready(g)) continue;
+        std::string key;
+        const partyui::KeyAnswer a = partyui::Use().askKey(g.profile->id, &key);
+        if (a == partyui::KeyAnswer::Waiting) continue;  // kKeys comes back here
+        if (a == partyui::KeyAnswer::Given) PartyStoreKey(g, &key);
+        done.insert(g.profile->id);
+    }
+}
+
+// JOIN: normally the key is there already. A game without any key waits a moment for it. True: the game can start now. *line: what the
+// player hears about it, only when he has to do something.
 bool PartyKey(const party::Game& g, int index, ULONGLONG until, std::string* line) {
     const games::Game& mine = g_games[index];
-    if (g_macOn || !partykeys::Ready(mine) || partykeys::HasOwn(mine)) return true;
+    if (g_macOn || !partykeys::Ready(mine)) return true;
     const std::string name = util::N(PartyGameName(g.game));
     std::string key;
     partyui::KeyAnswer a = partyui::Use().askKey(g.game, &key);
     if (a == partyui::KeyAnswer::Waiting) {
-        if (until && GetTickCount64() >= until) return true;  // without one: the game asks for it, as always
+        if (partykeys::HasOwn(mine) || (until && GetTickCount64() >= until)) return true;  // without one: the game asks for it, as always
         if (!until) SetTimer(g_wnd, kTimerPartyKey, 8000, nullptr);
         g_want = {g.id, g.hostName, until ? until : GetTickCount64() + 7500};
         return false;
     }
     if (a == partyui::KeyAnswer::Given) {
-        const bool ok = partykeys::Give(mine, key);
-        *line = ok ? "You got a CD key for " + name + " from the party" : "The CD key from the party could not be put in " + name;
-        util::Log(std::string("party: a key for ") + g.game + (ok ? " was put in the game" : " could not be put in the game"));
-    } else if (a == partyui::KeyAnswer::NoneLeft) {
+        if (!PartyStoreKey(mine, &key)) *line = "The CD key from the party could not be put in " + name;
+    } else if (a == partyui::KeyAnswer::NoneLeft && !partykeys::HasOwn(mine)) {
         *line = "The party has no CD key left for " + name + ": ask who hosts";
         util::Log("party: no key left for " + g.game);
     }
@@ -354,7 +378,7 @@ void KeysDialog(const std::string& game) {
         return c;
     };
     const int pad = S(16), inner = cr.right - 2 * pad, bw = S(130), bh = S(30), by = cr.bottom - pad - bh;
-    make(L"STATIC", L"A guest without a key gets one of these when he joins. Type or paste your own keys, one on a line:", 0, pad, S(12), inner, S(40), -1);
+    make(L"STATIC", L"Every guest gets one of these when he joins. Type or paste your own keys, one on a line:", 0, pad, S(12), inner, S(40), -1);
     HWND edit = make(L"EDIT", L"", WS_BORDER | WS_TABSTOP | ES_MULTILINE | ES_WANTRETURN | ES_AUTOVSCROLL | WS_VSCROLL, pad, S(56), inner, S(84), 11);
     make(L"BUTTON", L"Add", WS_TABSTOP, pad, S(148), bw, bh, kAdd);
     HWND say = make(L"STATIC", L"", SS_CENTERIMAGE, pad + bw + S(12), S(148), inner - bw - S(12), bh, -1);

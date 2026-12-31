@@ -1,9 +1,10 @@
 #pragma once
-// CD keys that the owner of several copies of a game hands out in his party: every guest without a key gets one of his own.
+// CD keys in a party: every PC gets one of its own, by itself and without a word, so that two players never have the same one.
 //
 // - The owner's keys are in My Games\TwoFly\partykeys.dat, encrypted with DPAPI: only this Windows user on this PC can read them.
-// - A guest gets one key, at JOIN, and only when his game has none. Whether it has one is seen from the outside (there is a file or a
-//   value, HasOwn); an own key is never read, shown or replaced (Give only makes a new file).
+// - As soon as a PC is in a party, TwoFly puts the key that the party has for this PC in each game that takes one (Store), also over
+//   another key that is there: that one may be in use by somebody else (Peter, 2026-12-31). The first one that it replaces stays beside it,
+//   encrypted as it was, in cdkey.own. Nothing left, or nobody hands out keys: the game keeps what it has.
 // - A key is never logged, never on a command line and never in the chat. Who has a copy of one wipes it (Wipe).
 #include <string>
 #include <vector>
@@ -19,7 +20,8 @@ void Wipe(std::vector<std::string>* keys);
 bool Takes(const std::string& game);  // TwoFly can give this game its key
 bool Ready(const games::Game& g);     // this version of it reads the key where Give puts it
 bool HasOwn(const games::Game& g);    // it has a key, or that cannot be told
-bool Give(const games::Game& g, const std::string& key);
+enum class Put { Same, Stored, Failed };
+Put Store(const games::Game& g, const std::string& key);
 
 // ---- the keys of the owner
 constexpr size_t kMost = 40;  // per game: what the party takes (partycore.cpp)

@@ -5087,6 +5087,7 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_PARTY:
             partyui::Changed((unsigned)wp);
             PartyOfferKeys();
+            PartyManageKeys();
             PartyGoOn();
             return 0;
         case WM_PARTYHOST: PartyHostAnswer(*std::unique_ptr<PartyAnswer>((PartyAnswer*)lp)); return 0;
@@ -5379,6 +5380,7 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 if (!g_gameUpdating.count(i)) read = i;
             }
             AfterDownloads();
+            PartyManageKeys();
             PartyGoOn(read);
             if (g_checkingOne.erase(n.exe)) {
                 g_status = i >= 0 && !v->skipped ? CheckOneResult(g_games[i], v->answer)

@@ -116,9 +116,10 @@ shows the games on your own network.
 - TwoFly finds the way to the others itself. There is nothing to choose; when something is wrong one line says what. Without internet the
   party goes on with everybody on the same network.
 
-- **CD keys**: do you own several copies of a game? HOST A GAME has "CD keys for your guests" for the games that take them (Call of Duty 2 and
-  Call of Duty 4). Type your own keys there once. A guest whose game has no key then gets one of them when he joins, for himself. A key that
-  somebody already has is never read, shown or replaced. Yours are kept encrypted on your PC (`partykeys.dat`), hidden until you press
+- **CD keys**: in a party TwoFly makes sure by itself that no two players have the same key (Call of Duty 2 and Call of Duty 4). When the
+  party has a key for your PC, TwoFly puts it in the game in the background, also over another one; the first one that it replaces stays beside
+  it, encrypted, as `cdkey.own`. Do you own several copies of a game? HOST A GAME has "CD keys for your guests": type your own keys there once,
+  and every guest gets one of them. Yours are kept encrypted on your PC (`partykeys.dat`), hidden until you press
   "Show my keys", and are never in a log, in the chat, on a command line or in "send debug logs". (Not on a Mac yet.)
 
 Which games go through the party is in `kPartyGames` (`src/partymain.h`): now Call of Duty 2 and Call of Duty 4. The others are not lost: HOST A GAME has

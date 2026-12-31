@@ -32,7 +32,7 @@ const Way* WayOf(const std::string& game) {
     return nullptr;
 }
 std::wstring KeyFile(const Way& w) { return games::MyGames() + L"\\" + w.folder + L"\\cdkey.dat"; }
-std::wstring Store() { return util::DataDir() + L"\\partykeys.dat"; }
+std::wstring StockFile() { return util::DataDir() + L"\\partykeys.dat"; }
 
 bool Test() {
     wchar_t v[4];
@@ -67,10 +67,10 @@ bool Unprotect(const std::string& sealed, std::string* out) {
 // All games, one "game<TAB>key" on a line. False: there is a file that this Windows user cannot read.
 bool ReadStore(std::vector<std::pair<std::string, std::string>>* all) {
     all->clear();
-    const DWORD there = GetFileAttributesW(Store().c_str());
+    const DWORD there = GetFileAttributesW(StockFile().c_str());
     if (there == INVALID_FILE_ATTRIBUTES && (GetLastError() == ERROR_FILE_NOT_FOUND || GetLastError() == ERROR_PATH_NOT_FOUND)) return true;
     std::string text;
-    if (!Unprotect(util::ReadFile(Store()), &text)) return false;
+    if (!Unprotect(util::ReadFile(StockFile()), &text)) return false;
     for (size_t p = 0; p < text.size();) {
         const size_t e = std::min(text.find('\n', p), text.size()), tab = text.find('\t', p);
         if (tab < e) all->push_back({text.substr(p, tab - p), text.substr(tab + 1, e - tab - 1)});
@@ -109,21 +109,22 @@ bool HasOwn(const games::Game& g) {
     return w->registry[1] && HasValue(HKEY_CURRENT_USER, w->registry[1], 0);
 }
 
-bool Give(const games::Game& g, const std::string& key) {
+Put Store(const games::Game& g, const std::string& key) {
     const Way* w = g.profile ? WayOf(g.profile->id) : nullptr;
-    if (!w || !Valid(w->game, key) || !Ready(g) || HasOwn(g)) return false;
-    std::string sealed;
-    if (!Protect(key, w->about, &sealed)) return false;
-    const std::wstring file = KeyFile(*w);
+    if (!w || !Valid(w->game, key) || !Ready(g)) return Put::Failed;
+    const std::wstring file = KeyFile(*w), temp = file + L".new", own = file.substr(0, file.find_last_of(L'\\')) + L"\\cdkey.own";
+    std::string now;
+    const bool same = Unprotect(util::ReadFile(file), &now) && now == key;
+    Wipe(&now);
+    if (same) return Put::Same;
     CreateDirectoryW(file.substr(0, file.find_last_of(L'\\')).c_str(), nullptr);
-    // CREATE_NEW: when the player's own key gets there in this moment, his stays.
-    const HANDLE h = CreateFileW(file.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (h == INVALID_HANDLE_VALUE) return false;
-    DWORD n = 0;
-    const bool ok = WriteFile(h, sealed.data(), (DWORD)sealed.size(), &n, nullptr) && n == sealed.size();
-    CloseHandle(h);
-    if (!ok) DeleteFileW(file.c_str());  // the half file that was made here
-    return ok;
+    // What the player had before the party gave him one is kept once, as it is (encrypted), in cdkey.own.
+    if (GetFileAttributesW(file.c_str()) != INVALID_FILE_ATTRIBUTES && !CopyFileW(file.c_str(), own.c_str(), TRUE) && GetLastError() != ERROR_FILE_EXISTS) return Put::Failed;
+    std::string sealed;
+    if (!Protect(key, w->about, &sealed)) return Put::Failed;
+    if (!util::WriteFile(temp, sealed) || util::ReadFile(temp) != sealed || !MoveFileExW(temp.c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+        return DeleteFileW(temp.c_str()), Put::Failed;
+    return Put::Stored;
 }
 
 std::string Clean(const std::string& typed) {
@@ -157,13 +158,13 @@ bool Save(const std::string& game, const std::vector<std::string>& keys) {
     }
     for (const auto& k : keys) text += game + "\t" + k + "\n";
     std::string sealed;
-    if (text.empty()) return DeleteFileW(Store().c_str()) || GetLastError() == ERROR_FILE_NOT_FOUND;
+    if (text.empty()) return DeleteFileW(StockFile().c_str()) || GetLastError() == ERROR_FILE_NOT_FOUND;
     const bool ok = Protect(text, L"TwoFly party keys", &sealed);
     Wipe(&text);
     if (!ok) return false;
-    const std::wstring temp = Store() + L".new";
+    const std::wstring temp = StockFile() + L".new";
     if (!util::WriteFile(temp, sealed) || util::ReadFile(temp) != sealed) return DeleteFileW(temp.c_str()), false;
-    return MoveFileExW(temp.c_str(), Store().c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+    return MoveFileExW(temp.c_str(), StockFile().c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
 }
 
 int Add(const std::string& game, const std::string& typed, std::vector<std::string>* keys, int* bad) {

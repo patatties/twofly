@@ -1,5 +1,6 @@
 // The LAN PARTY tab (src/partyui.cpp, src/partymain.h) with a made-up party (fakeparty.h): what it shows, and what its buttons do.
 #include "../src/partykeys.h"
+#include "../src/util.h"
 #include "harness.h"
 
 #include <wincrypt.h>
@@ -277,7 +278,7 @@ CASE("partyui: the other games on this network, and ONLINE without them") {
 }
 
 // CD keys: all of them made up.
-CASE("partyui: a guest without a CD key gets one, and never a second") {
+CASE("partyui: every PC in a party gets its own CD key, in the background") {
     const S key = "MADEUPKEY00000000001";
     auto opened = [](const S& file) {
         S b = Read(file), out;
@@ -303,20 +304,37 @@ CASE("partyui: a guest without a CD key gets one, and never a second") {
         return t;
     };
     Pc p("a", "some,keys,version=0.2.40");
-    const S file = p.saves + "\\CoD2-Online\\cdkey.dat";
+    const S file = p.saves + "\\CoD2-Online\\cdkey.dat", kept = p.saves + "\\CoD2-Online\\cdkey.own";
     p.env["TWOFLY_TEST_STUBVERSION"] = "0.2.40";
     p.env["TFT_SPEED"] = "2";  // see HOST above
     S t = run(p, "0.2.40");
-    Check(Has(t, "status|You got a CD key for Call of Duty 2 from the party"), "one calm line", t);
+    Check(!Has(t, "CD key"), "not a word about it", t);
     Check(opened(file) == key && !Has(Read(file), key), "the game has the key, encrypted as it does that itself");
     Check(!Has(Ini(p.args), key) && !Has(p.Log(), key) && !Has(t, key), "the key is not on the command line, in the log or on the screen", p.Log());
-    // an own key, whatever is in it
+    Check(!There(kept), "there was none before, so nothing to keep");
+    const S first = Read(file);
+    t = run(p, "0.2.40");
+    Check(Read(file) == first && !There(kept), "the next time it is there already: the file is left alone");
+    // another key is there: maybe somebody else has the same one. No click at all, only being in the party
     const S own = "somebody's own file";
     Put(file, own);
-    const size_t before = p.Log().size();
+    {
+        App& a = p.Start();
+        Check(Until([&] { return opened(file) == key; }) && Read(kept) == own, "another key: replaced by itself, and kept beside it", a.Log());
+        a.Idle();
+        Check(!Has(a.Shot(), "CD key") && !Has(a.Log(), "started: "), "without a word, and no game was started", a.Log());
+        a.Close();
+    }
+    Put(file, "a later one");
+    run(p, "0.2.40");
+    Check(opened(file) == key && Read(kept) == own, "only the first one is kept");
+    p.env["TFT_PARTY"] = "some,nokeys,version=0.2.40";
+    Put(file, own);
     t = run(p, "0.2.40");
-    Check(Read(file) == own && !Has(p.Log().substr(before), "asked for a key"), "an own key stays as it is, and the party is not even asked", p.Log().substr(before));
-    Check(!Has(t, "CD key"), "and nothing is said about it", t);
+    Check(Read(file) == own && !Has(t, "CD key"), "none left: who has a key plays on with it, and hears nothing", t);
+    p.env["TFT_PARTY"] = "off,keys";
+    p.Start().Close();
+    Check(Read(file) == own, "no party: nothing happens to it");
     Drop(file);
     p.env["TFT_PARTY"] = "some,nokeys,version=0.2.40";
     t = run(p, "0.2.40");
@@ -336,11 +354,15 @@ CASE("partyui: a key in the file of both games") {
         games::Game g;
         g.profile = games::ById(x.first), g.localVersion = "99.0.0";
         const S file = root + x.second + "\\cdkey.dat";
-        Check(!partykeys::HasOwn(g) && partykeys::Give(g, key) && There(file) && !Has(Read(file), key), x.first + ": stored, and not as text");
+        Check(!partykeys::HasOwn(g) && partykeys::Store(g, key) == partykeys::Put::Stored && There(file) && !Has(Read(file), key), x.first + ": stored, and not as text");
         const S was = Read(file);
-        Check(partykeys::HasOwn(g) && !partykeys::Give(g, "MADEUPKEY00000000003") && Read(file) == was, x.first + ": a key that is there stays");
+        Check(partykeys::HasOwn(g) && partykeys::Store(g, key) == partykeys::Put::Same && Read(file) == was, x.first + ": the same key again: nothing is written");
+        const HANDLE busy = CreateFileW(util::W(file).c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+        Check(partykeys::Store(g, "MADEUPKEY00000000003") == partykeys::Put::Failed, x.first + ": another program has the file: it does not work, and says so");
+        CloseHandle(busy);
+        Check(Read(file) == was, x.first + ": and the key that was there is whole");
         Drop(file);
-        Check(!partykeys::Give(g, "TOOSHORT") && !There(file), x.first + ": what is no key is not stored");
+        Check(partykeys::Store(g, "TOOSHORT") == partykeys::Put::Failed && !There(file), x.first + ": what is no key is not stored");
         Put(file, was);
     }
 }

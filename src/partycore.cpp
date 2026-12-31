@@ -452,7 +452,9 @@ public:
         const KeyAnswer said = a.what;
         if (now - a.asked > (said == KeyAnswer::Waiting ? 5000 : 1000)) {  // a "no" of a moment ago is an answer; after that it is asked again
             a.asked = now, a.what = KeyAnswer::Waiting;
-            if (online_) Text("{\"t\":\"ask\"" + Field("game", game) + "}");
+            wchar_t v[4];  // a test never uses up a key of the service: only what somebody in the party offers
+            const bool test = GetEnvironmentVariableW(L"TWOFLY_TESTMODE", v, 4) == 1 && v[0] == L'1';
+            if (online_) Text("{\"t\":\"ask\"" + Field("game", game) + (test ? Yes("test", true) : "") + "}");
             return KeyAnswer::Waiting;
         }
         return said;
