@@ -29,10 +29,13 @@ struct Answer {
     DWORD status = 0;     // 0 = no answer at all
     bool whole = false;   // status 200 and everything arrived
     uint64_t length = 0;  // Content-Length, 0 = not given
+    std::string etag;
+    long long date = 0;   // the clock of the server (Unix time), 0 = not given
 };
 
 // Tests (TWOFLY_TESTMODE=1) never leave this PC: nothing but 127.0.0.1 can be reached, unless TWOFLY_TEST_ONLINE=1 says that it is
-// meant (the proof of a release). Every connection in src goes through here.
+// meant (the proof of a release). Every connection in src goes through here. TWOFLY_TEST_UNREACHABLE=<part of a name>[;<part>] (in a
+// test): as if those servers were gone.
 bool MayReach(const std::wstring& host);
 void* Connect(void* session, const std::wstring& host, unsigned short port);  // WinHttpConnect, or nullptr
 void StayLocal(void* request);  // and in a test it does not follow a redirect either

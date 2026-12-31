@@ -1,8 +1,9 @@
 #pragma once
-// What GitHub says about the releases of the games (and of TwoFly itself): their versions and release notes. Kept in
+// The releases of the games (and of TwoFly itself): their versions and release notes. Kept in
 // My Games\TwoFly\cache\releases\<repo>.txt, so TwoFly knows the last answer without a connection too.
 //
-// Read from GitHub's release feed (github.com/patatties/<repo>/releases.atom, src/atom.h: the newest 10) and the redirect
+// First from the update list (updates.h): one request for all of them. Only without it, or when GitHub turns out to have something
+// newer, read from GitHub's release feed (github.com/patatties/<repo>/releases.atom, src/atom.h: the newest 10) and the redirect
 // of github.com/patatties/<repo>/releases/latest (the newest that is not a pre-release). Neither has an hourly limit.
 // GitHub's API (api.github.com/repos/patatties/<repo>/releases) allows 60 requests per hour for one internet address,
 // shared with the games' own updaters and every PC behind it, and counts a 304 too: it is asked only once per repo, for
@@ -40,11 +41,15 @@ enum class Answer {
 struct Query {
     long long notBefore = 0;
     int offline = 0;  // after two games without any answer the rest is not asked
+    bool github = false;  // also ask github.com whether it has a newer version than the update list (Check on a card)
 };
 Query Automatic();  // answers of the last 15 minutes are fine
 
 // Blocking: for a worker thread. What was known stays known when there is no good answer.
 Answer Ask(const std::string& repo, Query* query);
+
+// GitHub was asked after the update list was compared with it (checked), and its newest version is another one than latest.
+bool GitHubCounts(const std::string& repo, long long checked, const std::string& latest);
 
 // What is known now, without asking. Never waits for the network.
 Info Known(const std::string& repo);

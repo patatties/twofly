@@ -39,11 +39,10 @@ std::string Gb(unsigned long long bytes) {
     return buf;
 }
 
-std::wstring DataDir() {
-    static std::wstring dir;
-    if (!dir.empty()) return dir;
+namespace {
+std::wstring FindDataDir() {
     PWSTR docs = nullptr;
-    std::wstring base;
+    std::wstring base, dir;
     if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Documents, 0, nullptr, &docs)) && docs) base = docs;
     if (docs) CoTaskMemFree(docs);
     if (base.empty()) {
@@ -58,6 +57,11 @@ std::wstring DataDir() {
     if (len && len < MAX_PATH) dir.assign(test, len);
     SHCreateDirectoryExW(nullptr, (dir + L"\\logs").c_str(), nullptr);
     SHCreateDirectoryExW(nullptr, (dir + L"\\cache").c_str(), nullptr);
+    return dir;
+}
+}  // namespace
+std::wstring DataDir() {
+    static const std::wstring& dir = *new std::wstring(FindDataDir());  // one thread makes it, the others wait; never freed
     return dir;
 }
 

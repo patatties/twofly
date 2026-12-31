@@ -33,6 +33,12 @@ void Visited(const std::string& where) {
     const std::string line = where + "\n";
     ::WriteFile(h, line.data(), (DWORD)line.size(), &w, nullptr);
 }
+// The first of all globals, so the last one to go: with TFT_LINGER (tools\\test.ps1 -Asan) the threads that TwoFly leaves running when it
+// closes get so many ms to use what has just been destroyed. Without it that is a matter of luck.
+struct Linger {
+    ~Linger() { ::Sleep(_wtoi(Var(L"TFT_LINGER").c_str())); }
+};
+__attribute__((init_priority(101))) Linger g_linger;
 }  // namespace
 
 HANDLE Open(LPCWSTR path, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES sa, DWORD how, DWORD flags, HANDLE like) {
@@ -95,18 +101,36 @@ BOOL Start(LPCWSTR app, LPWSTR cmd, LPSECURITY_ATTRIBUTES a, LPSECURITY_ATTRIBUT
     return ::CreateProcessW(me, cmd, a, b, inherit, flags | DETACHED_PROCESS, env, dir, si, pi);
 }
 
+// Only for test-live.cpp: the real network. While the file TFT_CUT is there, nothing that goes through HTTP is reached.
+bool Live() {
+    static const bool live = Var(L"TFT_LIVE") == L"1";
+    return live;
+}
+bool IsCut() { return Live() && GetFileAttributesW(Var(L"TFT_CUT").c_str()) != INVALID_FILE_ATTRIBUTES; }
+std::atomic<bool> g_wine{false};
+DWORD WsReceive(HINTERNET w, void* d, DWORD n, DWORD* got, WINHTTP_WEB_SOCKET_BUFFER_TYPE* t) {
+    const DWORD r = ::WinHttpWebSocketReceive(w, d, n, got, t);
+    while (r != NO_ERROR && g_wine) ::Sleep(5);
+    return r;
+}
+DWORD WsSend(HINTERNET w, WINHTTP_WEB_SOCKET_BUFFER_TYPE t, void* d, DWORD n) { return IsCut() ? ERROR_WINHTTP_CONNECTION_ERROR : ::WinHttpWebSocketSend(w, t, d, n); }
+
 HINTERNET Connect(HINTERNET s, LPCWSTR host, INTERNET_PORT port, DWORD zero) {
+    if (Live()) return IsCut() ? nullptr : ::WinHttpConnect(s, host, port, zero);
     const bool here = std::wstring(host) == L"127.0.0.1";
     Visited((here ? "local " : "OUTSIDE ") + util::N(host) + ":" + std::to_string(port));
     return here ? ::WinHttpConnect(s, host, port, zero) : nullptr;
 }
 int SendTo(SOCKET s, const char* data, int n, int flags, const sockaddr* to, int size) {
+    if (Live()) return ::sendto(s, data, n, flags, to, size);
     const unsigned ip = ntohl(((const sockaddr_in*)to)->sin_addr.s_addr);
     const bool here = ip >> 24 == 127;
     Visited((here ? "local udp " : "OUTSIDE udp ") + std::to_string(ip));
     return here ? ::sendto(s, data, n, flags, to, size) : n;
 }
 int Lookup(const char* host, const char* service, const addrinfo* hints, addrinfo** out) {
+    if (Live()) return ::getaddrinfo(host, service, hints, out);
+    if (std::string(host) == "slow.test") return ::Sleep(20000), EAI_NONAME;  // a name server that does not answer
     const bool here = std::string(host) == "127.0.0.1";
     Visited((here ? "local name " : "OUTSIDE name ") + std::string(host));
     return here ? ::getaddrinfo(host, service, hints, out) : EAI_NONAME;

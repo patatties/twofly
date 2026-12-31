@@ -1,7 +1,8 @@
 # TwoFly v2
 
 *Two flies with one swat.* TwoFly is a tool for LAN parties, and an extension for good old multiplayer games. It finds
-games on LAN, Steam and the internet, hosts and joins without digging through menus, and keeps your games up to date.
+games on LAN, Steam and the internet, brings your friends together in one LAN PARTY, hosts and joins without digging
+through menus, and keeps your games up to date.
 
 TwoFly does not contain or ship any games: you bring your own (see "Bring your own game"). It knows these
 exes when they are in your games folder:
@@ -24,22 +25,24 @@ The opening screen is a tribute to the TwoFly CD-ROM from the nineties. After "I
   where you are and can be dragged; the mouse wheel scrolls too:
   TwoFly then updates the game itself (progress on the card, the game is never started), exactly like the game's
   own updater would (`src/gameupdate.cpp`).
-  **CHECK FOR UPDATES** (or F5) looks in the games folder again, reads the installed versions and asks GitHub for the
-  newest release of every game. Next to it: how far it is, then for example "2 updates ready" and when GitHub was last
-  asked. It never starts an update, and leaves a game that is being updated alone. A card with a newer release gets an
+  **CHECK FOR UPDATES** (or F5) looks in the games folder again, reads the installed versions and asks for the
+  newest release of every game (the signed list, else GitHub). Next to it: how far it is, then for example "2 updates ready" and
+  when that was last asked. It never starts an update, and leaves a game that is being updated alone. A card with a newer release gets an
   amber border and stays where it is. A game whose version TwoFly cannot see (unknown, or only online in OneDrive) is
   named as such, not called up to date. **What's new** is on every card of a game with releases, up to date or not,
   and on an original game folder for its online mod. It shows the changelog as plain text, newest first: with an update
   the new versions come first (and an UPDATE button when TwoFly can do it) and the older ones below them under
   "Already installed"; else all of them, with the installed one marked. When the list does not hold every release it
-  says so. It also works without a connection, with what GitHub last said.
-  **Check** on a card asks GitHub about that game only and says the result at the bottom of the window. When the check
+  says so. It also works without a connection, with what was known last.
+  **Check** on a card also asks GitHub about that game and says the result at the bottom of the window. When the check
   finds a newer version that TwoFly can install itself, the button becomes **UPDATE** on the same spot, so it can be
   installed right away; after the update it is Check again. That works for **every** game: TwoFly either installs the
   release itself (GTA2, Death Rally, Generals, CoD4, FIFA 98, SWAT 4, FlatOut 2) or runs the game's own
   updater hidden with its headless update switch (Left 4 Dead 2 and CoD2 `--update-only`; UT2004, R6 Vegas 2 and
   Half-Life `--test --extract-only`; MW2 `--test --dry-run --no-input-capture`), so the game itself never starts.
-  TwoFly reads
+  TwoFly first
+  asks one small signed list for the versions, notes and files of all games together (`src/updates.h`), so a start
+  without news costs one request. When that list does not answer or is not right it reads
   GitHub's release feed of each game (`github.com/<owner>/<repo>/releases.atom`, the newest 10 releases with their notes),
   which has no hourly limit, and github.com's `releases/latest` redirect to tell the pre-releases apart. GitHub's API
   (60 questions per hour for one internet connection, shared with the games' own updaters and every PC behind it) is used
@@ -48,8 +51,10 @@ The opening screen is a tribute to the TwoFly CD-ROM from the nineties. After "I
   **Add a private download link** (small, at the bottom of GAMES): for a private link that someone gave you. Paste it once;
   what it offers and you do not have yet then stands behind your own games with a DOWNLOAD button. See "Private download
   link" below.
-- **JOIN**: one list of Steam lobbies, LAN games and internet servers of all games, with a game filter and a
-  source filter (ALL, STEAM, LAN, INTERNET, FAVORITES). Every game has its own columns and filters (table below);
+- **LAN PARTY**: everything of one evening of playing in one place, for friends in the same room or each at home. START A PARTY
+  gives a short code; a friend types it and presses JOIN. See "LAN PARTY" below.
+- **ONLINE**: one list of the Steam lobbies and public internet servers of others, for all games, with a game filter and a
+  source filter (ALL, STEAM, INTERNET, FAVORITES). There is no hosting here. Games on your own network are under LAN PARTY. Every game has its own columns and filters (table below);
   "All" shows the common ones. Menu filters offer the values in the list, a search box looks in names and maps. When
   there are more rows than fit, a scroll bar on the right shows where you are and can be dragged; the mouse wheel
   scrolls the list too.
@@ -58,8 +63,9 @@ The opening screen is a tribute to the TwoFly CD-ROM from the nineties. After "I
   right; a saved filter the game does not have is ignored. Favourites (button, right-click menu or
   Address... for an ip:port) stay listed with their saved name when they are offline. JOIN starts the right game
   straight into that lobby or server where the game allows it.
-- **HOST**: hosting from TwoFly is for LAN and Steam, not for public internet servers. **Choose a game** at the left
-  has a search box above it; when there are more games than fit, the list scrolls with a bar and the mouse wheel.
+- **HOST A GAME**, on LAN PARTY: in a party, a game that goes through it asks for the map, the game type and how many players, and
+  HOST opens it to everybody in the party. Without a party, for the other games, or with "Host it without the party" there is the whole
+  form, for LAN and Steam, not for public internet servers. The games at the left have a search box above them; when there are more games than fit, the list scrolls with a bar and the mouse wheel.
   Every form starts with
   **Network** (LAN or Steam) and, for Steam, **Who can join** (Everyone, Friends only, Invite only);
   what a game cannot take from TwoFly yet is greyed out with a one-line note. Then only the settings that game
@@ -92,6 +98,35 @@ when you press UPDATE, INSTALL MOD, REMOVE MOD or the red trash can.
 
 A game goes with the red trash can on its card: see "Deleting a game".
 
+## LAN PARTY
+
+A party needs the private link that you and your friends share (the same one as for downloads, below). Without it the tab says so, and still
+shows the games on your own network.
+
+- **The code** is on top, with a button to copy it. The party does not hang on one PC: it stays when the one who started it leaves.
+  Leave is at the right, and the code stays in the field to come back with one press. A party on your own network shows up by itself.
+- **Open games**: every game that is open, with one JOIN button. If you do not have the game, or the one who hosts has a newer version, TwoFly
+  offers to download or update it first, and then joins. When you are playing something else by then, it waits for you to press JOIN.
+- **HOST A GAME**: see above. The others see the game as soon as it is really open, with its map and players, until it closes. Only that
+  game can be reached, and only by people in the party.
+- **Who is here**, and what they play.
+- **The pinned line** on top, for the times, the address or what is next. Anybody can change it.
+- **The chat** is for everybody in the party, also for who comes later. An amber number on the tab counts the messages that you have not seen.
+  The right mouse button on a message copies or pins it. Nothing of this is ever shown inside a game.
+- TwoFly finds the way to the others itself. There is nothing to choose; when something is wrong one line says what. Without internet the
+  party goes on with everybody on the same network.
+
+- **CD keys**: do you own several copies of a game? HOST A GAME has "CD keys for your guests" for the games that take them (Call of Duty 2 and
+  Call of Duty 4). Type your own keys there once. A guest whose game has no key then gets one of them when he joins, for himself. A key that
+  somebody already has is never read, shown or replaced. Yours are kept encrypted on your PC (`partykeys.dat`), hidden until you press
+  "Show my keys", and are never in a log, in the chat, on a command line or in "send debug logs". (Not on a Mac yet.)
+
+Which games go through the party is in `kPartyGames` (`src/partymain.h`): now Call of Duty 2 and Call of Duty 4. The others are not lost: HOST A GAME has
+the whole form for them, and "Also on your network" on LAN PARTY lists what is open there. Old names of tabs still work: `TWOFLY_TAB=join` opens
+ONLINE and `TWOFLY_TAB=host` the form.
+
+Text of others is cut to a length, cleaned and only drawn: never a link, a path or part of a command line.
+
 ## Bring your own game
 
 Have an original game, from a CD, Steam or GOG? Copy its whole folder into `Games\` next to TwoFly. TwoFly recognizes
@@ -99,7 +134,7 @@ it by its files and shows one card for that folder:
 
 | Your own game | What TwoFly does |
 |---|---|
-| Death Rally (Remedy's free Windows version, also on Steam) | INSTALL MOD, UPDATE, REMOVE MOD, then PLAY, HOST and JOIN |
+| Death Rally (Remedy's free Windows version, also on Steam) | INSTALL MOD, UPDATE, REMOVE MOD, then PLAY, and host and join |
 | GTA2 (Rockstar's PC version 9.6) | the same |
 | Call of Duty 4, Call of Duty 2, Generals Zero Hour, FIFA 98, SWAT 4, FlatOut 2 | shows the game and starts it. Its online mod cannot be added to a plain folder from TwoFly yet |
 
@@ -240,7 +275,7 @@ Everything TwoFly writes goes to `Documents\My Games\TwoFly`: logs (folder can b
 `twofly.ini`), cache, the extracted `steam_api.dll`, `favorites.txt`, `host.ini`, `mods` (backups and records of INSTALL MOD), `downloads` (how far an unfinished private download is), `move-<PC>.job` (how far a move of the games is). The settings files hold language-neutral ids; those of the Dutch versions (up to 0.2.3) are
 read and renamed at start.
 
-TwoFly updates itself at start from the latest GitHub release of this repo (see `src/update.h`). Off with
+TwoFly updates itself at start: from the signed list and the file next to it, else from the latest GitHub release of this repo (see `src/update.h`). Off with
 `TWOFLY_NOUPDATE=1`; never for versions containing `-dev`.
 
 **One folder synced to several PCs (OneDrive)?** Fine: TwoFly first looks whether the sync already brought the new
@@ -257,6 +292,9 @@ is exactly a released TwoFly.exe that is not newer than the one running. Anythin
 | Games | `src/games.cpp` | Built-in profile per game (exe pattern, repo, Steam lobby tag, play/join/host command lines, log folders, version file), folder scan, version from the exe or My Games, host form fields and command lines, address joins |
 | Releases | `src/releases.cpp` | The newest versions and release notes from GitHub's release feed (`src/atom.cpp` turns its HTML into markdown) and the `releases/latest` redirect, per game and for TwoFly itself when SETTINGS opens (kept in `cache\releases`; asked again after 15 minutes, or by CHECK FOR UPDATES and Check on a card); the API only once per repo for the older releases, with GitHub's request limit; release notes as plain text. `src/json.h` reads the JSON |
 | Steam | `src/steamworker.cpp` | `TwoFly.exe --steam-worker` runs as a child process as Spacewar (AppID 480, like the games), lists the lobbies of every game tag plus friends' lobbies and their "connect" string, and prints them as lines. Read-only (no lobby, no rich presence, no networking), so it keeps running next to a game |
+| LAN PARTY, the tab | `src/partyui.cpp` | Draws the two pages (no party, the party), the chat and its counter, from what `src/party.h` says; `partyui::Service` is where the tests put a made-up party |
+| LAN PARTY, the games | `src/partymain.h` | Part of `main.cpp`: what stands on the row of an open game, download or update before a join, and hosting: a game that TwoFly started for the party is asked on this PC every few seconds (`getinfo`) and shown to the party while it answers |
+| LAN PARTY, CD keys | `src/partykeys.cpp` | The encrypted list of the owner, and one small part per game: where it keeps its key, and since which version |
 | Games folder | `src/rescan.cpp` | What a new scan changes in the list (added, removed, renamed, changed, still being copied) and the watch on the folder |
 | JOIN list | `src/join.cpp` | The columns and filters per game (one table), cell texts, sorting, filtering, column widths, twofly.ini [join.<game>] |
 | LAN / internet | `src/servers.cpp` | CoD4 and CoD2 master servers and LAN (Quake 3 `getservers`/`getinfo`), GTA2 Online LAN query, Death Rally and Generals LAN announcements (listen only), the IW4x master's JSON server list for MW2, favourites file |
@@ -269,7 +307,7 @@ is exactly a released TwoFly.exe that is not newer than the one running. Anythin
 | Deleting a game | `src/deletegame.cpp` | The red trash can: which files are the game's, the look at them again right before the delete (path, size, date, all free), then the exe first. For good only what `src/download.cpp` can offer again, else `cloud::Recycle` (`src/cloud.cpp`: stops when the shell says that the bin cannot take it). `delete-<PC>.job` has what still has to go after a crash |
 | Feedback | `src/feedback.cpp` | Message plus all logs (last 1 MB per file) in one `logs.zip` written by TwoFly itself (no tar.exe, so it also works under Wine); on a Mac the launcher log is in the same zip |
 
-JOIN columns and filters per game (`src/join.cpp`, only what the game really sends):
+ONLINE columns and filters per game (`src/join.cpp`, only what the game really sends):
 
 | Game | Columns | Filters (besides source and search) | From |
 |---|---|---|---|
@@ -325,9 +363,9 @@ right away instead of the main menu. MW2 needs the Steam client running: PLAY sa
 Dead 2 (0.2.0+) and R6 Vegas 2 start Steam themselves. A mod launcher (and R6 Vegas 2) also needs the Steam game
 installed, as far as Steam's registry says. `TWOFLY_TEST_STEAM=on|off` fakes the running Steam client in tests.
 
-Test switches: `TWOFLY_GAMES_DIR=<folder>`, `TWOFLY_TAB=games|join|host|settings`,
-`TWOFLY_SOURCE=all|steam|lan|internet|favorites`, `TWOFLY_HOSTGAME=<game id>`, `TWOFLY_TESTMODE=1` (no focus),
-`TWOFLY_SCREENSHOT=<file.bmp>` with `TWOFLY_SCREENSHOT_SECONDS=<n>` (saves the window and exits; on JOIN also the list as `<file.bmp>.txt`),
+Test switches: `TWOFLY_GAMES_DIR=<folder>`, `TWOFLY_TAB=games|party|online|host|settings`,
+`TWOFLY_SOURCE=all|steam|internet|favorites`, `TWOFLY_HOSTGAME=<game id>`, `TWOFLY_TESTMODE=1` (no focus),
+`TWOFLY_SCREENSHOT=<file.bmp>` with `TWOFLY_SCREENSHOT_SECONDS=<n>` (saves the window and exits; on ONLINE, LAN PARTY and the HOST form also what is there as `<file.bmp>.txt`),
 `TWOFLY_NOUPDATE=1`, `TWOFLY_UPDATE_URL=<folder or URL>` (release folder for update tests),
 `TWOFLY_TEST_SYNCPENDING=1` (acts as if OneDrive never finishes syncing TwoFly.exe; a test folder counts as synced
 when `%OneDrive%` points above it),
@@ -379,6 +417,9 @@ tests already, and `tests\test-real.cpp` only for what needs the real exe, becau
 
 With `TWOFLY_TESTMODE=1` TwoFly.exe itself reaches nothing but 127.0.0.1 (`net::MayReach`). `TWOFLY_TEST_ONLINE=1` next to it lifts that,
 for the proof of a release with the real GitHub.
+
+LAN PARTY (`tests\test-partyui.cpp`) runs with the made-up party of `tests\fakeparty.h` (`TFT_PARTY=<words>`). Pictures of every state, in five
+sizes, to look at: `$env:TWOFLY_SHOTS='<folder>'` and `-Only "pictures of LAN PARTY"`. `TWOFLY_TEST_AWAY=1` acts as if TwoFly is behind another window.
 
 CHECK FOR UPDATES (`tests\test-releases.cpp`). For a look by hand `tools\test-github.ps1` stands in for GitHub's API, release feeds and `releases/latest`
 redirects on this PC (answers, delays, the request limits, errors, and a list of what was asked); `TWOFLY_TEST_API=http://127.0.0.1:<port>` with `TWOFLY_TESTMODE=1` makes

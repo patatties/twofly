@@ -1210,6 +1210,14 @@ void Start(HWND wnd, UINT msg, const std::wstring& folder) {
     std::thread(Manage).detach();
 }
 
+Link Current() {
+    {
+        Guard hold(E().lock);
+        if (E().link.ok()) return E().link;
+    }
+    return SavedLink();
+}
+
 ListState List() {
     Guard hold(E().lock);
     return E().state;

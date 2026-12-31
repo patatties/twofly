@@ -33,6 +33,7 @@
 #include "modfolder.h"
 #include "net.h"
 #include "running.h"
+#include "updates.h"
 #include "util.h"
 
 namespace gameupdate {
@@ -261,9 +262,13 @@ bool FileSha(const std::wstring& path, uint64_t* size, std::string* hex) {
 // GET a full https URL into memory (redirects followed). headers: extra request headers or nullptr. progress(done, total).
 bool HttpGet(const std::string& url8, std::string* body, size_t maxBytes, const wchar_t* headers,
              const std::function<void(uint64_t, uint64_t)>& progress = nullptr, DWORD* statusOut = nullptr) {
+    if (updates::Api(url8, body) || updates::File(url8, body, maxBytes, progress)) {  // the update list has it, SHA-256 checked
+        if (statusOut) *statusOut = 200;
+        return true;
+    }
     body->clear();
     net::Client client(L"twofly-gameupdate", 10000, 15000, 30000);
-    const net::Answer a = client.Get(util::W(url8), headers ? headers : L"", true, false,
+    const net::Answer a = client.Get(util::W(updates::Pinned(url8)), headers ? headers : L"", true, false,
                                      [&](const char* p, size_t n, uint64_t total) {
         if (body->size() + n > maxBytes) return false;
         body->append(p, n);
@@ -898,8 +903,8 @@ bool G2Run(const games::Game& g, const G2Spec& s, const Progress& progress, std:
     if (!HttpGet("https://api.github.com/repos/patatties/" + std::string(s.repo) + "/releases?per_page=20", &json,
                  4u << 20, kGithubJson) ||
         !ParseJson(json, &list)) {
-        if (have == own) return *msg = "no answer from GitHub", false;
-        Log("no answer from GitHub, applying the kept version " + have);
+        if (have == own) return *msg = "no answer about updates", false;
+        Log("no answer about updates, applying the kept version " + have);
     } else {
         newer = G2Pick(list, have, s, &rel);
     }
@@ -913,8 +918,8 @@ bool G2Run(const games::Game& g, const G2Spec& s, const Progress& progress, std:
         if (!HttpGet(rel.url, &zip, kMaxZip, nullptr, Span(progress, 0, 30))) return *msg = "download failed", false;
         if (!rel.sha.empty()) {
             std::string hex = ShaHex(zip);
-            if (hex != rel.sha) return *msg = "SHA-256 does not match GitHub", Log(*msg + ": " + hex), false;
-            Log("SHA-256 matches GitHub");
+            if (hex != rel.sha) return *msg = "the download is not the released file (SHA-256)", Log(*msg + ": " + hex), false;
+            Log("SHA-256 matches the release");
         } else {
             Log("GitHub gave no digest; only the contents of the zip were checked");
         }
@@ -1120,7 +1125,7 @@ bool GeneralsRun(const games::Game& g, const Progress& progress, std::string* ms
     if (!HttpGet("https://api.github.com/repos/patatties/generals-zero-hour-online/releases?per_page=20", &json,
                  8u << 20, kGithubJson) ||
         !ParseJson(json, &list)) {
-        if (have == own) return *msg = "no answer from GitHub", false;
+        if (have == own) return *msg = "no answer about updates", false;
     } else if (list.t == J::Arr) {
         for (const auto& r : list.a) {  // pick_release: every zh-online-<version>.pak, the newest above `have`
             const J* assets = r.Get("assets");
@@ -1149,9 +1154,9 @@ bool GeneralsRun(const games::Game& g, const Progress& progress, std::string* ms
         if (!HttpGet(rel.url, &body, 256u << 20, nullptr, Span(progress, 0, 10))) return *msg = "download failed", false;
         if (!rel.sha.empty()) {
             std::string hex = ShaHex(body);
-            if (hex != rel.sha) return Log("SHA-256 " + hex + " is not the one from GitHub " + rel.sha), *msg = "SHA-256 does not match GitHub", false;
+            if (hex != rel.sha) return Log("SHA-256 " + hex + " is not the one of the release " + rel.sha), *msg = "the download is not the released file (SHA-256)", false;
         } else {
-            Log("no digest from GitHub, only the pak was checked");
+            Log("no digest, only the pak was checked");
         }
         std::wstring tmp = root + L"\\" + util::W(rel.version) + L"." + std::to_wstring(GetCurrentProcessId()) + L".tmp";
         dst = root + L"\\" + util::W(rel.version) + L".pak";
@@ -1459,7 +1464,7 @@ bool Cod4Run(const games::Game& g, const Progress& progress, std::string* msg) {
     if (!HttpGet("https://github.com/patatties/call-of-duty-4-online/releases/latest/download/mod-manifest.txt", &text, 64 * 1024,
                  nullptr) ||
         !Cod4Parse(text, &m))
-        return *msg = "no update information from GitHub", false;
+        return *msg = "no update information", false;
     const std::string kAsset = "https://github.com/patatties/call-of-duty-4-online/releases/latest/download/";
     progress(5);
 
@@ -1688,7 +1693,7 @@ bool Swat4Run(const games::Game& g, const Progress& progress, std::string* msg) 
     Cod4Manifest m;  // the same lines as CoD4's: version, file, launcher
     const std::string kAsset = "https://github.com/patatties/swat-4-online/releases/latest/download/";
     if (!HttpGet(kAsset + "mod-manifest.txt", &text, 64 * 1024, nullptr) || !Cod4Parse(text, &m))
-        return *msg = "no update information from GitHub", false;
+        return *msg = "no update information", false;
     progress(5);
     const std::string local = Swat4LauncherVersion(g.exe);
     if (local.empty()) return *msg = "the version of this exe is unknown", false;
@@ -1899,7 +1904,7 @@ bool FifaRun(const games::Game& g, const Progress& progress, std::string* msg) {
     J rel;
     if (!HttpGet("https://api.github.com/repos/patatties/fifa98-online/releases/latest", &json, 4u << 20, kGithubJson) ||
         !ParseJson(json, &rel))
-        return *msg = "no answer from GitHub", false;
+        return *msg = "no answer about updates", false;
     std::string tag = rel.GetStr("tag_name"), url, digest;
     if (const J* assets = rel.Get("assets"))
         for (const auto& a : assets->a)
@@ -1922,7 +1927,7 @@ bool FifaRun(const games::Game& g, const Progress& progress, std::string* msg) {
     if (exe.size() < 4096 || (memcpy(&nf, exe.data() + exe.size() - sizeof nf, sizeof nf), memcmp(nf.magic, "F98PAK01", 8)) ||
         nf.mode != 1)
         return *msg = "the download is not a FIFA98.exe (patch build)", false;
-    if (!sha.empty() && ShaHex(exe) != sha) return *msg = "SHA-256 does not match GitHub", false;
+    if (!sha.empty() && ShaHex(exe) != sha) return *msg = "the download is not the released file (SHA-256)", false;
     std::wstring neu = g.exe + L".new", old = g.exe + L".old";
     if (!WriteWhole(neu, exe)) return *msg = "cannot write next to FIFA98.exe (error " + Err() + ")", false;
     std::string why;
@@ -2229,7 +2234,7 @@ bool Fo2Run(const games::Game& g, const Progress& progress, std::string* msg) {
     // update.h Check: "x.y.z <sha256 of the .bin>"
     const std::string base = "https://github.com/patatties/flatout-2-online/releases/latest/download/";
     std::string text, ver, sha, extra, bin;
-    if (!Download(base + "FlatOut2Online-update.txt", &text, 200, nullptr)) return *msg = "no answer from GitHub", false;
+    if (!Download(base + "FlatOut2Online-update.txt", &text, 200, nullptr)) return *msg = "no answer about updates", false;
     std::istringstream(text) >> ver >> sha >> extra;
     sha = Lower(sha);
     if (!Fo2VerOk(ver) || !IsHex64(sha)) return *msg = "the update information cannot be read", false;
@@ -2635,7 +2640,7 @@ bool NewestRelease(const std::string& repo, Release* out, std::string* why) {
     if (!test.empty()) json = ReadWhole(test + L"\\" + util::W(repo) + L"-releases.json");
     else HttpGet("https://api.github.com/repos/patatties/" + repo + "/releases?per_page=20", &json, 4u << 20, kGithubJson);
     J list;
-    if (json.empty() || !ParseJson(json, &list) || list.t != J::Arr) return *why = "no answer from GitHub", false;
+    if (json.empty() || !ParseJson(json, &list) || list.t != J::Arr) return *why = "no answer about updates", false;
     const std::string prefix = "https://github.com/patatties/" + repo + "/releases/download/";
     bool found = false;
     for (const auto& r : list.a) {

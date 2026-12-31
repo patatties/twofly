@@ -134,7 +134,7 @@ int wmain(int argc, wchar_t** argv) {
             SECURITY_ATTRIBUTES sa{sizeof sa, nullptr, TRUE};
             const HANDLE out = CreateFileW(W(r.dir + ".out").c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, CREATE_ALWAYS, 0, nullptr);
             // Whatever a case forgets to set, it never finds the real settings, saves and games.
-            const std::map<std::wstring, S> vars = {{L"TFT_JOB", N(name)}, {L"TFT_NET", r.dir + "\\net.txt"}, {L"TFT_LOBBIES", root + "\\lobbies.txt"}, {L"TFT_SPEED", "50"}, {L"TWOFLY_TESTMODE", "1"}, {L"TWOFLY_TEST_ONLINE", ""},
+            const std::map<std::wstring, S> vars = {{L"TFT_JOB", N(name)}, {L"TFT_NET", r.dir + "\\net.txt"}, {L"TFT_LOBBIES", root + "\\lobbies.txt"}, {L"TFT_SPEED", Get("TFT_CLOCK").empty() ? S("50") : Get("TFT_CLOCK")}, {L"TWOFLY_TESTMODE", "1"}, {L"TWOFLY_TEST_ONLINE", ""},
                 {L"TWOFLY_TEST_DATA", r.dir + "\\none\\data"}, {L"TWOFLY_GAMES_DIR", r.dir + "\\none\\games"}, {L"TWOFLY_TEST_USERPROFILE", r.dir + "\\none\\user"},
                 {L"TWOFLY_TEST_PROFILE_ROOT", r.dir + "\\none\\saves"}, {L"TWOFLY_TEST_LOCALAPPDATA", r.dir + "\\none\\local"}};
             for (const auto& v : vars) SetEnvironmentVariableW(v.first.c_str(), W(v.second).c_str());

@@ -60,7 +60,7 @@ CASE("releases: a short feed, and the limit of the API") {
     Release(p.s, "twofly", {"v0.5.0", "v0.4.9", "v0.4.8"}, "v0.4.9", Api({"v0.5.0", "v0.4.9", "v0.4.8"}, "v0.5.0"));  // 0.5.0 is newer than latest, so a pre-release
     p.Settings("^0\\.5\\.0\t");
     const S c = p.Cache("twofly");
-    Check(c.compare(0, 18, "twofly-releases 3\n") == 0, "short feed: cache written in format 3", c);
+    Check(c.compare(0, 18, "twofly-releases 4\n") == 0, "short feed: cache written in format 4", c);
     Check(p.Complete("twofly"), "short feed: complete without the API", c);
     Check(Rx(c, "^0\\.5\\.0\t[^\t]*\t1\t"), "short feed: 0.5.0 is a pre-release", c);
     Check(Rx(c, "^0\\.4\\.9\t[^\t]*\t0\t"), "short feed: 0.4.9 is not", c);

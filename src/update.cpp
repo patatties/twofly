@@ -6,6 +6,7 @@
 #include <winhttp.h>
 
 #include <cstdio>
+#include <ctime>
 #include <cwctype>
 #include <iterator>
 #include <mutex>
@@ -18,12 +19,15 @@
 #include "gameupdate.h"
 #include "games.h"
 #include "net.h"
+#include "releases.h"
+#include "updates.h"
 #include "util.h"
 
 namespace update {
 namespace {
 
 const wchar_t kDefaultBase[] = L"https://github.com/patatties/twofly/releases/latest/download/";
+constexpr char kOwnRepo[] = "twofly";
 constexpr DWORD kTimeoutMs = 3000;
 constexpr size_t kMaxAsset = 64u << 20;
 
@@ -93,9 +97,22 @@ bool HttpGet(const std::wstring& url, std::string* body, size_t maxBytes) {
     return ok;
 }
 
-// The release folder: GitHub by default, TWOFLY_UPDATE_URL (http(s) URL or a local folder) for tests.
+// Asks for the update list now, and takes from it what it says about TwoFly itself.
+void Listed(bool userClick) {
+    if (!Env(L"TWOFLY_UPDATE_URL").empty() && Env(L"TWOFLY_TESTMODE") != L"1") return;
+    releases::Query q;
+    q.notBefore = std::time(nullptr);
+    q.github = userClick;
+    updates::Repo own;
+    if (!updates::Refresh(q.notBefore) || !updates::Get(kOwnRepo, &own)) return;
+    releases::Ask(kOwnRepo, &q);  // once a day this also looks at GitHub, and when that has another version Fetch goes there
+}
+
+// The release folder: by the update list (then every file has the size and SHA-256 that are in it), else GitHub.
+// TWOFLY_UPDATE_URL (http(s) URL or a local folder) stands in for GitHub in tests.
 bool Fetch(const std::string& asset, std::string* body, size_t maxBytes) {
     std::wstring base = Env(L"TWOFLY_UPDATE_URL");
+    if ((base.empty() || Env(L"TWOFLY_TESTMODE") == L"1") && updates::File(util::N(kDefaultBase) + asset, body, maxBytes)) return true;
     if (base.empty()) base = kDefaultBase;
     if (base.rfind(L"http://", 0) != 0 && base.rfind(L"https://", 0) != 0) {
         if (base.back() != L'\\' && base.back() != L'/') base += L"\\";
@@ -412,6 +429,7 @@ std::string FeedbackUrl() {
 bool Check(std::string* latest) {
     std::string text;
     Manifest m;
+    Listed(true);
     if (!Fetch("twofly-manifest.txt", &text, 64 * 1024) || !ParseManifest(text, &m)) return false;
     Remember(m);
     *latest = LatestVersion();
@@ -434,7 +452,9 @@ std::string Sha256Hex(const std::string& data) {
     return std::string(hex, 64);
 }
 
-bool HttpGetUrl(const std::wstring& url, std::string* body, size_t maxBytes) { return HttpGet(url, body, maxBytes); }
+bool HttpGetUrl(const std::wstring& url, std::string* body, size_t maxBytes) {
+    return updates::File(util::N(url), body, maxBytes) || HttpGet(util::W(updates::Pinned(util::N(url))), body, maxBytes);
+}
 
 void CleanupOld() {
     std::wstring exe = util::ExePath();
@@ -454,6 +474,7 @@ Result Update(const std::string& current, const std::function<bool()>& mayRestar
     }
     std::string text;
     Manifest m;
+    Listed(userClick);
     if (!Fetch("twofly-manifest.txt", &text, 64 * 1024) || !ParseManifest(text, &m)) {
         if (!userClick) CleanupConflictCopies(current);
         util::Log("update: no update information (offline or no release)");

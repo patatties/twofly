@@ -202,6 +202,9 @@ SLOW_CASE("location: killed at any moment") {
     unsigned r = GetTickCount();
     Say("     seed " + std::to_string(r));
     App* a = &p.Slow();
+    // From here on the move is written down. Killed before that there is no move: every game is where it was, and nothing goes on.
+    const bool begun = Until([&] { const auto all = Tree(p.data); return std::any_of(all.begin(), all.end(), [](const S& l) { return l.compare(0, 5, "move-") == 0 && Has(l, ".job|"); }); });
+    Check(begun, "the move is written down", p.Log());
     while (times < 12 && !Has(p.Log(), "move: over: ")) {
         r = r * 1103515245 + 12345;
         Sleep(10 + (r >> 16) % 90);

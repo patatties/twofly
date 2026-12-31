@@ -949,7 +949,7 @@ std::wstring HostNetNote(const Game& g, const std::wstring& net, const std::wstr
     if (id == "halflife")
         return L"LAN only: Half-Life starts a local server on the chosen map. Others join through Find Servers or "
                L"connect <your IP>:27015.";
-    if (g.profile->selfUpdating) return L"LAN or Steam: you choose in the game itself.";
+    if (g.profile->selfUpdating && id != "cod2") return L"LAN or Steam: you choose in the game itself.";
     bool lan = net == L"lan", fresh = HostSwitches(g);
     const char* need = SwitchVersion(id);
     std::wstring update = need ? L"Update " + ShortName(id) + L" to " + util::W(need) + L" or newer" : L"";

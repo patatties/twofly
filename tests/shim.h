@@ -8,6 +8,7 @@
 #include <shlobj.h>
 #include <tlhelp32.h>
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
@@ -34,6 +35,10 @@ BOOL Start(LPCWSTR app, LPWSTR cmd, LPSECURITY_ATTRIBUTES a, LPSECURITY_ATTRIBUT
 HINTERNET Connect(HINTERNET s, LPCWSTR host, INTERNET_PORT port, DWORD zero);
 int SendTo(SOCKET s, const char* data, int n, int flags, const sockaddr* to, int size);
 int Lookup(const char* host, const char* service, const addrinfo* hints, addrinfo** out);
+// g_wine: closing the handle does not wake who receives, as on Wine: it comes back only when the test says so.
+extern std::atomic<bool> g_wine;
+DWORD WsReceive(HINTERNET w, void* d, DWORD n, DWORD* got, WINHTTP_WEB_SOCKET_BUFFER_TYPE* t);
+DWORD WsSend(HINTERNET w, WINHTTP_WEB_SOCKET_BUFFER_TYPE t, void* d, DWORD n);
 
 // Other programs on this PC (a game of the player, another test) do not count: only what this test started.
 BOOL FirstProcess(HANDLE snap, LPPROCESSENTRY32W pe);
@@ -74,6 +79,8 @@ using tft_condition = ::tft::Condition;
 #define CreateFileW(p, a, s, sa, h, f, t) ::tft::Open(p, a, s, sa, h, f, t)
 #define CreateProcessW ::tft::Start
 #define WinHttpConnect(s, h, p, z) ::tft::Connect(s, h, p, z)
+#define WinHttpWebSocketReceive(w, d, n, g, t) ::tft::WsReceive(w, d, n, g, t)
+#define WinHttpWebSocketSend(w, t, d, n) ::tft::WsSend(w, t, d, n)
 #define sendto ::tft::SendTo
 #define getaddrinfo ::tft::Lookup
 #define Process32FirstW ::tft::FirstProcess

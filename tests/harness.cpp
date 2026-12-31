@@ -273,6 +273,10 @@ void Server::Bad(const S& sha, int times) {
     std::lock_guard<std::mutex> l(m_);
     bad_[sha] = times;
 }
+void Server::Cut(const S& name, int times) {
+    std::lock_guard<std::mutex> l(m_);
+    cut_[name] = times;
+}
 void Server::Down(bool on) {
     std::lock_guard<std::mutex> l(m_);
     down_ = on;
@@ -319,7 +323,7 @@ void Server::Answer(SOCKET c, bool other) {
     if (other) return requests_.push_back("OTHER " + path + " auth=" + (header("Authorization").empty() ? "no" : "YES"));
     if (down_) return;
     S status = "200 OK", more, body, note;
-    bool half = false;
+    bool half = false, cut = false;
     if (path.compare(0, 7, "/repos/") == 0 || path.compare(0, 11, "/patatties/") == 0) {
         const S repo = Group(path, "patatties/([\\w.-]+)/releases"), kind = path[1] == 'r' ? "api" : Has(path, ".atom") ? "feed" : "latest";
         const auto f = files_.find("/" + kind + "/" + repo);
@@ -341,11 +345,18 @@ void Server::Answer(SOCKET c, bool other) {
         const auto f = files_.find(path);
         if (redirect_) status = "302 Found", more = "Location: http://127.0.0.1:" + std::to_string(otherPort_) + path + "\r\n";
         else if (busy_) status = "503 Busy";
-        else if (header("Authorization") != "Bearer " + code || f == files_.end()) status = "404 Not Found";
+        else if (path.compare(0, 3, "/u/") == 0 && f != files_.end()) {  // the update list and its files are for everybody
+            const S tag = "\"" + Sha(f->second).substr(0, 32) + "\"";
+            more = "ETag: " + tag + "\r\n";
+            if (header("If-None-Match") == tag) status = "304 Not Modified";
+            else body = f->second;
+        } else if (header("Authorization") != "Bearer " + code || f == files_.end()) status = "404 Not Found";
         else body = f->second;
         note = status.substr(0, 3) + " " + path;
         const auto bad = bad_.find(name);
         if (!body.empty() && bad != bad_.end() && bad->second > 0) --bad->second, body[body.size() / 2] ^= 0x55, note += " damaged";
+        const auto c = cut_.find(name);
+        if (!body.empty() && c != cut_.end() && c->second > 0) --c->second, cut = true, note += " cut";
         half = !body.empty() && path.compare(0, 3, "/c/") == 0 && hold_ >= 0 && begun_++ >= hold_;
     }
     const S head = "HTTP/1.1 " + status + "\r\nContent-Length: " + std::to_string(body.size()) + "\r\n" + more + "Connection: close\r\n\r\n";
@@ -360,7 +371,7 @@ void Server::Answer(SOCKET c, bool other) {
     if (!half) {
         requests_.push_back(note);  // before the answer is whole: whoever has it finds it in the list
         l.unlock();
-        if (send(head, 0, head.size())) send(body, 0, body.size());
+        if (send(head, 0, head.size())) send(body, 0, cut ? body.size() / 2 : body.size());
         return;
     }
     l.unlock();
@@ -662,8 +673,11 @@ void App::Press(const S& what) {
 S App::Shot() {
     const S file = lab->dir + "\\shot.bmp.txt";
     Drop(file);
-    DWORD_PTR r = 0;
-    SendMessageTimeoutW(Window(), tft::kAgent, tft::kShot, 0, SMTO_NORMAL, 10000, &r);
+    const HWND h = Window();
+    Until([&] {
+        DWORD_PTR r = 0;
+        return (SendMessageTimeoutW(h, tft::kAgent, tft::kShot, 0, SMTO_NORMAL, 10000, &r) && r) || !Running();
+    }, 10000);
     return Read(file);
 }
 S App::ShotWhen(const S& re, int ms) {

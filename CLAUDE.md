@@ -74,6 +74,11 @@
   scherm. De Nederlandse sleutels en waarden van 0.2.3 en ouder blijven leesbaar (`MigrateIni`, `FromOldValue` en
   `OldColKey` in `src/join.cpp`).
 - Steam: alles als Spacewar (AppID 480). De lobby-tags van de games staan in `src/games.cpp`.
+- Einde van TwoFly (2026-12-31): `wWinMain` eindigt met `ExitProcess`, nooit met een gewone return. Threads lopen dan nog, en een return ruimt de
+  globals op die zij gebruiken: dat gaf crashes bij het sluiten en lege bestanden met een onzinnaam. Wacht bij het sluiten nergens onbeperkt op
+  het netwerk. Test na een wijziging aan threads of globals: `tools\test.ps1 -Asan -All` (0 meldingen).
+- LAN PARTY: `src/party.h` is de afspraak tussen venster en netwerk. Alles van anderen (naam, chat, code, pakket) is niet te vertrouwen en komt nooit in een
+  opdrachtregel, pad of bestandsnaam. Een CD-key staat nooit in een log, melding, opdrachtregel of `list.json`. Een echt potje met twee TwoFly's: `tests\test-live.cpp`.
 - JOIN: kolommen en filters per game staan in één tabel bovenin `src/join.cpp`. Alleen wat de game echt meestuurt
   (lobby-keys, LAN-antwoord, getinfo): stuurt een nieuwe game-versie een veld mee, voeg het dan daar toe; nooit een
   waarde verzinnen (leeg = de game zegt het niet). Een kolom met `optional` verschijnt pas als een lobby er een waarde
@@ -124,6 +129,13 @@
   meetellen staat in `games::PreReleases` en moet gelijk zijn aan wat de updater van die game doet (`src/gameupdate.cpp`).
   Release notes zijn onvertrouwde tekst: alleen via `releases::PlainText` in een tekstvak, met een maximum, nooit een link openen.
   Testen: `tools\test-github.ps1` met `TWOFLY_TEST_API=http://127.0.0.1:<poort>` (zie README).
+- Updatelijst (Peter, 2026-12-31): `src/updates.cpp` haalt met één verzoek één ondertekende lijst van een eigen openbaar adres: versies,
+  release notes en bestanden (grootte en SHA-256) van alle games en TwoFly. Volgorde overal: die lijst, anders GitHub zoals
+  voorheen, anders wat al bekend is. Verkeerde handtekening, lager volgnummer, half of afwijkend bestand = geen antwoord. Een release die wel op
+  GitHub staat maar niet in de lijst: Check op een kaart kijkt altijd ook op GitHub, en een start doet dat zodra de lijst langer dan een dag
+  niet met GitHub is vergeleken; heeft GitHub iets anders, dan telt GitHub voor die repo tot de lijst nieuwer is. Alle bestanden via
+  `updates::File`, nooit een eigen adres samenstellen. Testen: `tests\test-updates.cpp`; met de hand op een kopie met
+  `TWOFLY_TEST_UNREACHABLE=<deel van een servernaam>[;<deel>]` samen met `TWOFLY_TESTMODE=1` en `TWOFLY_TEST_ONLINE=1`.
 - Eigen games van spelers (Peter, 2026-12-12): `Signatures()` in `src/modfolder.cpp` herkent originele mappen (naam en
   grootte bij de scan, SHA-256 op een thread, gecachet in `cache\hashes.txt`); een map is een kaart. INSTALL MOD kan nu
   bij Death Rally en GTA2. INSTALL MOD downloadt alleen modbestanden, nooit gamebestanden, en voert nooit een gedownload
@@ -159,7 +171,8 @@ Alleen de release-agent doet dit (nooit iets starten of testen vanaf `W:`).
    - optioneel `feedback <discord-webhook>` (`-Feedback <url>`) om de ingebouwde webhook te vervangen.
 6. GitHub-release `vX.Y.Z` op `patatties/twofly` met als assets `TwoFly.exe`, `twofly-manifest.txt` en elk
    `file`-asset met precies de assetnaam uit het manifest. De release moet "latest" zijn, geen pre-release en geen
-   draft: TwoFly haalt `releases/latest/download/twofly-manifest.txt`.
+   draft: TwoFly haalt `releases/latest/download/twofly-manifest.txt`. Zet de release daarna meteen in de updatelijst, na de release op
+   GitHub en nooit ervoor: `python C:\DEV\GamesDev\_tools\r2\updates.py publish twofly`.
 7. De exe uit de release naar `OneDrive\games\TwoFly.exe` en `W:\games\TwoFly.exe` brengen (de kopie voor vrienden maken zoals
    `C:\DEV\GamesDev\AGENTS.md` 9.1 zegt, dus niet kaal kopiëren). Van een ondertekende release maakt `r2.py bake` een kopie die
    opnieuw ondertekend is, met een eigen grootte en hash; `r2.py check <kopie> <uitgebrachte exe>` zegt of hij klopt. Doe dit direct

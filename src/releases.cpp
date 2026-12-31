@@ -15,6 +15,7 @@
 #include "gameupdate.h"
 #include "json.h"
 #include "net.h"
+#include "updates.h"
 #include "util.h"
 
 namespace releases {
@@ -27,7 +28,9 @@ constexpr size_t kMaxAnswer = 4u << 20;          // bytes of one answer
 constexpr size_t kMaxNotes = 16 * 1024;          // bytes kept of the notes of one release
 constexpr size_t kMaxText = 60 * 1000;           // characters in the dialog
 constexpr int kReserve = 5;                      // API requests left alone, for UPDATE
-constexpr char kHeader[] = "twofly-releases 3";  // first line of a cache file
+constexpr long long kTrust = 24 * 3600;          // so long after it was compared with GitHub the update list counts without a look there
+constexpr char kHeader[] = "twofly-releases 4";  // first line of a cache file
+constexpr char kHeader3[] = "twofly-releases 3"; //   up to 0.7.2: without the time of GitHub
 constexpr char kHeader2[] = "twofly-releases 2"; //   up to 0.4.4: from the API, at most 100 releases
 constexpr char kHeader1[] = "twofly-releases 1"; //   up to 0.4.1: the newest 20 releases
 
@@ -35,6 +38,7 @@ struct Entry {
     Info info;
     std::string etag;       // of the feed
     bool complete = false;  // the older releases came from the API once: the feed has the newest 10 only
+    long long github = 0;   // when GitHub last confirmed this (updates::Now), 0 = never
 };
 
 std::mutex g_lock;  // the three below; never held while waiting for the network
@@ -100,16 +104,18 @@ std::vector<std::string> SplitAt(const std::string& s, char sep) {
     return out;
 }
 
-// Lines: the header, "time <TAB> etag <TAB> more <TAB> complete", and per release "version <TAB> time <TAB> pre <TAB> notes".
+// Lines: the header, "time <TAB> etag <TAB> more <TAB> complete <TAB> github", and per release "version <TAB> time <TAB> pre <TAB> notes".
 Entry ReadEntry(const std::string& repo) {
     Entry e;
     const auto lines = SplitAt(util::ReadFile(CachePath(repo)), '\n');
-    if (lines.size() < 2 || (lines[0] != kHeader && lines[0] != kHeader2 && lines[0] != kHeader1)) return e;
+    if (lines.size() < 2 || (lines[0] != kHeader && lines[0] != kHeader3 && lines[0] != kHeader2 && lines[0] != kHeader1)) return e;
+    const bool now = lines[0] == kHeader, feed = now || lines[0] == kHeader3;
     auto f = SplitAt(lines[1], '\t');
-    if (f.size() != (lines[0] == kHeader ? 4u : 3u)) return e;
+    if (f.size() != (now ? 5u : feed ? 4u : 3u)) return e;
     e.info.time = std::atoll(f[0].c_str());
     if (e.info.time > Now()) e.info.time = 1;  // the clock was wrong then: ask again soon
-    if (lines[0] == kHeader) e.etag = f[1], e.complete = f[3] == "1";  // an etag of 0.4.4 and older is the API's
+    e.github = now ? std::atoll(f[4].c_str()) : e.info.time;
+    if (feed) e.etag = f[1], e.complete = f[3] == "1";  // an etag of 0.4.4 and older is the API's
     else if (lines[0] == kHeader2) e.complete = true;  // the API's list of up to 100
     e.info.more = f[2] == "1";
     for (size_t i = 2; i < lines.size(); ++i) {
@@ -127,7 +133,7 @@ Entry ReadEntry(const std::string& repo) {
 
 void WriteEntry(const std::string& repo, const Entry& e) {
     std::string s = std::string(kHeader) + "\n" + std::to_string(e.info.time) + "\t" + Escape(e.etag) + "\t" +
-                    (e.info.more ? "1" : "0") + "\t" + (e.complete ? "1" : "0") + "\n";
+                    (e.info.more ? "1" : "0") + "\t" + (e.complete ? "1" : "0") + "\t" + std::to_string(e.github) + "\n";
     for (const auto& r : e.info.list)
         s += r.version + "\t" + Escape(r.time) + "\t" + (r.pre ? "1" : "0") + "\t" + Escape(r.notes) + "\n";
     util::WriteFile(CachePath(repo), s);
@@ -346,24 +352,14 @@ bool ReadHistory(const std::string& repo, Entry* e) {
 
 }  // namespace
 
+namespace {
+
+// The releases as GitHub has them.
+//
 // The feed (github.com/<owner>/<repo>/releases.atom) has no hourly limit like the API: CHECK FOR UPDATES can ask it as
 // often as it likes. It has the newest 10 releases and does not say which are pre-releases; github.com's redirect of
 // releases/latest says which one is the newest that is not. The older releases come from the API, once.
-Answer Ask(const std::string& repo, Query* query) {
-    auto recent = [&](const Entry& k) { return k.info.time && k.info.time >= query->notBefore; };
-    if (recent(Load(repo))) return Answer::Cached;  // without waiting for the request of another thread
-    std::lock_guard<std::mutex> one(g_net);
-    Entry e = Load(repo);
-    if (recent(e)) return Answer::Cached;
-
-    const std::wstring folder = gameupdate::TestSource();
-    if (!folder.empty()) {  // tests of INSTALL MOD: files instead of GitHub
-        if (!Parse(util::ReadFile(folder + L"\\" + util::W(repo) + L"-releases.json"), &e.info)) return Answer::Offline;
-        e.info.time = Now();
-        e.complete = true;
-        Store(repo, e);
-        return Answer::Fresh;
-    }
+Answer AskGitHub(const std::string& repo, Query* query, Entry e) {
     if (LimitedUntil()) return Answer::Limited;
     if (query->offline >= 2) return Answer::Offline;
 
@@ -375,6 +371,7 @@ Answer Ask(const std::string& repo, Query* query) {
         return Answer::Offline;
     }
     query->offline = 0;
+    if (r.date) updates::SetNow(r.date);
     if (r.status == 429 || r.status == 403) {
         const long long until = Now() + Wait(r);
         {
@@ -438,8 +435,78 @@ Answer Ask(const std::string& repo, Query* query) {
         return Answer::Failed;
     }
     e.info.time = Now();
+    e.github = updates::Now();
     Store(repo, e);
     return Answer::Fresh;
+}
+
+// The version behind github.com's releases/latest: one small request. "" = no answer, or there is no release.
+std::string LatestAtGitHub(const std::string& repo, Query* query) {
+    if (LimitedUntil() || query->offline >= 2) return {};
+    const Reply l = Get(false, L"/patatties/" + util::W(repo) + L"/releases/latest", "", false);
+    if (!l.status) ++query->offline;
+    else query->offline = 0;
+    const size_t at = l.location.rfind("/tag/");
+    return (l.status == 302 || l.status == 301) && at != std::string::npos ? Version(l.location.substr(at + 5)) : std::string();
+}
+
+// The answer of the update list for this repo. What GitHub said later than the maker of the list looked there counts more.
+Answer FromList(const std::string& repo, const updates::Repo& r, Query* query, Entry e) {
+    if (r.checked >= e.github || e.info.list.empty()) {
+        Info info;
+        for (const auto& x : r.releases) info.list.push_back({x.version, x.time, x.notes, x.pre});
+        SortNewestFirst(&info.list);
+        const std::string oldest = info.list.back().version;  // there is one at least
+        info.more = r.more && (!e.complete || e.info.more);
+        if (r.more)  // the older ones as they were known
+            for (const auto& x : e.info.list)
+                if (games::CompareVersions(x.version, oldest) < 0) info.list.push_back(x);
+        e.info = info;
+        e.complete = e.complete || !r.more;
+        e.etag.clear();  // it belongs to what the feed said, and that is not this any more
+    }
+    e.info.time = Now();
+    const std::string have = Newest(e.info, false);
+    if (query->github || updates::Now() - std::max(r.checked, e.github) > kTrust) {
+        const std::string there = LatestAtGitHub(repo, query);
+        if (!there.empty() && there == have) {
+            e.github = updates::Now();
+        } else if (!there.empty()) {
+            util::Log("github: " + repo + " has " + there + ", the update list has " + r.latest + ": GitHub counts");
+            Store(repo, e);
+            return AskGitHub(repo, query, e);
+        }
+    }
+    Store(repo, e);
+    return Answer::Fresh;
+}
+
+}  // namespace
+
+bool GitHubCounts(const std::string& repo, long long checked, const std::string& latest) {
+    const Entry e = Load(repo);
+    const std::string there = Newest(e.info, false);
+    return e.github > checked && !there.empty() && there != latest;
+}
+
+Answer Ask(const std::string& repo, Query* query) {
+    auto recent = [&](const Entry& k) { return k.info.time && k.info.time >= query->notBefore && (!query->github || k.github >= query->notBefore); };
+    if (recent(Load(repo))) return Answer::Cached;  // without waiting for the request of another thread
+    std::lock_guard<std::mutex> one(g_net);
+    Entry e = Load(repo);
+    if (recent(e)) return Answer::Cached;
+
+    const std::wstring folder = gameupdate::TestSource();
+    if (!folder.empty()) {  // tests of INSTALL MOD: files instead of GitHub
+        if (!Parse(util::ReadFile(folder + L"\\" + util::W(repo) + L"-releases.json"), &e.info)) return Answer::Offline;
+        e.info.time = Now();
+        e.complete = true;
+        Store(repo, e);
+        return Answer::Fresh;
+    }
+    updates::Repo r;
+    if (updates::Refresh(query->notBefore) && updates::Get(repo, &r)) return FromList(repo, r, query, e);
+    return AskGitHub(repo, query, e);
 }
 
 std::string Newest(const Info& info, bool pre) {

@@ -81,6 +81,7 @@ struct Server {
     // The first n chunks arrive; of the ones after that half, and then nothing more comes until Hold(-1).
     void Hold(int n);
     void Bad(const S& sha, int times);  // arrives damaged, so many times
+    void Cut(const S& name, int times);  // half of it arrives, and then the connection is gone
     void Down(bool on);                 // nobody answers: every connection is cut, also those under way
     void Busy(bool on);                 // 503
     void Redirect(bool on);             // every answer sends to another port
@@ -94,7 +95,7 @@ private:
     std::mutex m_;
     std::condition_variable cv_;
     std::map<S, S> files_;
-    std::map<S, int> bad_;
+    std::map<S, int> bad_, cut_;
     std::vector<S> requests_;
     int hold_ = -1, begun_ = 0, otherPort_ = 0;
     bool down_ = false, busy_ = false, redirect_ = false;

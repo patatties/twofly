@@ -11,11 +11,13 @@
 #include <imm.h>
 
 #include "agent.h"
+#include "fakeparty.h"
 
 namespace tft {
 namespace {
 
 WNDPROC g_real;
+int g_presses = 0;  // on their way: posted, not done yet
 
 bool Read() {
     return !g_rescanning && !g_scanned && !g_folderTimer && download::List() != download::ListState::Asking &&
@@ -27,6 +29,7 @@ void Press(const std::string& what) {
     const size_t c = what.find(':');
     const std::string button = what.substr(0, c), rest = what.substr(c + 1);
     util::Log("test: press " + what);
+    if (fake::Press(button, rest)) return;
     if (button == "change") return ChangeLocation(W(rest));
     if (button == "rest") return DoAction(Hit{{}, kLocRest, 0}, false);
     if (button == "pick") return DoAction(Hit{{}, kLocPick, 0}, false);
@@ -42,17 +45,20 @@ void Press(const std::string& what) {
 LRESULT CALLBACK Proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == WM_COPYDATA) {  // after this answer: a button may open a question
         const auto* d = (const COPYDATASTRUCT*)lp;
-        return PostMessageW(h, kAgent, kPress, (LPARAM) new std::string((const char*)d->lpData, d->cbData));
+        g_presses += PostMessageW(h, kAgent, kPress, (LPARAM) new std::string((const char*)d->lpData, d->cbData)) != 0;
+        return 1;
     }
     if (msg == WM_DESTROY) g_closing = true;
     if (msg != kAgent) return g_real(h, msg, wp, lp);
     if (wp == kShot) {
+        // This question is sent, a press is posted: it would overtake the press. Not until the queue is empty: with a game open it never is.
+        if (g_presses) return 0;
         RefreshOffers();
         SaveScreenshot(Env(L"TWOFLY_SCREENSHOT"));
         if (g_readDlg) SaveScreenshot(Env(L"TWOFLY_SCREENSHOT") + L".dialog.bmp", g_readDlg);
         return 1;
     }
-    if (wp == kPress) return Press(*std::unique_ptr<std::string>((std::string*)lp)), 1;
+    if (wp == kPress) return --g_presses, Press(*std::unique_ptr<std::string>((std::string*)lp)), 1;
     if (wp == kPercent) return location::Active() ? location::Now().percent + 1 : 0;
     if (!Read()) return 0;
     if (wp == kRead) return 1;
@@ -82,6 +88,7 @@ int RunApp(HINSTANCE inst) {
         CloseHandle(f);
     }
     if (Env(L"TFT_SHOW").empty()) ImmDisableIME((DWORD)-1);  // one window less
+    if (!Env(L"TFT_PARTY").empty()) fake::Use(util::N(Env(L"TFT_PARTY")));
     // No Steam: as if its worker runs already, and has ended by the time that TwoFly closes.
     if (Env(L"TFT_STEAM").empty()) g_steamProc = CreateEventW(nullptr, TRUE, TRUE, nullptr);
     return TwoFlyMain(inst, nullptr, GetCommandLineW(), SW_SHOWNOACTIVATE);

@@ -38,6 +38,7 @@ struct Link {
 };
 // Takes the link out of the text (also with words around it).
 bool ParseLink(const std::string& text, Link* out);
+Link Current();  // the player's link now; not ok() = there is none. The party service goes by the same one (party.cpp)
 
 struct File {
     std::string path;  // relative, with '/'

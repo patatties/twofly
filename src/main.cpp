@@ -1,8 +1,9 @@
 // TwoFly v2: a tool for LAN parties, and an extension for good old multiplayer games.
-// Opening screen as on the old TwoFly CD, then four tabs: GAMES, JOIN, HOST and SETTINGS.
+// Opening screen as on the old TwoFly CD, then four tabs: GAMES, LAN PARTY (partyui.h, with the HOST form behind it), ONLINE and SETTINGS.
 // TwoFly starts the exe of a game with the right command line; it changes a game only for UPDATE (gameupdate.cpp)
 // and for INSTALL MOD / REMOVE MOD on a player's own game folder (modfolder.cpp).
 // TwoFly never closes or minimises itself: only the user closes it.
+#include <winsock2.h>
 #include <windows.h>
 #include <commctrl.h>
 #include <dwmapi.h>
@@ -38,6 +39,9 @@
 #include "location.h"
 #include "mac.h"
 #include "modfolder.h"
+#include "party.h"
+#include "partykeys.h"
+#include "partyui.h"
 #include "rescan.h"
 #include "resource.h"
 #include "running.h"
@@ -61,6 +65,7 @@ const wchar_t* const kIntro[] = {
 };
 const wchar_t* const kFeatures[] = {
     L"finds games on LAN, Steam and the internet",
+    L"one LAN PARTY with your friends, in one room or far apart",
     L"hosts and joins, without digging through menus",
     L"keeps your games up to date",
     L"sends debug logs to Discord",
@@ -70,7 +75,7 @@ const wchar_t* const kFeatures[] = {
 
 // ---------------------------------------------------------------- state
 
-enum Screen { kSplash, kGames, kJoin, kHost, kSettings, kMac };
+enum Screen { kSplash, kGames, kJoin, kHost, kSettings, kMac, kPartyTab };  // kJoin: ONLINE. kHost: the form behind LAN PARTY
 enum Action {
     kNone, kAccept, kTabGames, kTabJoin, kTabHost, kTabSettings, kPlay, kSettingsGame, kUpdateGame, kFilter, kSource,
     kRow, kJoinBtn, kRefresh, kFavBtn, kAddrBtn, kHostPick, kHostGo, kCheckUpdate, kDoUpdate, kLogPick, kLogDefault,
@@ -79,7 +84,8 @@ enum Action {
     kTabMac, kMacInstall, kMacUndo, kMacRefresh,
     kDlGet, kDlPause, kDlCancel, kLinkEdit, kLinkRemove,
     kLocPick, kLocOpen, kLocRest, kLocCancel,
-    kDeleteGame
+    kDeleteGame,
+    kTabParty, kParty, kHostBack, kHostOwn, kPartyKeys  // kParty: partyui::Act(arg)
 };
 
 constexpr UINT WM_STEAMLINE = WM_APP + 1;    // LPARAM std::string*
@@ -102,11 +108,14 @@ constexpr UINT WM_DOWNLOAD = WM_APP + 16;    // a private download or its list c
 constexpr UINT WM_LINKTRIED = WM_APP + 17;   // to the link dialog: WPARAM download::Answer
 constexpr UINT WM_GAMESMOVE = WM_APP + 18;   // LPARAM location::Event* (the games move to another location)
 constexpr UINT WM_GAMEDELETED = WM_APP + 19; // LPARAM deletegame::Result*
+constexpr UINT WM_PARTY = WM_APP + 30;       // WPARAM party::Changed
+constexpr UINT WM_PARTYHOST = WM_APP + 31;   // LPARAM PartyAnswer* (partymain.h)
 
 // Timers: 1 screenshot, 2 the running time, 3 repaint after a burst of rows, and for the games folder:
 constexpr UINT_PTR kTimerHourly = 4, kTimerFolder = 5, kTimerApply = 6, kTimerPlan = 7, kTimerTestPlay = 8,
     kTimerCheck = 9, kTimerTestNotes = 10, kTimerFps = 11, kTimerMac = 12, kTimerMacTest = 13,
-    kTimerDownload = 14, kTimerList = 15, kTimerTestDownload = 16, kTimerMove = 17, kTimerTestMove = 18, kTimerDeleted = 19, kTimerTestDelete = 20;
+    kTimerDownload = 14, kTimerList = 15, kTimerTestDownload = 16, kTimerMove = 17, kTimerTestMove = 18, kTimerDeleted = 19, kTimerTestDelete = 20,
+    kTimerParty = 30, kTimerPartyKey = 31;
 
 enum ControlId {
     IDC_H_NAME = 200, IDC_H_MAP, IDC_H_TYPE, IDC_H_MAX, IDC_H_PASS, IDC_H_WHO, IDC_H_NET,
@@ -264,6 +273,9 @@ int g_joinScrollMax = 0;              // largest g_scroll on JOIN (first row)
 bool g_joinDrag = false;
 int g_joinGrab = 0;
 int g_hostPick = -1;   // index into g_games
+bool g_hostOwn = false;  // HOST in a party: the player wants the whole form, and no party
+bool PartyCanHost(const std::string& id);
+bool HostsForParty();    // the form is for a game that goes through the party (partymain.h)
 std::wstring g_hostSearch;  // "Choose a game" search on HOST
 int g_hostScroll = 0;  // first visible game in the HOST chooser
 RECT g_hostTrack{}, g_hostThumb{};  // the HOST chooser's scroll bar, as last drawn
@@ -731,6 +743,7 @@ bool ReadVersionsAsync(const std::vector<int>& indices, bool all = false, bool c
     if (all) g_check.round = round, g_check.done = 0, g_check.total = (int)copy.size();
     releases::Query query = releases::Automatic();
     if (check) query.notBefore = (long long)std::time(nullptr);  // two cards of one game: one question
+    query.github = check && !all;  // Check on one card: also ask GitHub itself, a release can be newer than the update list
     HWND wnd = g_wnd;
     std::thread([copy, wnd, round, query]() mutable {
         auto worst = releases::Answer::Cached;
@@ -1214,6 +1227,7 @@ void MakeFonts() {
     for (HWND h : {g_hName, g_hMap, g_hType, g_hMax, g_hPass, g_hWho, g_hNet, g_hSearch, g_sGame, g_sMsg, g_sLogs,
                    g_jSearch})
         if (h) SendMessageW(h, WM_SETFONT, (WPARAM)g_fBody, TRUE);
+    partyui::SetFonts();
     for (int i = 0; i < kExtras; ++i)
         for (HWND h : {g_hXCombo[i], g_hXEdit[i]})
             if (h) SendMessageW(h, WM_SETFONT, (WPARAM)g_fBody, TRUE);
@@ -1297,6 +1311,8 @@ std::vector<int> HostGameList() {
         if (games::CanPlayOnline(g_games[i]) &&
             (g_hostSearch.empty() || StrStrIW(g_games[i].name.c_str(), g_hostSearch.c_str()) != nullptr))
             list.push_back((int)i);
+    if (partyui::InParty())  // what everybody in the party can join comes first
+        std::stable_partition(list.begin(), list.end(), [](int i) { return PartyCanHost(g_games[i].profile->id); });
     return list;
 }
 
@@ -1406,21 +1422,28 @@ void PaintBand(HDC dc, const RECT& cr) {
     }
     int x = S(204);
     struct T { const wchar_t* label; Screen s; Action a; };
-    int joinCount = (int)g_lobbies.size();
-    for (const auto& r : g_servers) joinCount += r.source == servers::kLan;
-    std::vector<T> tabs = {T{L"GAMES", kGames, kTabGames}, T{L"JOIN", kJoin, kTabJoin}, T{L"HOST", kHost, kTabHost},
+    const int joinCount = (int)g_lobbies.size(), unread = partyui::Unread();
+    std::vector<T> tabs = {T{L"GAMES", kGames, kTabGames}, T{L"LAN PARTY", kPartyTab, kTabParty}, T{L"ONLINE", kJoin, kTabJoin},
                            T{L"SETTINGS", kSettings, kTabSettings}};
     if (g_macOn) tabs.push_back(T{L"MAC", kMac, kTabMac});
     for (T t : tabs) {
         std::wstring label = t.label;
         if (t.s == kJoin && joinCount) label += L"  " + std::to_wstring(joinCount);
         const bool dot = t.s == kMac && g_mac.attention;  // something on the MAC tab wants a look
-        int tw = TextWidth(dc, label, g_fTab) + S(32) + (dot ? S(14) : 0);
+        const std::wstring badge = t.s != kPartyTab || !unread ? L"" : unread > 99 ? L"99+" : std::to_wstring(unread);  // new messages
+        const int badgeW = badge.empty() ? 0 : std::max(S(20), TextWidth(dc, badge, g_fSmall) + S(12));
+        int tw = TextWidth(dc, label, g_fTab) + S(32) + (dot ? S(14) : 0) + (badgeW ? badgeW + S(2) : 0);
         RECT r = Rc(x, S(14), x + tw, S(50));
-        bool on = g_screen == t.s;
+        bool on = g_screen == t.s || (t.s == kPartyTab && g_screen == kHost);
         Round(dc, r, on ? kAccent : kPanel, kAccent, 8);
         RECT tr = r;
         if (dot) tr.right -= S(14);
+        if (badgeW) {
+            tr.right -= badgeW + S(2);
+            const RECT b = Rc(r.right - S(9) - badgeW, r.top + S(8), r.right - S(9), r.bottom - S(8));
+            Round(dc, b, kAmber, kAmber, 20);
+            Text(dc, badge, b, g_fSmall, kDarkText, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        }
         Text(dc, label, tr, g_fTab, on ? kDarkText : kText, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         if (dot) {
             const int cx = r.right - S(20), cy = (r.top + r.bottom) / 2, rad = S(4);
@@ -1435,7 +1458,7 @@ void PaintBand(HDC dc, const RECT& cr) {
         x += tw + S(8);
     }
     std::string st = g_steamStatus + (g_serverStatus.empty() ? "" : "  ·  " + g_serverStatus);
-    Text(dc, W(st), Rc(x + S(12), S(14), cr.right - S(20), S(50)), g_fSmall, kMuted,
+    if (g_screen != kPartyTab && g_screen != kHost) Text(dc, W(st), Rc(x + S(12), S(14), cr.right - S(20), S(50)), g_fSmall, kMuted,
          DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
     int count = 0;
     if (const Running* run = Playing(&count)) {
@@ -1447,7 +1470,7 @@ void PaintBand(HDC dc, const RECT& cr) {
         // In case TwoFly has it wrong: off the bar by hand. The game itself is left alone.
         const RECT hide = Rc(cr.right - S(20) - S(90), bar.top + S(7), cr.right - S(20), bar.bottom - S(7));
         Button(dc, hide, L"Not running", false, kHideRun, (int)run->id, g_fSmall);
-        Text(dc, L"TwoFly stays open: JOIN stays live", Rc(S(20), bar.top, hide.left - S(12), bar.bottom), g_fSmall,
+        Text(dc, L"TwoFly stays open", Rc(S(20), bar.top, hide.left - S(12), bar.bottom), g_fSmall,
              kMuted, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
     }
 }
@@ -1525,7 +1548,7 @@ void PaintPlainCard(HDC dc, int i, int x, int y, int right, int by) {
     bool install = false, update = false, remove = false, start = true;
     switch (g.plain) {
         case Plain::Original:
-            st = g.latestVersion.empty() && g.checked ? L"Online mod: no answer from GitHub" : L"Online mod available: press INSTALL MOD";
+            st = g.latestVersion.empty() && g.checked ? L"Online mod: no connection to look for it" : L"Online mod available: press INSTALL MOD";
             sc = kAmber;
             sub = L"Adds LAN and Steam play, can be undone";
             install = true;
@@ -1673,7 +1696,7 @@ CheckText Summary() {
     } else if (problem == Answer::Offline || problem == Answer::Failed || problem == Answer::Limited) {
         const std::wstring old = asked ? L": these are the last known versions" : L"";
         if (asked) sub.push_back(t.head);
-        t.head = problem == Answer::Offline  ? L"No connection to GitHub" + old
+        t.head = problem == Answer::Offline  ? L"No connection" + old
                  : problem == Answer::Failed ? L"GitHub gave no usable answer" + old
                                              : L"GitHub's hourly limit is reached: you can check again at " + ClockText(limit + 59);
         t.color = kAmber;
@@ -1799,7 +1822,7 @@ void PaintGameRow(HDC dc, int i, const RECT& r) {
         HFONT sf = g_fSmall;
         switch (g.plain) {
             case Plain::Original:
-                st = g.latestVersion.empty() && g.checked ? L"Online mod: no answer from GitHub" : L"Online mod available: press INSTALL MOD";
+                st = g.latestVersion.empty() && g.checked ? L"Online mod: no connection to look for it" : L"Online mod available: press INSTALL MOD";
                 sc = kAmber; install = true; break;
             case Plain::Unsupported:
                 st = g.note.find("cannot be read") != std::string::npos ? L"Cannot look at your game now" : L"The mod does not support this version";
@@ -2279,6 +2302,7 @@ void LoadJoinPrefs() {
         if (game == ps[i].id) g_filter = (int)i;
     std::wstring v = get(L"source");
     if (!v.empty()) g_source = std::max(0, std::min(4, _wtoi(v.c_str())));
+    if (g_source == 2) g_source = 0;  // LAN: those games are under LAN PARTY now
     // Up to 0.2.2 there was one sort and one set of filters for all games: dropped, they do not fit the games.
     for (const wchar_t* k : {L"sort", L"desc", L"mode", L"modded", L"notfull", L"notempty", L"nopw", L"search"})
         util::IniDeleteKey(L"twofly.ini", L"join", k);
@@ -2306,8 +2330,8 @@ void BuildView() {
         }
     all.erase(std::remove_if(all.begin(), all.end(), [&ps](const Row& r) {
         if (g_filter >= 0 && r.game != ps[g_filter].id) return true;
+        if (r.source == servers::kLan && g_source != 4) return true;  // under LAN PARTY
         if (g_source == 1) return r.source != servers::kSteam;
-        if (g_source == 2) return r.source != servers::kLan;
         if (g_source == 3) return r.source != servers::kInternet;
         return g_source == 4 && !r.fav;
     }), all.end());
@@ -2385,7 +2409,8 @@ void PaintJoin(HDC dc, const RECT& cr) {
     Text(dc, L"Source", Rc(x, y, x + S(50), y + S(30)), g_fSmall, kMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
     x += S(50);
     const wchar_t* sources[] = {L"ALL", L"STEAM", L"LAN", L"INTERNET", L"FAVORITES"};
-    for (int i = 0; i < 5; ++i) Chip(dc, x, y, sources[i], g_source == i, kSource, i);
+    for (int i = 0; i < 5; ++i)
+        if (i != 2) Chip(dc, x, y, sources[i], g_source == i, kSource, i);
     RECT sr = JoinSearchRect(cr);
     Text(dc, L"Search", Rc(std::max(x, (int)sr.left - S(44)), y, sr.left - S(6), y + S(30)), g_fSmall, kMuted,
          DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
@@ -2477,7 +2502,7 @@ void PaintJoin(HDC dc, const RECT& cr) {
         else if (g_scanning || g_steamSearching)
             msg = L"Searching...";
         else
-            msg = L"Nothing found. Someone has to host first, or press Refresh.";
+            msg = L"No servers or lobbies found now. Press Refresh to look again.";
         Text(dc, msg, Rc(L, ry + S(10), Rr, ry + S(40)), g_fBody, kMuted);
     }
     for (int k = g_scroll; k < (int)g_view.size() && ry + S(30) <= listBottom; ++k) {
@@ -2563,7 +2588,7 @@ HostLayout HostGeometry(const RECT& cr) {
     l.labelW = S(180);
     l.ctrlX = l.x + l.labelW;
     l.ctrlW = std::min(S(340), (int)(l.panel.right - S(22) - l.ctrlX));
-    l.firstRow = l.panel.top + S(64);
+    l.firstRow = l.panel.top + S(partyui::InParty() ? 80 : 64);  // in a party there is a line below the title
     return l;
 }
 
@@ -2584,6 +2609,8 @@ struct FieldRow {
 
 std::vector<FieldRow> HostRows() {
     const games::HostForm* f = CurrentForm();
+    if (f && HostsForParty())  // the rest speaks for itself: a LAN game, with the player's name, for who is in the party
+        return {{L"Map", g_hMap, f->map, true}, {L"Game type", g_hType, f->type, true}, {L"Max players", g_hMax, f->max, true}};
     // Network first: hosting from TwoFly is LAN or Steam (never a public internet server).
     std::vector<FieldRow> rows = {
         {L"Network", g_hNet, f != nullptr, true},
@@ -2606,7 +2633,11 @@ std::vector<FieldRow> HostRows() {
 int RowPitch() {
     int n = 0;
     for (const auto& r : HostRows()) n += r.on;
-    return n > 8 ? S(34) : S(40);
+    if (n <= 8) return S(40);
+    RECT cr;
+    GetClientRect(g_wnd, &cr);
+    const HostLayout l = HostGeometry(cr);
+    return std::max(S(30), std::min(S(34), (int)(l.panel.bottom - S(4) - l.firstRow) / n));  // a low window
 }
 
 std::wstring ComboId(HWND h, const std::vector<games::Choice>& list) {
@@ -2724,6 +2755,8 @@ SettingsRows SettingsLayout(const RECT& cr) {
     return s;
 }
 
+RECT PartyArea(const RECT& cr) { return Rc(S(20), Top(), cr.right - S(20), cr.bottom - S(38)); }
+
 void LayoutControls() {
     RECT cr;
     GetClientRect(g_wnd, &cr);
@@ -2741,6 +2774,10 @@ void LayoutControls() {
     }
     HostLayout l = HostGeometry(cr);
     int y = l.firstRow, pitch = RowPitch();
+    for (HWND h : {g_hNet, g_hWho, g_hName, g_hPass})  // what HostRows leaves out for the party
+        if (HostsForParty()) ShowWindow(h, SW_HIDE);
+    for (int i = 0; i < kExtras && HostsForParty(); ++i)
+        for (HWND h : {g_hXCombo[i], g_hXEdit[i]}) ShowWindow(h, SW_HIDE);
     for (const auto& r : HostRows()) {
         bool show = host && r.on;
         if (show) {
@@ -2763,11 +2800,14 @@ void LayoutControls() {
     RECT hs = HostSearchRect();
     SetWindowPos(g_hSearch, nullptr, hs.left, hs.top, hs.right - hs.left, hs.bottom - hs.top, SWP_NOZORDER | SWP_NOACTIVATE);
     ShowWindow(g_hSearch, g_screen == kHost ? SW_SHOWNA : SW_HIDE);
+    partyui::Layout(PartyArea(cr), g_screen == kPartyTab);
 }
 
+void TextLink(HDC dc, int x, int y, const std::wstring& t, Action a);
 void PaintHost(HDC dc, const RECT& cr) {
+    const bool simple = HostsForParty();
     int pad = S(20), y = Top() + S(4);
-    Text(dc, L"CHOOSE A GAME", Rc(pad, y, pad + S(240), y + S(18)), g_fSmall, kAccent);
+    TextLink(dc, pad, y, L"\x2039 Back to LAN PARTY", kHostBack);
     const RECT hs = HostSearchRect();
     Text(dc, L"Search", Rc(pad, hs.top, hs.left - S(8), hs.bottom), g_fSmall, kMuted,
          DT_LEFT | DT_VCENTER | DT_SINGLELINE);
@@ -2823,7 +2863,7 @@ void PaintHost(HDC dc, const RECT& cr) {
     HostLayout l = HostGeometry(cr);
     Round(dc, l.panel, kPanel, kPanel, 10);
     const std::string reminder = MacReminder();  // macOS only, and only while Steam is not ready
-    if (!reminder.empty())
+    if (!reminder.empty() && !simple)
         Text(dc, W(reminder), Rc(l.x, l.panel.bottom - S(22), l.panel.right - S(22), l.panel.bottom - S(4)), g_fSmall,
              kAmber, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
     if (g_hostPick < 0) {
@@ -2851,37 +2891,54 @@ void PaintHost(HDC dc, const RECT& cr) {
         RECT m = Rc(l.x, 0, nr, 0);
         SelectObject(dc, g_fSmall);
         DrawTextW(dc, t.c_str(), -1, &m, DT_LEFT | DT_WORDBREAK | DT_CALCRECT);
+        if (ry + (m.bottom - m.top) > l.panel.bottom - S(4)) return;  // no room in a low window: the fields come first
         Text(dc, t, Rc(l.x, ry, nr, ry + (m.bottom - m.top) + S(2)), g_fSmall, c, DT_LEFT | DT_WORDBREAK);
         ry += (m.bottom - m.top) + S(8);
     };
+    // Many fields in a low window: then the button is next to the title.
+    const RECT go = ry > by ? Rc(r - S(110), l.panel.top + S(16), r, l.panel.top + S(50)) : Rc(r - S(200), by, r, by + S(54));
+    Button(dc, go, L"HOST", true, kHostGo, g_hostPick, ry > by ? g_fTab : g_fBig);
     ry += S(2);
+    if (partyui::InParty()) {
+        const int py = l.panel.top + S(50);
+        const bool can = PartyCanHost(id) && games::HostSwitches(g);
+        const std::wstring t = simple ? L"Everybody in the party can join." : can ? L"Not in the party." : L"Not through the party yet: choose LAN or Steam.";
+        Text(dc, t, Rc(l.x, py, r, py + S(20)), g_fSmall, can ? kMuted : kAmber);
+        if (can) TextLink(dc, l.x + TextWidth(dc, t, g_fSmall) + S(10), py - S(4), simple ? L"Host it without the party" : L"Host it in the party", kHostOwn);
+    }
+    if (simple) {
+        if (partykeys::Takes(id) && !g_macOn) TextLink(dc, l.x, l.panel.bottom - S(34), L"CD keys for your guests", kPartyKeys);
+        return;
+    }
     note(games::HostNetNote(g, net, who), kText);
     note(form ? form->note : L"", kMuted);
-    note(id == "swat4" ? L"You play too. While Steam runs, others see your game in TwoFly under JOIN; everyone else on "
+    note(id == "swat4" ? L"You play too. While Steam runs, others see your game in TwoFly under ONLINE; everyone else on "
                          L"your network finds it in SWAT 4's own Join Game list. TwoFly stays open while you play."
          : id == "flatout2" ? (net == L"lan" ? L"You play too. Players on your network find your game in FlatOut 2's own LAN list. "
                                                L"TwoFly stays open while you play."
-                                             : L"You play too. As soon as your game is open, others see it in TwoFly under JOIN, "
+                                             : L"You play too. As soon as your game is open, others see it in TwoFly under ONLINE, "
                                                L"and in FlatOut 2's own LAN list. TwoFly stays open while you play.")
          : !g.profile->lobbyKey ? L"You play too. Others find your game in the game itself. TwoFly stays open while you play."
-         : !form || !form->netEnabled ? L"You play too. As soon as your game is open, others see it in TwoFly under JOIN. "
+         : !form || !form->netEnabled ? L"You play too. As soon as your game is open, others see it in TwoFly. "
                                        L"TwoFly stays open while you play."
-         : net == L"lan" && (id != "cod4" || games::HostSwitches(g)) ? L"You play too. Players on your network see your game in TwoFly under JOIN (LAN). "
+         : net == L"lan" && (id != "cod4" || games::HostSwitches(g)) ? L"You play too. Players on your network see your game in TwoFly under LAN PARTY. "
                          L"TwoFly stays open while you play."
                        : id == "fifa98" && who == L"invite"  // a private lobby is in no list and has no "Join game"
                            ? L"You play too. Your game is not in any list: invite your friends with Invite Friend "
                              L"in the lobby. TwoFly stays open while you play."
-                       : L"You play too. As soon as your game is open, your friends see it in TwoFly under JOIN, "
+                       : L"You play too. As soon as your game is open, your friends see it in TwoFly under ONLINE, "
                          L"and in Steam under \"Join game\". TwoFly stays open while you play.",
          kMuted);
-    Button(dc, Rc(r - S(200), by, r, by + S(54)), L"HOST", true, kHostGo, g_hostPick, g_fBig);
 }
 
+void Go(Screen s);
+void PartyHosting(int index, unsigned run);
 void HostGo(int index) {
     if (index < 0 || index >= (int)g_games.size() || !games::CanPlayOnline(g_games[index])) return;
     const auto& p = *g_games[index].profile;
     if (index != g_hostPick || g_formGame != g_hostPick) return;  // the form shows another game
     const games::HostForm& f = g_form;
+    const bool forParty = HostsForParty();
     games::HostValues v;
     auto pick = [](HWND h, const std::vector<games::Choice>& list) {
         int i = (int)SendMessageW(h, CB_GETCURSEL, 0, 0);
@@ -2904,14 +2961,20 @@ void HostGo(int index) {
         v[x.key] = x.choices.empty() ? GetText(g_hXEdit[i]) : pick(g_hXCombo[i], x.choices);
         util::IniSet(L"host.ini", sec, W(x.key).c_str(), v[x.key]);
     }
+    if (forParty) {  // the LAN way, for everybody; what the whole form remembers stays as it is
+        v["net"] = L"lan", v["who"] = L"all", v["name"] = partyui::Plain(partyui::Use().name(), 24) + L"'s game";
+        v.erase("pass");
+    }
     for (const char* k : {"name", "map", "type", "max"})  // never the password
-        if (v.count(k)) util::IniSet(L"host.ini", sec, W(k).c_str(), v[k]);
+        if (v.count(k) && !(forParty && k == std::string("name"))) util::IniSet(L"host.ini", sec, W(k).c_str(), v[k]);
     util::IniSet(L"host.ini", sec, L"net", pick(g_hNet, f.nets));
     util::IniSet(L"host.ini", sec, L"who", pick(g_hWho, f.whos));
     std::wstring args;
     games::Env env;
     games::HostCommand(g_games[index], v, &args, &env);
-    StartGame(index, args, env, "Hosting");
+    if (!StartGame(index, args, env, "Hosting") || !forParty) return;
+    PartyHosting(index, g_lastRun);
+    Go(kPartyTab);
 }
 
 // ---------------------------------------------------------------- SETTINGS
@@ -3165,7 +3228,8 @@ void StartCheck() {
 
 const wchar_t* TabName(Screen s) {
     switch (s) {
-        case kJoin: return L"join";
+        case kJoin: return L"online";
+        case kPartyTab: return L"party";
         case kHost: return L"host";
         case kSettings: return L"settings";
         case kMac: return L"mac";
@@ -3311,7 +3375,7 @@ LRESULT CALLBACK DlgProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
         case WM_COMMAND: {
             int id = LOWORD(wp);
-            if (id == IDOK || id == IDCANCEL || id == 3) {
+            if (id == IDOK || id == IDCANCEL || id == 3 || ((id == 20 || id == 21) && HIWORD(wp) == BN_CLICKED)) {  // 20, 21: KeysDialog
                 g_dlg->button = id;
                 if (g_dlg->edit) g_dlg->text = GetText(g_dlg->edit);
                 if (g_dlg->combo) {
@@ -3551,6 +3615,18 @@ void AddressDialog() {
     JoinAddress(game, addr, addr, false);
 }
 
+void CopyText(const std::wstring& t) {
+    if (!OpenClipboard(g_wnd)) return;
+    EmptyClipboard();
+    HGLOBAL g = GlobalAlloc(GMEM_MOVEABLE, (t.size() + 1) * sizeof(wchar_t));
+    if (g) {
+        memcpy(GlobalLock(g), t.c_str(), (t.size() + 1) * sizeof(wchar_t));
+        GlobalUnlock(g);
+        if (!SetClipboardData(CF_UNICODETEXT, g)) GlobalFree(g);
+    }
+    CloseClipboard();
+}
+
 void RowMenu(POINT screen) {
     const Row* sel = Selected();
     if (!sel) return;
@@ -3563,16 +3639,8 @@ void RowMenu(POINT screen) {
     DestroyMenu(m);
     if (cmd == IDM_JOIN) JoinSelected();
     if (cmd == IDM_FAV) ToggleFav(r);
-    if (cmd == IDM_COPY && OpenClipboard(g_wnd)) {
-        std::wstring t = W(r.address);
-        EmptyClipboard();
-        HGLOBAL g = GlobalAlloc(GMEM_MOVEABLE, (t.size() + 1) * sizeof(wchar_t));
-        if (g) {
-            memcpy(GlobalLock(g), t.c_str(), (t.size() + 1) * sizeof(wchar_t));
-            GlobalUnlock(g);
-            if (!SetClipboardData(CF_UNICODETEXT, g)) GlobalFree(g);
-        }
-        CloseClipboard();
+    if (cmd == IDM_COPY) {
+        CopyText(W(r.address));
         g_status = "Copied: " + r.address;
     }
     InvalidateRect(g_wnd, nullptr, FALSE);
@@ -4402,6 +4470,8 @@ bool ModBusy() {
 }
 bool g_closeLater;
 
+#include "partymain.h"
+
 // ---------------------------------------------------------------- the games folder while TwoFly is open
 
 void FillSettingsGames();
@@ -4481,6 +4551,7 @@ void ApplyScan() {
     if (r.again || running) SetTimer(g_wnd, kTimerFolder, r.again ? 3000 : 6000, nullptr);
     RefreshOffers();
     AfterDownloads();
+    PartyGoOn();
     InvalidateRect(g_wnd, nullptr, FALSE);
 }
 
@@ -4497,9 +4568,10 @@ void Paint(HDC dc, const RECT& cr) {
     if (g_screen == kHost) PaintHost(dc, cr);
     if (g_screen == kSettings) PaintSettings(dc, cr);
     if (g_screen == kMac) PaintMac(dc, cr);
+    if (g_screen == kPartyTab) partyui::Paint(dc, PartyArea(cr));
     PaintBand(dc, cr);  // last: the games grid scrolls under it
-    if (g_screen == kGames || g_screen == kHost) {
-        std::wstring foot = L"twofly v" + W(TWOFLY_VERSION) + L"  ·  " + g_folder;
+    if (g_screen == kGames || g_screen == kHost || g_screen == kPartyTab) {
+        std::wstring foot = L"twofly v" + W(TWOFLY_VERSION) + (g_screen == kPartyTab ? L"" : L"  ·  " + g_folder);
         if (g_startupUpdate) foot += L"  ·  updates...";
         else if (!g_updateMsg.empty()) foot += L"  ·  " + W(g_updateMsg);
         if (!g_status.empty()) foot = W(g_status);
@@ -4524,8 +4596,9 @@ void Go(Screen s) {
     g_screen = s;
     g_scroll = 0;
     if (s == kJoin && !g_steamProc) StartSteam();
-    if (s == kJoin && !g_scanning && g_servers.empty() && g_scanId == 0) ScanServers();
+    if ((s == kJoin || s == kPartyTab) && !g_scanning && g_servers.empty() && g_scanId == 0) ScanServers();
     LayoutControls();
+    if (s == kPartyTab) partyui::Opened();
     InvalidateRect(g_wnd, nullptr, FALSE);
 }
 
@@ -4539,6 +4612,7 @@ void AfterRun(const Running& r) {
     g_status = "Done with " + util::N(r.name) + ". Welcome back!";
     ReadVersionsAsync({r.game});  // it may have updated itself
     LayoutControls();             // the bar is gone, or names another game
+    PartyRuns();
 }
 
 // Check on a card: the local version and GitHub's newest for this game only, also when GitHub answered in the last 15
@@ -4566,10 +4640,10 @@ void CheckOne(int i) {
 std::string CheckOneResult(const games::Game& g, releases::Answer answer) {
     const std::string name = util::N(g.name);
     using releases::Answer;
-    if (answer == Answer::Offline) return name + ": no connection to GitHub";
+    if (answer == Answer::Offline) return name + ": no connection";
     if (answer == Answer::Failed) return name + ": GitHub gave no usable answer";
     if (answer == Answer::Limited) return name + ": GitHub asks to wait a moment, try again in a few minutes";
-    if (g.latestVersion.empty()) return name + ": no release on GitHub yet";
+    if (g.latestVersion.empty()) return name + ": no release yet";
     if (games::Outdated(g)) {
         std::string out = name + ": version " + g.latestVersion + " is out (you have " + g.localVersion + ")";
         if (g.updateBlock.empty()) return out + ", press UPDATE to install it";
@@ -4588,6 +4662,16 @@ void DoAction(const Hit& h, bool dbl) {
         case kTabGames: Go(kGames); break;
         case kTabJoin: Go(kJoin); break;
         case kTabHost: Go(kHost); break;
+        case kTabParty:
+        case kHostBack: Go(kPartyTab); break;
+        case kParty: partyui::Act(h.arg); break;
+        case kPartyKeys:
+            if (g_hostPick >= 0 && g_games[g_hostPick].profile) KeysDialog(g_games[g_hostPick].profile->id);
+            break;
+        case kHostOwn:
+            g_hostOwn = !g_hostOwn;
+            LayoutControls();
+            break;
         case kTabMac:
             Go(kMac);
             MacRefresh(false);
@@ -4772,12 +4856,14 @@ void DoAction(const Hit& h, bool dbl) {
         case kLinkEdit:
             LinkDialog();
             RefreshOffers();
+            partyui::Opened();  // with a link there is a LAN PARTY
             break;
         case kLinkRemove:
             if (!download::Unfinished() || Env(L"TWOFLY_TESTMODE") == L"1" ||
                 AskYesNo(L"Remove the download link?\n\nDownloads that are not finished will be deleted.", L"TwoFly", MB_ICONQUESTION))
                 download::RemoveLink();
             RefreshOffers();
+            partyui::Opened();
             break;
         default: break;
     }
@@ -4852,6 +4938,13 @@ void SaveScreenshot(const std::wstring& path, HWND dialog = nullptr) {
         const std::string note = MacReminder();
         if (!note.empty()) list += "reminder|" + note + "\n";
         util::WriteFile(path + L".txt", list);
+    }
+    if (g_screen == kPartyTab && !dialog && Env(L"TWOFLY_TESTMODE") == L"1") util::WriteFile(path + L".txt", partyui::Dump() + "status|" + g_status + "\n");
+    if (g_screen == kHost && !dialog && !g_macOn && Env(L"TWOFLY_TESTMODE") == L"1") {
+        std::string dump = "host|" + (g_hostPick >= 0 ? util::N(g_games[g_hostPick].name) : std::string()) + "|" + (HostsForParty() ? "party" : "own") + "\n";
+        for (const auto& f : HostRows())
+            if (f.on) dump += "field|" + util::N(f.label) + "\n";
+        util::WriteFile(path + L".txt", dump + "status|" + g_status + "\n");
     }
     if (g_screen == kSettings && !dialog && Env(L"TWOFLY_TESTMODE") == L"1") {  // for the tests
         const LocationLook l = LocationNow();
@@ -4990,7 +5083,22 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         case WM_ERASEBKGND: return 1;
+        case WM_GETDLGCODE: return DLGC_WANTARROWS;  // for the lists, when no field has the focus
+        case WM_PARTY:
+            partyui::Changed((unsigned)wp);
+            PartyOfferKeys();
+            PartyGoOn();
+            return 0;
+        case WM_PARTYHOST: PartyHostAnswer(*std::unique_ptr<PartyAnswer>((PartyAnswer*)lp)); return 0;
         case WM_COMMAND:
+            if (!lp && (LOWORD(wp) == IDOK || LOWORD(wp) == IDCANCEL)) {  // Enter and Esc, by IsDialogMessage
+                if (LOWORD(wp) == IDOK && g_screen == kSplash) DoAction(Hit{{}, kAccept, 0}, false);
+                if (LOWORD(wp) == IDOK && g_screen == kJoin && GetFocus() == h) DoAction(Hit{{}, kJoinBtn, 0}, false);
+                if (LOWORD(wp) == IDCANCEL && g_screen == kHost) Go(kPartyTab);
+                else if (g_screen == kPartyTab) LOWORD(wp) == IDOK ? partyui::Enter(GetFocus()) : partyui::Escape();
+                return 0;
+            }
+            if (partyui::Command(LOWORD(wp), HIWORD(wp))) return 0;
             if (LOWORD(wp) == IDC_H_SEARCH && HIWORD(wp) == EN_CHANGE) {
                 wchar_t buf[64];
                 GetWindowTextW(g_hSearch, buf, 64);
@@ -5050,6 +5158,10 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_LBUTTONDBLCLK: {
             SetFocus(h);
             POINT p{(short)LOWORD(lp), (short)HIWORD(lp)};
+            if (g_screen == kPartyTab && partyui::Down(p)) {
+                SetCapture(h);
+                return 0;
+            }
             if (g_screen == kHost && g_hostScrollMax > 0 && PtInRect(&g_hostTrack, p)) {
                 g_hostDrag = true;
                 g_hostGrab = PtInRect(&g_hostThumb, p) ? p.y - g_hostThumb.top : (g_hostThumb.bottom - g_hostThumb.top) / 2;
@@ -5084,6 +5196,11 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         }
         case WM_RBUTTONUP: {
             POINT p{(short)LOWORD(lp), (short)HIWORD(lp)};
+            if (g_screen == kPartyTab) {
+                POINT at = p;
+                ClientToScreen(h, &at);
+                partyui::Menu(p, at);
+            }
             for (auto it = g_hits.rbegin(); it != g_hits.rend(); ++it)
                 if (it->action == kRow && PtInRect(&it->r, p)) {
                     if (it->arg >= 0 && it->arg < (int)g_view.size()) g_selId = RowId(g_view[it->arg]);
@@ -5096,6 +5213,7 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         case WM_MOUSEMOVE:
+            if (g_screen == kPartyTab && GetCapture() == h) partyui::Move({(short)LOWORD(lp), (short)HIWORD(lp)});
             if (g_scrollDrag && g_screen == kGames) {
                 POINT p{(short)LOWORD(lp), (short)HIWORD(lp)};
                 DragGamesScroll(p.y);
@@ -5135,6 +5253,7 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             g_hotTrash = -1;
             break;
         case WM_LBUTTONUP:
+            if (g_screen == kPartyTab && GetCapture() == h) ReleaseCapture();
             if (g_scrollDrag || g_joinDrag || g_hostDrag) {
                 g_scrollDrag = false;
                 g_joinDrag = false;
@@ -5144,6 +5263,7 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             }
             break;
         case WM_CAPTURECHANGED:
+            partyui::Up();
             g_scrollDrag = false;
             g_joinDrag = false;
             g_hostDrag = false;
@@ -5164,11 +5284,18 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             if (g_screen == kJoin) g_scroll = std::max(0, std::min(g_joinScrollMax, g_scroll + d * 3));
             if (g_screen == kHost) g_hostScroll = std::max(0, std::min(g_hostScrollMax, g_hostScroll + d * 2));
             if (g_screen == kGames) g_scroll = std::max(0, std::min(g_gamesScrollMax, g_scroll + d * S(60)));
+            if (g_screen == kPartyTab) {
+                POINT p{(short)LOWORD(lp), (short)HIWORD(lp)};
+                ScreenToClient(h, &p);
+                partyui::Wheel(d * 3, p);
+            }
             InvalidateRect(h, nullptr, FALSE);
             return 0;
         }
         case WM_KEYDOWN:
             if (g_screen == kSplash && (wp == VK_RETURN || wp == VK_SPACE)) Go(kGames);
+            if (g_screen == kPartyTab && wp == VK_F5) ScanServers();
+            if (g_screen == kPartyTab) partyui::Key(wp);
             if (g_screen == kJoin && wp == VK_F5) DoAction(Hit{{}, kRefresh, 0}, false);
             if (g_screen == kGames && wp == VK_F5) DoAction(Hit{{}, kCheckGames, 0}, false);
             if (g_screen == kJoin && wp == VK_RETURN) JoinSelected();
@@ -5209,7 +5336,7 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_VERSIONS: {
             std::unique_ptr<Versions> v((Versions*)lp);
             const games::Game& n = v->g;
-            int i = IndexOfExe(n.exe);
+            int i = IndexOfExe(n.exe), read = -1;
             if (v->last && v->answer != releases::Answer::Cached) g_check.problem = v->answer;
             if (v->round == g_check.round) {
                 ++g_check.done;
@@ -5249,8 +5376,10 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                               (n.plain == games::Plain::No ? ""
                                                            : std::string(", game folder: ") + games::PlainName(n.plain) +
                                                                  (n.note.empty() ? "" : " (" + n.note + ")")));
+                if (!g_gameUpdating.count(i)) read = i;
             }
             AfterDownloads();
+            PartyGoOn(read);
             if (g_checkingOne.erase(n.exe)) {
                 g_status = i >= 0 && !v->skipped ? CheckOneResult(g_games[i], v->answer)
                                                  : util::N(n.name) + " is busy: check again when it is done";
@@ -5281,6 +5410,7 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_DOWNLOAD:
             RefreshOffers();
             AfterDownloads();
+            PartyGoOn();
             if (download::Active()) SetTimer(h, kTimerDownload, 500, nullptr);
             else KillTimer(h, kTimerDownload);
             if (download::List() == download::ListState::Offline) SetTimer(h, kTimerList, 30000, nullptr);
@@ -5328,6 +5458,7 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         case WM_ACTIVATEAPP:  // back in TwoFly: look at once, the folder watch may have missed something
             if (wp && g_lastRescan && GetTickCount64() - g_lastRescan > 10000) Rescan(false);
+            if (wp && g_screen == kPartyTab) partyui::Opened();  // what is on the screen is read now
             break;
         case WM_GAMEUPDPROG: {
             std::unique_ptr<GameUpd> u((GameUpd*)lp);
@@ -5371,6 +5502,7 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 if (GetFileAttributesExW(g.exe.c_str(), GetFileExInfoStandard, &fa))
                     g.size = ((unsigned long long)fa.nFileSizeHigh << 32) | fa.nFileSizeLow;
                 games::Parts(g.exe, &g.parts, &g.partsOnline, nullptr);
+                PartyGoOn();
                 ReadVersionsAsync({i});  // the card turns "Up to date" from the version the game now has
             }
             InvalidateRect(h, nullptr, FALSE);
@@ -5434,6 +5566,7 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 }
                 ReadVersionsAsync({game});
             }
+            PartyRuns();
             InvalidateRect(h, nullptr, FALSE);
             return 0;
         }
@@ -5458,7 +5591,7 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 g_updateMsg = games::CompareVersions(g_latest, TWOFLY_VERSION) > 0 ? "there is a new version"
                                                                                   : "you have the newest version";
             } else {
-                g_updateMsg = "no connection to GitHub";
+                g_updateMsg = "no connection";
             }
             InvalidateRect(h, nullptr, FALSE);
             return 0;
@@ -5496,13 +5629,15 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 }
                 DestroyWindow(h);
             }
-            if (wp == 2) InvalidateRect(h, nullptr, FALSE);  // the running time in the bar
+            if (wp == 2) PartyRuns(), InvalidateRect(h, nullptr, FALSE);  // the running time in the bar
+            if (wp == kTimerParty) PartyTick();
+            if (wp == kTimerPartyKey) KillTimer(h, kTimerPartyKey), PartyGoOn();
             if (wp == kTimerFps && g_showFps) fps::Tick(RunRoots());
             if (wp == kTimerHourly) Rescan(true);
             if (wp == kTimerMac) MacTick(), LookAtMacs();
             if (wp == kTimerDownload) {
                 RefreshOffers();
-                if (g_screen == kGames) InvalidateRect(h, nullptr, FALSE);
+                if (g_screen == kGames || g_screen == kPartyTab) InvalidateRect(h, nullptr, FALSE);
             }
             if (wp == kTimerList) download::Refresh();
             if (wp == kTimerMove) InvalidateRect(h, nullptr, FALSE);  // how far it is
@@ -5698,7 +5833,7 @@ int ModTest(const std::string& what, const std::wstring& part) {
 
 }  // namespace
 
-int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
+static int TwoFly(HINSTANCE inst, int show) {
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     if (argc >= 3 && std::wstring(argv[1]) == L"--steam-worker") return RunSteamWorker(argv[2]);
@@ -5770,6 +5905,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     MakeFonts();
     CreateControls();
     MakeFonts();  // sets the font on the new controls
+    CreateParty();
 
     location::Recover();
     deletegame::Recover(g_folder);
@@ -5779,6 +5915,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     download::Start(g_wnd, WM_DOWNLOAD, g_folder);
     RefreshOffers();
     AfterDownloads();
+    party::Init(g_wnd, WM_PARTY);
+    PartyOfferKeys();
     location::Resume(g_wnd, WM_GAMESMOVE);
     if (location::Active()) SetTimer(g_wnd, kTimerMove, 500, nullptr);
     if (Env(L"TWOFLY_TESTMODE") == L"1" && GetEnvironmentVariableW(L"TWOFLY_TEST_MOVE", nullptr, 0)) SetTimer(g_wnd, kTimerTestMove, 250, nullptr);
@@ -5829,13 +5967,14 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     std::wstring src = Env(L"TWOFLY_SOURCE");
     const wchar_t* srcNames[] = {L"all", L"steam", L"lan", L"internet", L"favorites"};
     for (int i = 0; i < 5; ++i)
-        if (src == srcNames[i]) g_source = i;
+        if (src == srcNames[i] && i != 2) g_source = i;
     if (src == L"alles") g_source = 0;  // the Dutch names of 0.2.3 and older
     if (src == L"favorieten") g_source = 4;
     std::wstring hostGame = Env(L"TWOFLY_HOSTGAME");
     if (!hostGame.empty()) g_hostPick = FindInstalled(util::N(hostGame));
     if (tab == L"games") Go(kGames);
-    if (tab == L"join") Go(kJoin);
+    if (tab == L"online" || tab == L"join") Go(kJoin);  // up to 0.7 it was JOIN
+    if (tab == L"party") Go(kPartyTab);
     if (tab == L"host") Go(kHost);
     if (tab == L"mac" && g_macOn) {
         Go(kMac);
@@ -5864,8 +6003,15 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
         DispatchMessageW(&m);
     }
     for (int i = 0; i < 40 && g_deleteRuns; ++i) Sleep(50);  // a delete that is cut off: the next start does the rest
+    party::Quit();
     location::Stop();
     download::Stop();
     CoUninitialize();
     return 0;
+}
+
+// Not by returning from here: that would destroy the globals (the profiles, the path of the log) while threads still use them. A freed path
+// has made files with a garbage name in the current folder. ExitProcess stops the threads first.
+int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
+    ExitProcess((UINT)TwoFly(inst, show));
 }

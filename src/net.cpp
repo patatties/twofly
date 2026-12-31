@@ -61,7 +61,18 @@ bool Testing() {
 }
 }  // namespace
 
-bool MayReach(const std::wstring& host) { return !Testing() || host == L"127.0.0.1"; }
+bool MayReach(const std::wstring& host) {
+    if (Testing()) return host == L"127.0.0.1";
+    wchar_t mode[4], gone[256];
+    const DWORD n = GetEnvironmentVariableW(L"TWOFLY_TEST_UNREACHABLE", gone, 256);
+    if (!n || n >= 256 || GetEnvironmentVariableW(L"TWOFLY_TESTMODE", mode, 4) != 1 || mode[0] != L'1') return true;
+    const std::wstring all = gone;
+    for (size_t b = 0, e; b < all.size(); b = e + 1) {
+        e = std::min(all.find(L';', b), all.size());
+        if (e > b && host.find(all.substr(b, e - b)) != std::wstring::npos) return false;
+    }
+    return true;
+}
 
 void* Connect(void* session, const std::wstring& host, unsigned short port) {
     return MayReach(host) ? WinHttpConnect((HINTERNET)session, host.c_str(), port, 0) : nullptr;
@@ -120,6 +131,16 @@ Answer Client::Get(const std::wstring& url, const std::wstring& headers, bool re
         if (WinHttpQueryHeaders(r, WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_HEADER_NAME_BY_INDEX, text, &len,
                                 WINHTTP_NO_HEADER_INDEX))
             out.length = _wcstoui64(text, nullptr, 10);  // as text: a number flag gives 32 bits only
+        wchar_t tag[256];
+        len = sizeof tag;
+        if (WinHttpQueryHeaders(r, WINHTTP_QUERY_ETAG, WINHTTP_HEADER_NAME_BY_INDEX, tag, &len, WINHTTP_NO_HEADER_INDEX))
+            for (const wchar_t* p = tag; *p; ++p) out.etag += (char)*p;
+        SYSTEMTIME st;
+        FILETIME ft;
+        len = sizeof st;
+        if (WinHttpQueryHeaders(r, WINHTTP_QUERY_DATE | WINHTTP_QUERY_FLAG_SYSTEMTIME, WINHTTP_HEADER_NAME_BY_INDEX, &st, &len, WINHTTP_NO_HEADER_INDEX) &&
+            SystemTimeToFileTime(&st, &ft))
+            out.date = (long long)((((uint64_t)ft.dwHighDateTime << 32) | ft.dwLowDateTime) / 10000000ull) - 11644473600ll;
         if (out.status == 200) {
             std::vector<char> buf(64 * 1024);
             uint64_t got = 0;

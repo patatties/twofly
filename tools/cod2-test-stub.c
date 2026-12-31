@@ -2,7 +2,8 @@
 // It logs its command line and working folder to stub-args.txt next to itself, exits with the number in
 // stub-exit.txt or TWOFLY_TEST_STUBEXIT (default 0) after TWOFLY_TEST_STUBSLEEP milliseconds or when the file TWOFLY_TEST_STUBHOLD is gone, and on exit 0 writes TWOFLY_TEST_STUBVERSION (e.g. 0.2.6) to
 // %TWOFLY_TEST_PROFILE_ROOT%\CoD2-Online\mod-version.txt as the real launcher does on --update-only.
-// Never starts a game.
+// TWOFLY_TEST_STUBWINDOW=1: it has a window, as a game has. TWOFLY_TEST_STUBRUN=<exe>: only for tests\\test-live.cpp, starts that one with the
+// same words and "+set dedicated 1", and stops it at the end. Without that it never starts a game.
 #include <windows.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -30,6 +31,21 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
     WriteBytes(path, log, (DWORD)(wcslen(log) * sizeof(wchar_t)));
 
     int code = 0;
+    wchar_t run[MAX_PATH];
+    HANDLE job = NULL;
+    if (GetEnvironmentVariableW(L"TWOFLY_TEST_STUBWINDOW", run, 8)) CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, L"STATIC", L"game", WS_POPUP | WS_VISIBLE, 0, 0, 50, 50, NULL, NULL, inst, NULL);
+    if (GetEnvironmentVariableW(L"TWOFLY_TEST_STUBRUN", run, MAX_PATH)) {
+        static wchar_t line[8192];
+        wsprintfW(line, L"\"%s\" ", run);
+        lstrcatW(line, cmd), lstrcatW(line, L" +set dedicated 1");
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION li = {0};
+        li.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        job = CreateJobObjectW(NULL, NULL);
+        SetInformationJobObject(job, JobObjectExtendedLimitInformation, &li, sizeof li);
+        STARTUPINFOW si = {sizeof si};
+        PROCESS_INFORMATION pi;
+        if (CreateProcessW(run, line, NULL, NULL, FALSE, CREATE_SUSPENDED | CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) AssignProcessToJobObject(job, pi.hProcess), ResumeThread(pi.hThread);
+    }
     wchar_t num[16];
     if (GetEnvironmentVariableW(L"TWOFLY_TEST_STUBSLEEP", num, 16)) Sleep((DWORD)_wtoi(num));
     wchar_t hold[MAX_PATH];

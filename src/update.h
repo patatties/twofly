@@ -1,5 +1,6 @@
 #pragma once
-// Incremental self-update from the latest GitHub release of patatties/twofly.
+// Incremental self-update from the latest release of patatties/twofly: by the update list (updates.h: one request, and with it no
+// other one when nothing changed), else from GitHub.
 //
 // twofly-manifest.txt (asset of the release, LF line endings):
 //   version <x.y.z>
@@ -17,7 +18,8 @@
 // At start (not on a SETTINGS click) OneDrive conflict copies "TwoFly-<PC name>.exe" next to the exe go to the Recycle
 // Bin, but only when size and SHA-256 are exactly those of a released TwoFly.exe not newer than the running one
 // (table in update.cpp plus cache\twofly-releases.txt from manifests). Anything else stays and is logged.
-// TWOFLY_UPDATE_URL=<folder or http(s) URL> replaces the release download folder (for tests).
+// TWOFLY_UPDATE_URL=<folder or http(s) URL> replaces the release download folder at GitHub (for tests), and the update list too when it
+// is not a background test.
 #include <functional>
 #include <string>
 
