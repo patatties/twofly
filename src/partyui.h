@@ -37,7 +37,7 @@ struct Service {
     decltype(&party::OfferKeys) offerKeys = &party::OfferKeys;
     decltype(&party::KeyHolders) keyHolders = &party::KeyHolders;
     decltype(&party::AskKey) askKey = &party::AskKey;
-    unsigned short firstPort = 28960;  // where a hosted CoD answers (partymain.h)
+    unsigned short firstPort = 0;  // tests: where a hosted game answers (hosted.h), 0 = where it always does
 };
 Service& Use();
 

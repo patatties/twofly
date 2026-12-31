@@ -123,9 +123,13 @@ shows the games on your own network.
   "Show my keys", and are never in a log, in the chat, on a command line or in "send debug logs".
   It works the same on a Mac. Call of Duty 4 uses the key from its mod 0.6.3; with an older one TwoFly does not ask for a key.
 
-Which games go through the party is in `kPartyGames` (`src/partymain.h`): now Call of Duty 2 and Call of Duty 4. The others are not lost: HOST A GAME has
-the whole form for them, and "Also on your network" on LAN PARTY lists what is open there. Old names of tabs still work: `TWOFLY_TAB=join` opens
-ONLINE and `TWOFLY_TAB=host` the form.
+Which games go through the party is in `src/hosted.cpp`, with how each of them is asked what it hosts: Call of Duty 2, Call of Duty 4, Half-Life,
+Unreal Tournament 2004 (0.3.2+) and Death Rally (0.6.5+). HOST A GAME starts them with the game already open,
+because the others can only join a game that runs. A copy that is too old, and every other game, keeps the way that it had: HOST A GAME has the whole
+form for them, and "Also on your network" on LAN PARTY lists what is open there. A game fits when it can join an address with any port and all of its
+traffic is one UDP port of the host. The usual LAN and Steam routes outside the party are unchanged.
+Old names of tabs still work: `TWOFLY_TAB=join` opens ONLINE and
+`TWOFLY_TAB=host` the form.
 
 Text of others is cut to a length, cleaned and only drawn: never a link, a path or part of a command line.
 
@@ -295,7 +299,8 @@ is exactly a released TwoFly.exe that is not newer than the one running. Anythin
 | Releases | `src/releases.cpp` | The newest versions and release notes from GitHub's release feed (`src/atom.cpp` turns its HTML into markdown) and the `releases/latest` redirect, per game and for TwoFly itself when SETTINGS opens (kept in `cache\releases`; asked again after 15 minutes, or by CHECK FOR UPDATES and Check on a card); the API only once per repo for the older releases, with GitHub's request limit; release notes as plain text. `src/json.h` reads the JSON |
 | Steam | `src/steamworker.cpp` | `TwoFly.exe --steam-worker` runs as a child process as Spacewar (AppID 480, like the games), lists the lobbies of every game tag plus friends' lobbies and their "connect" string, and prints them as lines. Read-only (no lobby, no rich presence, no networking), so it keeps running next to a game |
 | LAN PARTY, the tab | `src/partyui.cpp` | Draws the two pages (no party, the party), the chat and its counter, from what `src/party.h` says; `partyui::Service` is where the tests put a made-up party |
-| LAN PARTY, the games | `src/partymain.h` | Part of `main.cpp`: what stands on the row of an open game, download or update before a join, and hosting: a game that TwoFly started for the party is asked on this PC every few seconds (`getinfo`) and shown to the party while it answers |
+| LAN PARTY, the games | `src/partymain.h` | Part of `main.cpp`: what stands on the row of an open game, download or update before a join, and hosting: a game that TwoFly started for the party is shown while TwoFly can detect it locally (server queries or, for Death Rally 0.6.5+, LAN adverts) |
+| LAN PARTY, hosted games | `src/hosted.cpp` | The list of games that go through the party, and the question that each of them answers: is it open, on which port, which map, how many players |
 | LAN PARTY, CD keys | `src/partykeys.cpp` | The encrypted list of the owner, and one small part per game: where it keeps its key, and since which version |
 | Games folder | `src/rescan.cpp` | What a new scan changes in the list (added, removed, renamed, changed, still being copied) and the watch on the folder |
 | JOIN list | `src/join.cpp` | The columns and filters per game (one table), cell texts, sorting, filtering, column widths, twofly.ini [join.<game>] |
@@ -335,7 +340,7 @@ What each game can do from TwoFly today:
 | CoD4 | yes (getinfo broadcast) | yes (Activision + CoD4x masters) | `+connect ip:port` | `--join-lobby <id> [--password]` (0.5.0+) | `--lobby-type none\|public\|friends\|private --play` + name, map, type, max, password (0.5.0+; older: always LAN + public Steam) |
 | CoD2 | yes | yes (Activision master) | `+connect ip:port` | `+connect_lobby` | LAN (`--lan`, `steam_host 0`) or Steam (`--steam`, `steam_host 1`, `steam_friendsonly`), all fields, no invite-only |
 | GTA2 | yes (G2D1 query) | no | `-N` + `GTA2_NET_JOIN=lan:ip` | `-N` + `GTA2_NET_JOIN=steam:id` | `-N` + `GTA2_NET_AUTO=host`, `GTA2_NET_PROTO`, `_WHO`, `_NAME`, `_PASS`, `_MAP`, `_TYPE`, `_LIMIT`, `_TIME`, `_SPEED`, `_COPS`, `_BOTS` (0.4.88+; older: password only, network as last chosen in GTA2) |
-| Death Rally | yes (listens to adverts) | no | `+connect ip[:port] [-password]` (0.6.0+) | `+connect_lobby` (`-password` for locked lobbies) | `-host lan\|steam -who all\|friends\|private -name -password -races -money -weapons -tracks` (0.6.0+) |
+| Death Rally | yes (listens to adverts; LAN PARTY requires 0.6.5+) | no | `+connect ip[:port] [-password]` (0.6.0+) | `+connect_lobby` (`-password` for locked lobbies) | `-host lan\|steam -who all\|friends\|private -name -password -races -money -weapons -tracks` (0.6.0+) |
 | Generals | yes (listens to announces, 11 s) | no | `-join ip [-password]` (0.9.8+; older: opens the game) | `-steamJoin` | `-host lan\|online -who all\|friends -gameName -hostMap -players -startingCash -superweapons -password` (0.9.8+, not released yet; older: no) |
 | FIFA 98 | no | no | `-join lan:ip` (0.3.0+) | `-join steam:<lobby>` (0.3.0+) | `-host lan\|steam -who all\|friends -name` (0.3.0+), `-who private` (0.4.0+) |
 | SWAT 4 | no | no | no | opens the game that the lobby runs: expansion `--tss`, original `--original` (0.1.4+) or `--swat4` (older, with `SWAT4ONLINE_NOUPDATE=1`, or an update at that start would turn it into the expansion); pick the lobby under Join Game there | no: opens the chosen game with the same switches, host in its own menu |
@@ -421,7 +426,8 @@ tests already, and `tests\test-real.cpp` only for what needs the real exe, becau
 With `TWOFLY_TESTMODE=1` TwoFly.exe itself reaches nothing but 127.0.0.1 (`net::MayReach`). `TWOFLY_TEST_ONLINE=1` next to it lifts that,
 for the proof of a release with the real GitHub.
 
-LAN PARTY (`tests\test-partyui.cpp`) runs with the made-up party of `tests\fakeparty.h` (`TFT_PARTY=<words>`). Pictures of every state, in five
+`tools\live-games.py <game> <its folder> <work folder>` proves a game with the real one: it hosts, TwoFly's own code finds it and opens the tunnel, and
+a second copy joins through that, on desktops that nobody sees. LAN PARTY (`tests\test-partyui.cpp`) runs with the made-up party of `tests\fakeparty.h` (`TFT_PARTY=<words>`). Pictures of every state, in five
 sizes, to look at: `$env:TWOFLY_SHOTS='<folder>'` and `-Only "pictures of LAN PARTY"`. `TWOFLY_TEST_AWAY=1` acts as if TwoFly is behind another window.
 
 CHECK FOR UPDATES (`tests\test-releases.cpp`). For a look by hand `tools\test-github.ps1` stands in for GitHub's API, release feeds and `releases/latest`

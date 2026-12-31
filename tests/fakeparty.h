@@ -75,6 +75,9 @@ void Fill() {
         Line("WWWWWWWWWWWWWWWWWWWWWWWW", std::string(400, 'W'), 4000);
         Line("The Man With The Long Na", "https://example.com/" + std::string(200, 'a'), 3000);
     }
+    if (Is("rally")) g_p.games.push_back(Open("deathrally", "Anna", "deathrally", Is("oldhost") ? "0.6.4" : "0.6.5", "", "", 1, 4));
+    if (Is("others"))
+        for (const char* id : {"halflife", "ut2004"}) g_p.games.push_back(Open(id, "Anna", id, "", "a_map", "", 1, 8));
     if (Is("odd")) {
         g_p.members.push_back(Somebody("o", "\xE2\x80\xAEreteP\n<b>&amp;"));
         Line("o", "one\ntwo\r\n\x01\x07three \xE2\x80\xAE" "evil", 2000);

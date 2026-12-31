@@ -1,29 +1,19 @@
 // Part of main.cpp (included once, inside its namespace): what the LAN PARTY tab (partyui.h) needs to know about the games on this PC.
 //
 // JOIN on an open game: is it here, and not older than the host's? Else it is downloaded or updated first, and joined after that.
-// HOST: a game of kPartyGames starts as a LAN game; as soon as it answers on this PC it is shown to the party, with what it says
+// HOST: a game of the list in hosted.cpp starts as a LAN game; as soon as it answers on this PC it is shown to the party, with what it says
 // about its map and players, and it goes out of the party when it closes. Only that port can be reached through the party.
 #pragma once
 
-// The games that go through the party: they take an address with any port, and all of their traffic is one UDP port. The other games
-// that can host or be joined keep their own way (the HOST form, and the games on this network).
-struct PartyGame {
-    const char* id;
-    int ports;                    // it takes the first one that is free
-    int protocolLow, protocolHigh;  // what it answers to getinfo
-};
-const PartyGame kPartyGames[] = {{"cod2", 4, 100, 199}, {"cod4", 4, 1, 99}};
-
-const PartyGame* PartyGameOf(const std::string& id) {
-    for (const auto& p : kPartyGames)
-        if (id == p.id) return &p;
-    return nullptr;
+bool PartyCanHost(const std::string& id) { return hosted::Find(id) != nullptr; }  // the list is in hosted.cpp
+// This copy of the game can do it too: it can be hosted straight from the form, and is not older than the first version that goes through a party.
+bool PartyCanHost(const games::Game& g) {
+    const hosted::Game* p = g.profile ? hosted::Find(g.profile->id) : nullptr;
+    if (p && p->way == hosted::Way::Rally && (!ShowsGame(p->id) || !hosted::RallyVersion(g.localVersion))) return false;
+    return p && games::HostSwitches(g) && (!*p->from || (!g.localVersion.empty() && games::CompareVersions(g.localVersion, p->from) >= 0));
 }
-
-bool PartyCanHost(const std::string& id) { return PartyGameOf(id) != nullptr; }
 bool HostsForParty() {
-    return !g_hostOwn && partyui::InParty() && g_hostPick >= 0 && g_hostPick < (int)g_games.size() && g_games[g_hostPick].profile &&
-           PartyCanHost(g_games[g_hostPick].profile->id) && games::HostSwitches(g_games[g_hostPick]);
+    return !g_hostOwn && partyui::InParty() && g_hostPick >= 0 && g_hostPick < (int)g_games.size() && PartyCanHost(g_games[g_hostPick]);
 }
 
 std::wstring PartyGameName(const std::string& id) {
@@ -76,6 +66,10 @@ PartyLook LookAtGame(const party::Game& g) {
     if (g.mine) return say(PartyStep::Off, L"", L"");
     const games::Profile* p = games::ById(g.game);
     if (!p || !PartyCanHost(p->id)) return say(PartyStep::Off, L"", L"Update TwoFly to join this one.", Tone::kWait);
+    if ((g.game == "halflife" || g.game == "ut2004" || g.game == "deathrally") && !ShowsGame(p->id))
+        return say(PartyStep::Off, L"", L"This game is not available on this Mac.", Tone::kWait);
+    if (g.game == "deathrally" && !hosted::RallyVersion(g.version))
+        return say(PartyStep::Off, L"", L"The host needs Death Rally 0.6.5 or newer.", Tone::kWait);
     const int i = l.game = FindInstalled(p->id);
     if (i < 0) {
         for (const auto& it : g_offers) {
@@ -105,6 +99,9 @@ PartyLook LookAtGame(const party::Game& g) {
         if (g_gameUpdErr.count(i)) return say(PartyStep::Update, L"TRY AGAIN", L"The update did not work: " + partyui::Plain(g_gameUpdErr[i], 120), Tone::kBad);
         return say(PartyStep::Update, L"UPDATE", L"Yours is older than the one of " + host + L". TwoFly updates it, and then you join.");
     }
+    const hosted::Game* spec = hosted::Find(p->id);
+    if (spec && *spec->from && !PartyCanHost(mine))
+        return say(PartyStep::Off, L"", L"Update this game to join it in the party.", Tone::kWait);
     if (!g.reachable) return say(PartyStep::Off, L"JOIN", L"Connecting to " + host + L"...", Tone::kWait);
     if (compare < 0) return say(PartyStep::Join, L"JOIN", L"Yours is older. If it does not work, start the game once: it updates itself.", Tone::kWait);
     if (compare > 0) return say(PartyStep::Join, L"JOIN", host + L" has an older version. If it does not work, " + host + L" has to update.", Tone::kWait);
@@ -184,6 +181,8 @@ void PartyConnect(const party::Game& g, int index, ULONGLONG waited = 0) {
         index = FindInstalled(g.game);  // the list can change while the question is open
         if (index < 0) return;
     }
+    if (g.game == "deathrally" && (!hosted::RallyVersion(g.version) || index != FindInstalled(g.game) ||
+                                    index < 0 || !PartyCanHost(g_games[index]))) return;
     std::string address, why;
     if (!partyui::Use().open(g.id, &address, &why)) {
         g_status = why;
@@ -191,10 +190,18 @@ void PartyConnect(const party::Game& g, int index, ULONGLONG waited = 0) {
     }
     std::wstring args;
     games::Env env;
-    if (!games::AddressJoin(g_games[index], address, password, &args, &env)) {
+    // Core::Open supplies the numeric loopback endpoint. These switches are for the tunnel only:
+    // regular LAN and Steam joins still use the game's own browser.
+    if (g.game == "halflife") args = L"-- +connect " + util::W(address);
+    else if (g.game == "ut2004") args = L"--no-steam -- " + util::W(address);
+    else if (!games::AddressJoin(g_games[index], address, password, &args, &env)) {
         partyui::Use().close(g.id);
         g_status = "This version of the game cannot be joined from TwoFly";
         return;
+    }
+    if (g.game == "deathrally") {
+        env.emplace_back(L"DR_LAN_LOOPBACK", L"1");
+        env.emplace_back(L"DR_LAN_PORT", L"20480");
     }
     if (StartGame(index, args, env, "Joining")) {
         g_partyRuns.push_back({g_lastRun, g.id});
@@ -264,43 +271,10 @@ struct PartyAnswer {  // of the hosted game on this PC
     party::Hosted hosted;
 };
 
-// getinfo, as in servers.cpp, but only on this PC and only to the ports of this game.
-void AskHosted(HWND wnd, unsigned run, const PartyGame& game, const std::string& version, unsigned short first) {
+void AskHosted(HWND wnd, unsigned run, const hosted::Game& game, const std::string& version, unsigned short first) {
     auto* a = new PartyAnswer;
     a->run = run, a->hosted.game = game.id, a->hosted.version = version;
-    WSADATA wsa;
-    WSAStartup(MAKEWORD(2, 2), &wsa);
-    const SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-    const DWORD wait = 700;
-    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char*)&wait, sizeof wait);
-    for (int i = 0; i < game.ports; ++i) {
-        sockaddr_in to{};
-        to.sin_family = AF_INET, to.sin_addr.s_addr = htonl(INADDR_LOOPBACK), to.sin_port = htons((unsigned short)(first + i));
-        sendto(s, "\xff\xff\xff\xffgetinfo party", 17, 0, (sockaddr*)&to, sizeof to);
-    }
-    for (int n = 0; n < 8 && !a->hosted.port; ++n) {
-        char buf[2048];
-        sockaddr_in from{};
-        int size = sizeof from;
-        const int got = recvfrom(s, buf, sizeof buf, 0, (sockaddr*)&from, &size);
-        if (got < 0 && WSAGetLastError() == WSAECONNRESET) continue;  // nobody on one of the ports
-        if (got <= 0) break;
-        const std::string text(buf, got);
-        const size_t at = text.find("infoResponse");
-        if (at == std::string::npos || from.sin_addr.s_addr != htonl(INADDR_LOOPBACK)) continue;
-        std::map<std::string, std::string> v;
-        const auto parts = Split(text.substr(text.find('\\', at) == std::string::npos ? text.size() : text.find('\\', at) + 1), '\\');
-        for (size_t i = 0; i + 1 < parts.size(); i += 2) v[parts[i]] = parts[i + 1];
-        const int protocol = std::atoi(v["protocol"].c_str());
-        if (protocol < game.protocolLow || protocol > game.protocolHigh) continue;
-        a->hosted.port = ntohs(from.sin_port);
-        a->hosted.map = v["mapname"], a->hosted.mode = servers::ModeName(game.id, v["gametype"]);
-        a->hosted.name = servers::ToUtf8(v["hostname"]);
-        a->hosted.players = std::max(0, std::atoi(v["clients"].c_str())), a->hosted.max = std::max(0, std::atoi(v["sv_maxclients"].c_str()));
-        a->hosted.password = v["pswrd"] == "1";
-    }
-    closesocket(s);
-    WSACleanup();
+    if (!hosted::Ask(game, first, &a->hosted)) a->hosted.port = 0;
     if (!PostMessageW(wnd, WM_PARTYHOST, 0, (LPARAM)a)) delete a;
 }
 
@@ -332,7 +306,7 @@ void PartyTick() {  // every few seconds while this PC hosts
     if (!there) return PartyStopHosting(), partyui::Changed(~0u);
     if (g_hosted.asking) return;
     g_hosted.asking = true;
-    std::thread(AskHosted, g_wnd, g_hosted.run, *PartyGameOf(g_hosted.game), g_hosted.version, partyui::Use().firstPort).detach();
+    std::thread(AskHosted, g_wnd, g_hosted.run, *hosted::Find(g_hosted.game), g_hosted.version, partyui::Use().firstPort).detach();
 }
 
 void PartyHosting(int index, unsigned run) {  // the HOST form has started it for the party

@@ -334,6 +334,26 @@ std::string ExeVersion(const std::wstring& exe) {
     return {};
 }
 
+// Death Rally's mod-only update changes the DRPAK002 trailer, not the version embedded in the starter.
+// This is display/launch metadata only. It does not enable the legacy DRPAK001 updater for this format.
+bool RallyTrailer(const std::wstring& exe, std::string* version) {
+    HANDLE h = CreateFileW(exe.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    char t[512]{};
+    DWORD got = 0;
+    LARGE_INTEGER at;
+    at.QuadPart = -512;
+    const bool ok = SetFilePointerEx(h, at, nullptr, FILE_END) && ReadFile(h, t, sizeof t, &got, nullptr) && got == sizeof t;
+    CloseHandle(h);
+    if (!ok || memcmp(t, "DRPAK002", 8)) return false;
+    version->clear();
+    const size_t n = strnlen(t + 201, 48);
+    if (!memcmp(t + 504, "DRPAKEND", 8) && !memcmp(t + 8, "\x02\0\0\0\0\x02\0\0", 8) && n < 48)
+        version->assign(t + 201, n);
+    return true;
+}
+
 // Half-Life's repack: the exe ends in a trailer of 512 bytes with the version of the mod part it carries. The current
 // non-Steam repack uses the classic format (half-life-online, src/repack/classic_format.h): "HLCPEXE" ... "HLCPEND",
 // with the version at byte 113. The older Steam line used "HLRPKEXE" ... "HLRPKEND" with it at byte 105 (hlrpk.h).
@@ -548,6 +568,7 @@ void ReadLocal(Game& g) {
     // Exact: what the game's own launcher would run (version in the exe's archive, kept updates, CoD2's mod folder).
     std::string exact = gameupdate::LocalVersion(g);
     if (!exact.empty()) g.localVersion = exact;
+    else if (!g.cloudOnly && g.profile && std::string(g.profile->id) == "deathrally") RallyTrailer(g.exe, &g.localVersion);
     if (g.profile) g.updateBlock = gameupdate::Blocker(g);
 }
 
@@ -824,8 +845,28 @@ const std::map<std::string, HostForm>& BaseForms() {
         f["halflife"] = hl;
 
         // The other games of December 2026 host in their own menu (hostHow): TwoFly only opens them.
+        // For a party UT2004 starts with the map right away: the others can only join a game that is open.
+        HostForm ut;
+        ut.maps = {{L"DM-Rankin", L"Rankin"}, {L"DM-Deck17", L"Deck 17"}, {L"DM-Antalus", L"Antalus"}, {L"DM-Asbestos", L"Asbestos"},
+                   {L"DM-Compressed", L"Compressed"}, {L"DM-Corrugation", L"Corrugation"}, {L"DM-Curse4", L"Curse 4"}, {L"DM-Flux2", L"Flux 2"},
+                   {L"DM-Gael", L"Gael"}, {L"DM-Goliath", L"Goliath"}, {L"DM-Metallurgy", L"Metallurgy"}, {L"DM-Morpheus3", L"Morpheus 3"},
+                   {L"DM-Rrajigar", L"Rrajigar"}, {L"DM-Rustatorium", L"Rustatorium"}, {L"CTF-FaceClassic", L"Facing Worlds (CTF)"},
+                   {L"CTF-Face3", L"Face 3 (CTF)"}, {L"CTF-BridgeOfFate", L"Bridge of Fate (CTF)"}, {L"CTF-Citadel", L"Citadel (CTF)"},
+                   {L"CTF-Chrome", L"Chrome (CTF)"}, {L"CTF-Grendelkeep", L"Grendelkeep (CTF)"}, {L"CTF-Maul", L"Maul (CTF)"},
+                   {L"ONS-Torlan", L"Torlan (Onslaught)"}, {L"ONS-ArcticStronghold", L"Arctic Stronghold (Onslaught)"},
+                   {L"ONS-Crossfire", L"Crossfire (Onslaught)"}, {L"ONS-Dawn", L"Dawn (Onslaught)"}, {L"ONS-Dria", L"Dria (Onslaught)"},
+                   {L"ONS-FrostBite", L"Frostbite (Onslaught)"}, {L"ONS-Primeval", L"Primeval (Onslaught)"}, {L"ONS-RedPlanet", L"Red Planet (Onslaught)"},
+                   {L"ONS-Severance", L"Severance (Onslaught)"}, {L"AS-Convoy", L"Convoy (Assault)"}, {L"AS-FallenCity", L"Fallen City (Assault)"},
+                   {L"AS-Glacier", L"Glacier (Assault)"}, {L"AS-Junkyard", L"Junkyard (Assault)"}, {L"AS-MotherShip", L"Mothership (Assault)"},
+                   {L"AS-RobotFactory", L"Robot Factory (Assault)"}, {L"BR-Anubis", L"Anubis (Bombing Run)"}, {L"BR-Colossus", L"Colossus (Bombing Run)"},
+                   {L"BR-Serenity", L"Serenity (Bombing Run)"}, {L"DOM-Core", L"Core (Double Domination)"}, {L"DOM-SunTemple", L"Sun Temple (Double Domination)"}};
+        ut.map = ut.max = ut.partyOnly = true;  // the map says what is played
+        ut.maxes = {2, 4, 6, 8, 10, 12, 16, 20, 24, 32};
+        ut.defaultMax = 8;
+        f["ut2004"] = ut;
+
         for (const char* id : {"ut2004", "mw2", "l4d2", "r6v2"}) {
-            HostForm h;
+            HostForm h = f[id];
             h.note = ById(id)->hostHow;
             f[id] = h;
         }
@@ -1079,6 +1120,20 @@ void HostCommand(const Game& g, const HostValues& v, std::wstring* args, Env* en
         *args += L" +maxplayers " + std::to_wstring(maxPlayers);
         if (!pass.empty()) *args += L" +sv_password " + Q(pass);
         *args += L" +map " + map;
+        return;
+    }
+    if (id == "ut2004" && Val(v, "for") == L"party") {
+        std::wstring map;  // letters, digits, _ and - only
+        for (wchar_t c : Val(v, "map"))
+            if (c < 128 && (iswalnum((wint_t)c) || c == L'_' || c == L'-')) map += c;
+        const std::wstring max = std::to_wstring(std::max(2, std::min(32, _wtoi(Val(v, "max").c_str()))));
+        // The first word after "--" is the address that UT2004 opens. Not its own --host: that is for Steam, and says so in a window when there is none.
+        static const std::pair<const wchar_t*, const wchar_t*> kinds[] = {{L"CTF-", L"XGame.xCTFGame"}, {L"ONS-", L"Onslaught.ONSOnslaughtGame"},
+            {L"AS-", L"UT2k4Assault.ASGameInfo"}, {L"BR-", L"XGame.xBombingRun"}, {L"DOM-", L"XGame.xDoubleDom"}};
+        const wchar_t* kind = L"XGame.xDeathMatch";
+        for (const auto& k : kinds)
+            if (map.rfind(k.first, 0) == 0) kind = k.second;
+        *args = L"--no-steam -- " + map + L"?Game=" + kind + L"?MaxPlayers=" + max + L"?Listen";
         return;
     }
     if (id == "flatout2") env->push_back({L"FO2_STEAM", lan ? L"0" : L"1"});  // start.cpp: kept when set, else 1

@@ -35,6 +35,7 @@
 #include "gameupdate.h"
 #include "games.h"
 #include "gamesmac.h"
+#include "hosted.h"
 #include "join.h"
 #include "location.h"
 #include "mac.h"
@@ -275,6 +276,7 @@ int g_joinGrab = 0;
 int g_hostPick = -1;   // index into g_games
 bool g_hostOwn = false;  // HOST in a party: the player wants the whole form, and no party
 bool PartyCanHost(const std::string& id);
+bool PartyCanHost(const games::Game& g);
 bool HostsForParty();    // the form is for a game that goes through the party (partymain.h)
 std::wstring g_hostSearch;  // "Choose a game" search on HOST
 int g_hostScroll = 0;  // first visible game in the HOST chooser
@@ -1324,7 +1326,7 @@ std::vector<int> HostGameList() {
             (g_hostSearch.empty() || StrStrIW(g_games[i].name.c_str(), g_hostSearch.c_str()) != nullptr))
             list.push_back((int)i);
     if (partyui::InParty())  // what everybody in the party can join comes first
-        std::stable_partition(list.begin(), list.end(), [](int i) { return PartyCanHost(g_games[i].profile->id); });
+        std::stable_partition(list.begin(), list.end(), [](int i) { return PartyCanHost(g_games[i]); });
     return list;
 }
 
@@ -2621,17 +2623,20 @@ struct FieldRow {
 
 std::vector<FieldRow> HostRows() {
     const games::HostForm* f = CurrentForm();
-    if (f && HostsForParty())  // the rest speaks for itself: a LAN game, with the player's name, for who is in the party
+    const bool party = f && HostsForParty();
+    const bool rally = party && std::string(g_games[g_hostPick].profile->id) == "deathrally";
+    if (party && !rally)  // the rest speaks for itself: a LAN game, with the player's name, for who is in the party
         return {{L"Map", g_hMap, f->map, true}, {L"Game type", g_hType, f->type, true}, {L"Max players", g_hMax, f->max, true}};
     // Network first: hosting from TwoFly is LAN or Steam (never a public internet server).
     std::vector<FieldRow> rows = {
         {L"Network", g_hNet, f != nullptr, true},
         {L"Who can join (Steam)", g_hWho, f != nullptr, true},
         {f ? f->nameLabel : L"", g_hName, f && f->name, false},
-        {L"Map", g_hMap, f && f->map, true},
-        {L"Game type", g_hType, f && f->type, true},
-        {L"Max players", g_hMax, f && f->max, true},
+        {L"Map", g_hMap, f && !f->partyOnly && f->map, true},
+        {L"Game type", g_hType, f && !f->partyOnly && f->type, true},
+        {L"Max players", g_hMax, f && !f->partyOnly && f->max, true},
         {L"Password (optional)", g_hPass, f && f->pass, false}};
+    if (rally) rows.clear();  // only races, cash, weapons and tracks
     for (int i = 0; i < kExtras; ++i) {
         bool on = f && i < (int)f->extras.size();
         bool combo = on && !f->extras[i].choices.empty();
@@ -2913,8 +2918,8 @@ void PaintHost(HDC dc, const RECT& cr) {
     ry += S(2);
     if (partyui::InParty()) {
         const int py = l.panel.top + S(50);
-        const bool can = PartyCanHost(id) && games::HostSwitches(g);
-        const std::wstring t = simple ? L"Everybody in the party can join." : can ? L"Not in the party." : L"Not through the party yet: choose LAN or Steam.";
+        const bool can = PartyCanHost(g), old = !can && PartyCanHost(id);
+        const std::wstring t = simple ? L"Everybody in the party can join." : can ? L"Not in the party." : old ? L"Update this game to host it in the party." : L"Not through the party yet: choose LAN or Steam.";
         Text(dc, t, Rc(l.x, py, r, py + S(20)), g_fSmall, can ? kMuted : kAmber);
         if (can) TextLink(dc, l.x + TextWidth(dc, t, g_fSmall) + S(10), py - S(4), simple ? L"Host it without the party" : L"Host it in the party", kHostOwn);
     }
@@ -2958,9 +2963,10 @@ void HostGo(int index) {
     };
     std::wstring sec = W(p.id);
     if (f.name) v["name"] = GetText(g_hName);
-    if (f.map) v["map"] = pick(g_hMap, f.maps);
-    if (f.type) v["type"] = pick(g_hType, f.types);
-    if (f.max) {
+    const bool fields = !f.partyOnly || forParty;
+    if (fields && f.map) v["map"] = pick(g_hMap, f.maps);
+    if (fields && f.type) v["type"] = pick(g_hType, f.types);
+    if (fields && f.max) {
         int i = (int)SendMessageW(g_hMax, CB_GETCURSEL, 0, 0);
         if (i >= 0 && i < (int)f.maxes.size()) v["max"] = std::to_wstring(f.maxes[i]);
     }
@@ -2974,7 +2980,8 @@ void HostGo(int index) {
         util::IniSet(L"host.ini", sec, W(x.key).c_str(), v[x.key]);
     }
     if (forParty) {  // the LAN way, for everybody; what the whole form remembers stays as it is
-        v["net"] = L"lan", v["who"] = L"all", v["name"] = partyui::Plain(partyui::Use().name(), 24) + L"'s game";
+        v["net"] = L"lan", v["who"] = L"all", v["for"] = L"party", v["name"] = partyui::Plain(partyui::Use().name(), 24);
+        if (std::string(g_games[index].profile->id) != "deathrally") v["name"] += L"'s game";
         v.erase("pass");
     }
     for (const char* k : {"name", "map", "type", "max"})  // never the password
@@ -2984,6 +2991,10 @@ void HostGo(int index) {
     std::wstring args;
     games::Env env;
     games::HostCommand(g_games[index], v, &args, &env);
+    if (forParty && std::string(g_games[index].profile->id) == "deathrally") {
+        env.emplace_back(L"DR_LAN_LOOPBACK", L"1");
+        env.emplace_back(L"DR_LAN_PORT", L"20480");
+    }
     if (!StartGame(index, args, env, "Hosting") || !forParty) return;
     PartyHosting(index, g_lastRun);
     Go(kPartyTab);

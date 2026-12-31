@@ -183,6 +183,7 @@ struct HostForm {
     std::vector<Choice> maps, types, whos, nets;
     std::vector<int> maxes;
     int defaultMax = 0;
+    bool partyOnly = false;  // map, type and max only count for a party; else the player hosts in the game itself
     const wchar_t* nameLabel = L"Server name";
     int nameMax = 40;
     std::vector<Extra> extras;
@@ -212,7 +213,7 @@ std::wstring HostNetNote(const Game& g, const std::wstring& net, const std::wstr
 // Form values by key: name, map, type, max, pass, who, net (ids from the Choice lists) and the Extra keys.
 using HostValues = std::map<std::string, std::wstring>;
 
-// Command line and environment that start the game straight into hosting with these values.
+// Command line and environment that start the game straight into hosting with these values. "for" = "party": for the party of LAN PARTY.
 void HostCommand(const Game& g, const HostValues& v, std::wstring* args, Env* env);
 
 // Joins a LAN/internet server by address. false: the game has no way to join from the command line

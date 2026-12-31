@@ -4,6 +4,7 @@
 #include "harness.h"
 
 #include "../src/partycore.h"
+#include "../src/hosted.h"
 #include "../src/json.h"
 #include "../src/util.h"
 
@@ -837,4 +838,54 @@ CASE("party: another secret with somebody already there") {
     b.SetSecret("two");
     b.SetPeer(ia.id, ia.key, {atA});
     Check(Until([&] { return mails == 2; }, 3000), "and with the new one it does", std::to_string(mails));
+}
+
+// The route of a real game that runs on this PC already, for tools/live-games.py: TFT_LIVE_GAME (games::Profile id) and TFT_LIVE_OUT, a
+// folder. TwoFly's own question finds the server, the party shows it, and guest n gets his address in address<n>.txt. It ends with the file stop.
+T_CASE("live: a real game through the party", 2) {
+    const S id = Get("TFT_LIVE_GAME"), dir = Get("TFT_LIVE_OUT");
+    if (id.empty() || dir.empty()) return Say("     only for tools/live-games.py");
+    const hosted::Game* game = hosted::Find(id);
+    Check(game, "it is a game that goes through the party", id);
+    if (!game) return;
+    party::Hosted h;
+    h.game = id, h.version = "1.0";
+    if (id == "deathrally") Put(dir + "\\core-pid.txt", std::to_string(GetCurrentProcessId()));
+    const double began = Ms();
+    Check(Until([&] { return hosted::Ask(*game, 0, &h); }, 150000), "the hosted game answers");
+    if (!h.port) return;
+    auto line = [&] { return h.name + " | " + h.map + " | " + h.mode + " | " + std::to_string(h.players) + "/" + std::to_string(h.max) + (h.password ? " locked" : "") + " | port " + std::to_string(h.port); };
+    Say("     after " + F((Ms() - began) / 1000) + " s: " + line());
+    FakeService service;
+    Player host(&service);
+    std::vector<std::unique_ptr<Player>> guests;
+    const int count = std::max(1, atoi(Get("TFT_LIVE_GUESTS").c_str()));
+    host.core->Start("Host");
+    Check(host.Is(State::Online), "a party");
+    for (int i = 1; i <= count; ++i) {
+        guests.push_back(std::make_unique<Player>(&service));
+        guests.back()->core->Join(host.Now().code, "Guest " + std::to_string(i));
+        Check(guests.back()->Sees("Host", Route::Network), "guest " + std::to_string(i) + " is in it");
+    }
+    const S shown = host.core->Announce(h);
+    int n = 0;
+    for (auto& g : guests) {
+        Check(Until([&] { return !g->Now().games.empty(); }, 5000), "he sees the game");
+        S why;
+        const S to = OpenGame(*g, &why);
+        Check(!to.empty(), "and has an address for it", why);
+        Put(dir + "\\address" + std::to_string(++n) + ".txt", to);
+    }
+    S last = line();
+    for (const double until = Ms() + 600000; Ms() < until && !There(dir + "\\stop");) {
+        Sleep(1000);
+        if (!hosted::Ask(*game, 0, &h)) continue;
+        host.core->Announce(h);
+        if (line() != last) Say("     after " + F((Ms() - began) / 1000) + " s: " + (last = line()));
+        Put(dir + "\\answer.txt", last);
+    }
+    if (Get("TFT_REQUIRE_PLAYERS") == "1")
+        Check(h.players >= count + 1, "the host reports all guests in the match", last);
+    host.core->Withdraw(shown);
+    Check(Until([&] { return guests[0]->Now().games.empty(); }, 5000), "closed: it is out of the party");
 }

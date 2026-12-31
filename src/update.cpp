@@ -340,7 +340,12 @@ void Step(const wchar_t* name) {
 
 // The whole file is on the disk before it gets the name of the exe: a power cut must not leave an exe of zeros.
 bool WriteFresh(const std::wstring& path, const std::string& body) {
-    HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    // A reader can briefly keep the .new left by an interrupted update open, even through CleanupOld.
+    HANDLE h = INVALID_HANDLE_VALUE;
+    cloud::WaitFor([&] {
+        h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        return h != INVALID_HANDLE_VALUE || GetLastError() != ERROR_SHARING_VIOLATION;
+    }, 2000);
     if (h == INVALID_HANDLE_VALUE) return false;
     DWORD w = 0;
     const bool ok = WriteFile(h, body.data(), (DWORD)body.size(), &w, nullptr) && w == body.size() && FlushFileBuffers(h);
