@@ -48,6 +48,7 @@ struct Profile {
     // and waits: exit 0 = updated or up to date, 2 = updates off, else failed. Null: the game has no UPDATE through itself.
     const wchar_t* updateArgs = nullptr;
     bool macApp = false;  // there is a Mac app of it: on a Mac TwoFly shows only these (gamesmac::Shows)
+    bool macAppOnly = false;  // its Windows exe gets no further than a black screen in the Wine of old Mac apps (gamesmac::OldApp)
 };
 
 const std::vector<Profile>& Profiles();

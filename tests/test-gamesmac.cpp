@@ -87,6 +87,10 @@ struct Mac : Lab {
     }
     bool Started() { return There(game + "\\stub-args.txt"); }
 };
+S Four() {  // the package of Call of Duty 4
+    const S four = Swap(Swap(Swap(kManifest, "call-of-duty-2", "call-of-duty-4"), "Call of Duty 2 Online", "Call of Duty 4: Modern Warfare"), "CoD2 Online/CoD2Online.exe", "CoD4 MW Online/CoD4 MW 1.7.exe");
+    return Swap(Swap(four, "  \"settings\": { \"env\": \"TWOFLY_COD2_SETTINGS\", \"values\": { \"r_fullscreen\": \"0\", \"com_maxfps\": \"0\" } },\n", ""), "patatties/cod2-online", "patatties/call-of-duty-4-online");
+}
 S Json(const S& from, const S& to) {
     const S out = Swap(kManifest, from, to);
     if (out == kManifest) Check(false, "nothing changed in the manifest: " + from);
@@ -137,9 +141,7 @@ CASE("gamesmac: only games with a Mac app") {
     S r = p.Here("gamesmac");
     Check(p.Names(r) == both, "without its package Call of Duty 4 has its card", r);
     Check(Count(r, "^card\tCall of Duty 4 Online\twindows") == 1, "and then the Windows route", r);
-    S four = Swap(Swap(Swap(kManifest, "call-of-duty-2", "call-of-duty-4"), "Call of Duty 2 Online", "Call of Duty 4: Modern Warfare"), "CoD2 Online/CoD2Online.exe", "CoD4 MW Online/CoD4 MW 1.7.exe");
-    four = Swap(Swap(four, "  \"settings\": { \"env\": \"TWOFLY_COD2_SETTINGS\", \"values\": { \"r_fullscreen\": \"0\", \"com_maxfps\": \"0\" } },\n", ""), "patatties/cod2-online", "patatties/call-of-duty-4-online");
-    Put(p.top + "\\GamesMac\\Call of Duty 4.app\\Contents\\Resources\\twofly.json", four);
+    Put(p.top + "\\GamesMac\\Call of Duty 4.app\\Contents\\Resources\\twofly.json", Four());
     r = p.Here("gamesmac");
     Check(Count(r, "^card\tCall of Duty 4 Online\tmac$") == 1 && p.Card(r) == "card\tCall of Duty 2 Online\tmac", "with its package: both games go through GamesMac", r);
     const size_t at = r.find("card\tCall of Duty 4 Online\tmac");
@@ -350,4 +352,70 @@ CASE("gamesmac: the Mac app comes while TwoFly is open") {
     a.Close();
     Check(Count(a.Log(), "start, version") == 1 && Count(a.Log(), "route: the card of Call of Duty 2 Online starts it through GamesMac") == 1, "no GamesMac folder at the start, then the Mac app comes: the card is on the GamesMac route without a restart", a.Log());
     Check(Rx(t, "card\\|Call of Duty 2 Online\\|mac\\|"), "GAMES shows it", t);
+}
+
+// TwoFly.app from before 0.7.0 updates its TwoFly.exe and nothing else. It does not set TWOFLY_MAC_RESTART. Call of Duty 4 shows no more than a
+// black screen in the Wine of those apps; Call of Duty 2 works there.
+namespace {
+const char kNeeds[] = "Call of Duty 4 Online needs the new TwoFly.app";
+struct OldMac : Mac {
+    S four = games + "\\CoD4 MW Online", exe = four + "\\CoD4 MW 1.7.exe", app4 = top + "\\GamesMac\\Call of Duty 4.app";
+    explicit OldMac(const S& name) : Mac(name) {
+        Put(exe, StubExe());
+        Put(four + "\\CoD4 MW 1.7.dat", "fake CoD4 data");
+        Drop(top + "\\GamesMac");
+    }
+    bool Four() { return There(four + "\\stub-args.txt"); }
+    // What this button gives: "message", "windows" (the Windows exe of that game started), "mac" (a request for the helper), and all that is not one of them.
+    S Does(const Env& more, const S& press) {
+        Drop(four + "\\stub-args.txt"), Drop(game + "\\stub-args.txt"), Drop(bridge + "\\requests");
+        const bool timed = press.compare(0, 5, "host:") == 0 || press.compare(0, 5, "join:") == 0;
+        Env all = more;
+        if (timed) all["TWOFLY_TEST_PLAY"] = press;
+        App& a = Start(all);
+        if (!timed) {
+            if (press.compare(0, 6, "lobby:") == 0) a.ShotWhen(press.substr(6));
+            else a.Idle();
+            a.Press(press);
+        }
+        auto sent = [&] { return !Tree(bridge + "\\requests").empty(); };
+        Until([&] { return Four() || Started() || sent() || Has(a.Log(), kNeeds) || Has(a.Log(), "test: no "); });
+        if (Has(a.Log(), kNeeds)) Sleep(300);  // and nothing starts after it
+        const S text = a.Shot(), log = a.Log();
+        S out;
+        if (Has(log, kNeeds)) out += (Has(text, S("status|") + kNeeds) || Has(log, S("test: status ") + kNeeds)) && !Rx(text, "bar\\|") ? "message" : "message, but the window says: " + text;
+        if (Four() || Started()) out += "windows";
+        if (sent()) out += "mac";
+        a.Kill();
+        said = log;
+        return out;
+    }
+    S said;
+};
+}  // namespace
+CASE("gamesmac: an old Mac app does not start Call of Duty 4") {
+    OldMac p("a");
+    for (const S press : {"play:CoD4 MW 1.7.exe", "settings:CoD4 MW 1.7.exe", "host:CoD4 MW 1.7.exe", "join:CoD4 MW 1.7.exe@192.168.1.20:28960"})
+        Check(p.Does({}, press) == "message", press + ": the message, and nothing starts", p.said);
+    Check(Has(p.said, "macOS 27") && Has(p.said, "M1") && Has(p.said, "ownload"), "it says what to do, and what the Mac needs", p.said);
+    Put(p.dir + "\\lobbies.txt", "cod4\t\t\tname=Four lobby\tcl=1\tmax=8\n");
+    const Env online = {{"TWOFLY_TEST_LOBBIES", p.dir + "\\lobbies.txt"}, {"TWOFLY_TAB", "join"}, {"TWOFLY_JOIN_GAME", "all"}, {"TWOFLY_SOURCE", "steam"}, {"TFT_STEAM", "1"}};
+    Check(p.Does(online, "lobby:Four lobby") == "message", "JOIN of a Steam lobby: the same", p.said);
+    Check(p.Does({{"TWOFLY_MAC_OS", "15.6"}}, "play:CoD4 MW 1.7.exe") == "message", "macOS 15: the same", p.said);
+    Put(p.app4 + "\\Contents\\Resources\\twofly.json", Four());
+    p.Alive(-60);
+    Check(p.Does({}, "play:CoD4 MW 1.7.exe") == "message", "the Mac app of the game is there, but the helper has stopped (0.6.1 to 0.6.3 after an update): the same", p.said);
+}
+CASE("gamesmac: what an old Mac app can start") {
+    OldMac p("a");
+    for (const S press : {"play:CoD2Online.exe", "host:CoD2Online.exe", "join:CoD2Online.exe@192.168.1.20:28960"})
+        Check(p.Does({{"TWOFLY_MAC_OS", "15.6"}}, press) == "windows", press + ": Call of Duty 2 starts on the Windows route", p.said);
+    Put(p.app4 + "\\Contents\\Resources\\twofly.json", Four());
+    p.Alive();
+    Check(p.Does({}, "play:CoD4 MW 1.7.exe") == "mac", "Call of Duty 4 with its Mac app and the helper: through GamesMac", p.said);
+}
+CASE("gamesmac: the message is for old Mac apps only") {
+    OldMac p("a");
+    Check(p.Does({{"TWOFLY_MAC_RESTART", p.dir + "\\again"}}, "play:CoD4 MW 1.7.exe") == "windows", "a new TwoFly.app that still gets the Mac app of the game: as before", p.said);
+    Check(p.Does({{"TWOFLY_MAC", ""}}, "play:CoD4 MW 1.7.exe") == "windows", "Windows: as before", p.said);
 }

@@ -364,6 +364,8 @@ bool HelperAlive() {
     return last;
 }
 
+bool OldApp() { return mac::Enabled() && EnvW(L"TWOFLY_MAC_RESTART").empty(); }
+
 bool Usable(const Package& p, std::string* why) {
     auto no = [&](const std::string& w) {
         if (why) *why = w;

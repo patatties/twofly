@@ -383,7 +383,8 @@ a confirmation is answered by `TWOFLY_TEST_ANSWER=yes`). With `TWOFLY_MAC=1` a s
 GamesMac (macOS only, [macos/README.md](macos/README.md) "GamesMac"): `TWOFLY_GAMESMAC_DIR=<folder>` is the helper's
 bridge folder (`alive`, `requests\`, `runs\`), `TWOFLY_MAC_ARCH=arm64|x86_64` and `TWOFLY_MAC_OS=<macOS version>`
 describe the Mac; the launcher sets all three. `TWOFLY_MAC_RESTART=<file>` (from the launcher): after an update of itself TwoFly
-makes that file and ends, and the launcher starts it again. Tests: `TwoFly.exe --mod-test gamesmac` (with `TWOFLY_TESTMODE=1`,
+makes that file and ends, and the launcher starts it again. Without it the Mac app is older than 0.7.0: a game with `macAppOnly` in
+`src\games.cpp` (Call of Duty 4) that cannot go through GamesMac then does not start, and TwoFly says that the new TwoFly.app is needed. Tests: `TwoFly.exe --mod-test gamesmac` (with `TWOFLY_TESTMODE=1`,
 `TWOFLY_GAMES_DIR`, `TWOFLY_TEST_OUT`) writes the packages, the route of each card and the requests its buttons would
 send; `TWOFLY_TEST_GAMESMAC_URL=<folder or URL>` replaces the games' release downloads for `twofly-mac.json`,
 the Mac app (`macos/gamesmac.sh`) and `checksums.txt`; `TWOFLY_GAMESMAC_SHOTS=<path prefix>` (test mode) saves `<prefix>-<state>.bmp` at every step of a run.

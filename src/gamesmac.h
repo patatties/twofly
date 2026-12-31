@@ -53,6 +53,9 @@ unsigned long long Changed(const std::wstring& root);
 std::wstring BridgeDir();
 bool HelperAlive();
 
+// A TwoFly.app from before 0.7.0: it updates its TwoFly.exe and nothing else, and does not set TWOFLY_MAC_RESTART (later ones always do).
+bool OldApp();
+
 // Can this Mac run the package now? why: the reason when not (for the log).
 bool Usable(const Package& p, std::string* why);
 // The usable package that runs this exe (nullptr = the Windows route; why says why, "" = no package for it).

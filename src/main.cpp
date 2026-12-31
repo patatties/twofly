@@ -1021,6 +1021,18 @@ bool StartGame(int index, const std::wstring& args, const games::Env& env, const
     }
     std::string macWhy;  // GamesMac: this Mac runs the game on the runtime of its package
     if (const gamesmac::Package* mac = MacRoute(index, &macWhy, g.exe)) return StartMacGame(index, g, *mac, args, env, what);
+    if (g.profile && g.profile->macAppOnly && g.plain == games::Plain::No && gamesmac::OldApp()) {
+        const std::wstring needs = g.name + L" needs the new TwoFly.app",
+                           text = needs + L".\n\nDownload it where you got this one, quit TwoFly and put the new app in place of the old one.\n\n"
+                                          L"The new app needs macOS 27 and a Mac with an M1 chip or newer. If your Mac does not have that, keep the "
+                                          L"app you have: Call of Duty 2 still works in it.";
+        g_status = util::N(needs) + ": download it where you got this one";
+        std::string line = "gamesmac: not started, this TwoFly.app is older than 0.7.0" + (macWhy.empty() ? "" : " (" + macWhy + ")") + ": " + util::N(text);
+        std::replace(line.begin(), line.end(), '\n', ' ');
+        util::Log(line);
+        if (Env(L"TWOFLY_TESTMODE") != L"1") MessageBoxW(g_wnd, text.c_str(), L"TwoFly", MB_OK | MB_ICONINFORMATION);
+        return false;
+    }
     if (!macWhy.empty()) util::Log("gamesmac: " + util::N(g.name) + " takes the Windows route: " + macWhy);
     g_keptBecause.erase(Key(g_games[index].exe));
     HANDLE job = Env(L"TWOFLY_TESTMODE") == L"1" && Env(L"TWOFLY_TEST_NOJOB") == L"1" ? nullptr : CreateJobObjectW(nullptr, nullptr);

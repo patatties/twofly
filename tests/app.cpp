@@ -36,9 +36,14 @@ void Press(const std::string& what) {
     if (button == "stop") return DoAction(Hit{{}, kLocCancel, 0}, false);
     for (const auto& b : {std::make_pair("get", kDlGet), std::make_pair("pause", kDlPause), std::make_pair("cancel", kDlCancel)})
         if (button == b.first) return RefreshOffers(), DoAction(Hit{{}, b.second, OfferArg(rest)}, false);
+    if (button == "lobby") {  // JOIN with this row of the list
+        for (const auto& r : g_view)
+            if (r.name == rest) return g_selId = RowId(r), JoinSelected(), util::Log("test: status " + g_status);
+        return util::Log("test: no lobby " + rest);
+    }
     for (size_t i = 0; i < g_games.size(); ++i)
         if (StrStrIW(g_games[i].exe.c_str(), W(rest).c_str()))
-            return DoAction(Hit{{}, button == "play" ? kPlay : button == "update" ? kUpdateGame : kDeleteGame, (int)i}, false), util::Log("test: status " + g_status);
+            return DoAction(Hit{{}, button == "play" ? kPlay : button == "settings" ? kSettingsGame : button == "update" ? kUpdateGame : kDeleteGame, (int)i}, false), util::Log("test: status " + g_status);
     util::Log("test: no card for " + rest);
 }
 
