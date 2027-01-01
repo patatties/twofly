@@ -117,7 +117,8 @@ CASE("gamesmac: the route and the requests") {
     Check(join == "+connect_lobby 1234" && In(steam, "arg=+connect_lobby") && In(steam, "arg=1234"), "JOIN (Steam) request: the Windows route's arguments, one by one", scan + r);
     Check(Any(p.Request(r, "Joining"), "^arg="), "JOIN (address) request", r);
     const Block host = p.Request(r, "Hosting");
-    Check(!host.empty() && !Any(host, "^error="), "HOST request", r);
+    Check(In(host, "arg=scr_killcam") && In(host, "arg=scr_tdm_scorelimit") && In(host, "arg=mp_toujane") &&
+          !Any(host, "^error=") && !In(steam, "arg=scr_killcam"), "rules only on HOST", r);
     Check(Count(scan, "^card\t") == 3, "on Windows all three have a card", scan);
 }
 CASE("gamesmac: a Mac that cannot run it") {
@@ -147,6 +148,9 @@ CASE("gamesmac: only games with a Mac app") {
     const size_t at = r.find("card\tCall of Duty 4 Online\tmac");
     const Block play = p.Request(at == S::npos ? "" : r.substr(at), "Playing");
     Check(In(play, "package=call-of-duty-4") && In(play, "game=Games\\CoD4 MW Online\\CoD4 MW 1.7.exe") && In(play, "arg=--play"), "its PLAY request: package, game and --play, as on Windows", r);
+    const Block host = p.Request(at == S::npos ? "" : r.substr(at), "Hosting");
+    Check(In(host, "arg=scr_war_playerrespawndelay") && In(host, "arg=scr_game_allowkillcam") && In(host, "arg=+map"),
+          "the CoD4 bridge carries rules and map", r);
     Drop(p.top + "\\GamesMac\\Call of Duty 4.app");
     Drop(p.games + "\\CoD4 MW Online");
     const S gta = Swap(Swap(Swap(kManifest, "call-of-duty-2", "gta2"), "Call of Duty 2 Online", "GTA2 Online"), "CoD2 Online/CoD2Online.exe", "GTA2.exe"), at2 = p.top + "\\GamesMac\\GTA2\\twofly.json";

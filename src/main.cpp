@@ -86,6 +86,7 @@ enum Action {
     kDlGet, kDlPause, kDlCancel, kLinkEdit, kLinkRemove,
     kLocPick, kLocOpen, kLocRest, kLocCancel,
     kDeleteGame,
+    kHostRules, kRuleReset, kHardcore,
     kTabParty, kParty, kHostBack, kHostOwn, kPartyKeys  // kParty: partyui::Act(arg)
 };
 
@@ -355,7 +356,10 @@ HWND g_hName, g_hMap, g_hType, g_hMax, g_hPass, g_hWho, g_hNet, g_hSearch, g_sGa
 int g_formGame = -1;           // the game whose values are in the host form
 int g_formFresh = -1;          // FormKind of that game when the form was filled
 games::HostForm g_form;        // the form of g_formGame (per installed version)
-constexpr int kExtras = 6;
+constexpr int kExtras = 8;
+std::vector<games::HostRule> g_rules;
+bool g_editRules = false;
+std::wstring g_ruleSection;
 HWND g_hXCombo[kExtras], g_hXEdit[kExtras];  // the game-specific fields (games::Extra)
 std::vector<int> g_sGameIndex;  // SETTINGS game choice -> index into g_games (-1 = TwoFly)
 
@@ -2650,6 +2654,12 @@ std::vector<FieldRow> HostRows() {
 int RowPitch() {
     int n = 0;
     for (const auto& r : HostRows()) n += r.on;
+    if (!g_rules.empty() && n > 3) {
+        RECT cr;
+        GetClientRect(g_wnd, &cr);
+        const auto l = HostGeometry(cr);
+        return std::clamp((int)(l.panel.bottom - l.firstRow - S(88)) / n, S(30), S(40));
+    }
     if (n <= 8) return S(40);
     RECT cr;
     GetClientRect(g_wnd, &cr);
@@ -2706,6 +2716,48 @@ std::wstring GetText(HWND h) {
 // What the form depends on in the installed version: 0 = no host switches, +1 = switches, +2 = invite-only.
 int FormKind(const games::Game& g) { return (games::HostSwitches(g) ? 1 : 0) + (games::InviteOnly(g) ? 2 : 0); }
 
+// The rules page reuses the native extra controls. Neither CoD has other extras.
+void RefreshSabotageDelay() {
+    if (g_rules.size() < 3 || g_rules[2].key != "scr_sab_playerrespawndelay") return;
+    auto& delays = g_rules[2].choices;
+    const auto selected = ComboId(g_hXCombo[2], delays);
+    delays.front().label = ComboId(g_hXCombo[0], g_rules[0].choices) == L"1" ? L"Default (Off)" : L"Default (7.5 s)";
+    ComboFill(g_hXCombo[2], delays, selected);
+}
+
+void LoadHostRules() {
+    g_editRules = false;
+    g_rules.clear();
+    g_ruleSection.clear();
+    if (g_formGame < 0 || g_formGame != g_hostPick) return;
+    const std::string id = g_games[g_formGame].profile->id;
+    const auto mode = ComboId(g_hType, g_form.types);
+    g_rules = games::HostRules(id, mode);
+    g_ruleSection = W(id) + L"." + mode;
+    for (size_t i = 0; i < g_rules.size(); ++i) {
+        const auto& rule = g_rules[i];
+        ComboFill(g_hXCombo[i], rule.choices, util::IniGet(L"host.ini", g_ruleSection, W(rule.key).c_str(), L""));
+    }
+    RefreshSabotageDelay();
+}
+
+void SaveRule(size_t i, bool reset = false) {
+    const auto& rule = g_rules[i];
+    const auto key = W(rule.key);
+    if (reset) {
+        SendMessageW(g_hXCombo[i], CB_SETCURSEL, 0, 0);
+        util::IniDeleteKey(L"host.ini", g_ruleSection, key.c_str());
+    } else {
+        util::IniSet(L"host.ini", g_ruleSection, key.c_str(), ComboId(g_hXCombo[i], rule.choices));
+    }
+    if (i == 0) RefreshSabotageDelay();
+    const auto saved = util::IniGet(L"host.ini", g_ruleSection, key.c_str(), L"");
+    if (saved != (reset ? L"" : ComboId(g_hXCombo[i], rule.choices))) {
+        g_status = "Game rules not saved. You can still host this match.";
+        InvalidateRect(g_wnd, nullptr, FALSE);
+    }
+}
+
 void FillHostForm() {
     g_formGame = -1;
     const games::HostForm* f = CurrentForm();  // recomputed for the installed version
@@ -2727,6 +2779,7 @@ void FillHostForm() {
     SetWindowTextW(g_hPass, L"");
     ComboFill(g_hMap, f->maps, ini(L"map", L""));
     ComboFill(g_hType, f->types, ini(L"type", L""));
+    LoadHostRules();
     std::wstring net = ini(L"net", L"lan"), who = ini(L"who", L"all");
     // GTA2: older versions host over what was last chosen in GTA2 itself, so show that; newer ones start from it
     if (sec == L"gta2" && (!g_formFresh || ini(L"net", L"").empty())) {
@@ -2774,6 +2827,32 @@ SettingsRows SettingsLayout(const RECT& cr) {
 
 RECT PartyArea(const RECT& cr) { return Rc(S(20), Top(), cr.right - S(20), cr.bottom - S(38)); }
 
+// Shared geometry for native combos and painted labels. Up to five rows in either column.
+void RulesPanel(const HostLayout& l, HDC dc = nullptr) {
+    int top = l.panel.top, right = l.panel.right - S(22);
+    int half = (right - l.x + S(24)) / 2;
+    int pitch = std::min(S(62), (int)(l.panel.bottom - top - S(118)) / 5);
+    if (dc) {
+        Text(dc, L"Game rules", Rc(l.x, top + S(16), right - S(245), top + S(48)), g_fTitle, kText);
+        Button(dc, Rc(right - S(232), top + S(16), right - S(92), top + S(48)), L"Restore defaults", false, kRuleReset, 0, g_fBody);
+        Button(dc, Rc(right - S(80), top + S(16), right, top + S(48)), L"Done", true, kHostRules);
+        auto mode = GetText(g_hType);
+        if (ComboId(g_hType, g_form.types) == L"sd") mode += L"   /   One life per round";
+        Text(dc, mode, Rc(l.x, top + S(49), right, top + S(70)), g_fBody, kMuted);
+        for (int col : {0, 1}) {
+            int x = l.x + col * half;
+            Text(dc, col ? L"Match limits" : L"Gameplay", Rc(x, top + S(80), x + half, top + S(102)), g_fTab, kAccent);
+        }
+    }
+    int row[2]{};
+    for (size_t i = 0; i < g_rules.size(); ++i) {
+        int col = g_rules[i].matchLimit ? 1 : 0;
+        int x = l.x + col * half, y = top + S(106) + row[col]++ * pitch;
+        if (dc) Text(dc, g_rules[i].label, Rc(x, y, x + half - S(24), y + S(19)), g_fBody, kMuted);
+        else SetWindowPos(g_hXCombo[i], nullptr, x, y + S(20), half - S(24), S(300), SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    }
+}
+
 void LayoutControls() {
     RECT cr;
     GetClientRect(g_wnd, &cr);
@@ -2796,13 +2875,14 @@ void LayoutControls() {
     for (int i = 0; i < kExtras && HostsForParty(); ++i)
         for (HWND h : {g_hXCombo[i], g_hXEdit[i]}) ShowWindow(h, SW_HIDE);
     for (const auto& r : HostRows()) {
-        bool show = host && r.on;
+        bool show = host && !g_editRules && r.on;
         if (show) {
             SetWindowPos(r.h, nullptr, l.ctrlX, y, l.ctrlW, r.combo ? S(300) : S(28), SWP_NOZORDER | SWP_NOACTIVATE);
             y += pitch;
         }
         ShowWindow(r.h, show ? SW_SHOWNA : SW_HIDE);
     }
+    if (host && g_editRules && g_hostPick >= 0) RulesPanel(l);
     bool set = g_screen == kSettings;
     const int pad = S(20);
     const SettingsRows sr = SettingsLayout(cr);
@@ -2890,6 +2970,7 @@ void PaintHost(HDC dc, const RECT& cr) {
     }
     const auto& g = g_games[g_hostPick];
     int r = l.panel.right - S(22);
+    if (g_editRules) return RulesPanel(l, dc);
     Text(dc, L"Host " + g.name, Rc(l.x, l.panel.top + S(18), r, l.panel.top + S(50)), g_fTitle, kText);
     int ry = l.firstRow, pitch = RowPitch();
     for (const auto& f : HostRows()) {
@@ -2901,6 +2982,22 @@ void PaintHost(HDC dc, const RECT& cr) {
     std::string id = g.profile->id;
     std::wstring net = form ? ComboId(g_hNet, form->nets) : L"", who = form ? ComboId(g_hWho, form->whos) : L"";
     int by = l.panel.bottom - S(22) - S(54);
+    if (!g_rules.empty()) {
+        int x = l.x;
+        bool four = id == "cod4";
+        if (four) {
+            bool on = ComboId(g_hXCombo[0], g_rules[0].choices) == L"1";
+            Button(dc, Rc(x, ry, x + S(144), ry + S(32)), on ? L"Hardcore: On" : L"Hardcore: Off", on, kHardcore, 0, g_fTab);
+            x += S(156);
+        }
+        Button(dc, Rc(x, ry, x + S(144), ry + S(32)), L"Game rules...", false, kHostRules, 0, g_fTab);
+        int camera = four ? 1 : 0;
+        std::wstring summary = L"Killcam: " + GetText(g_hXCombo[camera]) + L"    /    ";
+        if (ComboId(g_hType, form->types) == L"sd") summary += L"One life per round";
+        else summary += std::wstring(g_rules[camera + 1].label) + L": " + GetText(g_hXCombo[camera + 1]);
+        Text(dc, summary, Rc(l.x, ry + S(36), r, ry + S(56)), g_fBody, kText);
+        ry += S(62);
+    }
     // Notes stay left of the HOST button; each is measured so they never overlap.
     int nr = r - S(220);
     auto note = [&](const std::wstring& t, COLORREF c) {
@@ -2979,6 +3076,8 @@ void HostGo(int index) {
         v[x.key] = x.choices.empty() ? GetText(g_hXEdit[i]) : pick(g_hXCombo[i], x.choices);
         util::IniSet(L"host.ini", sec, W(x.key).c_str(), v[x.key]);
     }
+    if (!g_rules.empty() && g_ruleSection == sec + L"." + v["type"])
+        for (size_t i = 0; i < g_rules.size(); ++i) v[g_rules[i].key] = pick(g_hXCombo[i], g_rules[i].choices);
     if (forParty) {  // the LAN way, for everybody; what the whole form remembers stays as it is
         v["net"] = L"lan", v["who"] = L"all", v["for"] = L"party", v["name"] = partyui::Plain(partyui::Use().name(), 24);
         if (std::string(g_games[index].profile->id) != "deathrally") v["name"] += L"'s game";
@@ -2991,6 +3090,10 @@ void HostGo(int index) {
     std::wstring args;
     games::Env env;
     games::HostCommand(g_games[index], v, &args, &env);
+    if ((sec == L"cod4" || sec == L"cod2") && args.empty()) {
+        g_status = "Check server name and password: no leading --, extra spaces at either end or + ; \\ \" in passwords.";
+        return;
+    }
     if (forParty && std::string(g_games[index].profile->id) == "deathrally") {
         env.emplace_back(L"DR_LAN_LOOPBACK", L"1");
         env.emplace_back(L"DR_LAN_PORT", L"20480");
@@ -4616,6 +4719,7 @@ void Paint(HDC dc, const RECT& cr) {
 // ---------------------------------------------------------------- window
 
 void Go(Screen s) {
+    g_editRules = false;
     g_screen = s;
     g_scroll = 0;
     if (s == kJoin && !g_steamProc) StartSteam();
@@ -4812,6 +4916,19 @@ void DoAction(const Hit& h, bool dbl) {
             g_hostPick = h.arg;
             LayoutControls();
             break;
+        case kHostRules:
+            if (!g_rules.empty()) g_editRules = !g_editRules;
+            LayoutControls();
+            break;
+        case kRuleReset:
+            if (g_editRules) for (size_t i = 0; i < g_rules.size(); ++i) SaveRule(i, true);
+            break;
+        case kHardcore:
+            if (!g_rules.empty() && g_rules.front().key == "scr_hardcore") {
+                SendMessageW(g_hXCombo[0], CB_SETCURSEL, !SendMessageW(g_hXCombo[0], CB_GETCURSEL, 0, 0), 0);
+                SaveRule(0);
+            }
+            break;
         case kHostGo: HostGo(h.arg); break;
         case kCheckUpdate:
             StartCheck();
@@ -4967,6 +5084,8 @@ void SaveScreenshot(const std::wstring& path, HWND dialog = nullptr) {
         std::string dump = "host|" + (g_hostPick >= 0 ? util::N(g_games[g_hostPick].name) : std::string()) + "|" + (HostsForParty() ? "party" : "own") + "\n";
         for (const auto& f : HostRows())
             if (f.on) dump += "field|" + util::N(f.label) + "\n";
+        for (size_t i = 0; i < g_rules.size(); ++i)
+            dump += "rule|" + util::N(g_rules[i].label) + "|" + util::N(GetText(g_hXCombo[i])) + "\n";
         util::WriteFile(path + L".txt", dump + "status|" + g_status + "\n");
     }
     if (g_screen == kSettings && !dialog && Env(L"TWOFLY_TESTMODE") == L"1") {  // for the tests
@@ -5118,7 +5237,10 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             if (!lp && (LOWORD(wp) == IDOK || LOWORD(wp) == IDCANCEL)) {  // Enter and Esc, by IsDialogMessage
                 if (LOWORD(wp) == IDOK && g_screen == kSplash) DoAction(Hit{{}, kAccept, 0}, false);
                 if (LOWORD(wp) == IDOK && g_screen == kJoin && GetFocus() == h) DoAction(Hit{{}, kJoinBtn, 0}, false);
-                if (LOWORD(wp) == IDCANCEL && g_screen == kHost) Go(kPartyTab);
+                if (LOWORD(wp) == IDCANCEL && g_screen == kHost) {
+                    if (g_editRules) DoAction(Hit{{}, kHostRules, 0}, false);
+                    else Go(kPartyTab);
+                }
                 else if (g_screen == kPartyTab) LOWORD(wp) == IDOK ? partyui::Enter(GetFocus()) : partyui::Escape();
                 return 0;
             }
@@ -5143,6 +5265,16 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                     SaveJoinPrefs();
                     InvalidateRect(h, nullptr, FALSE);
                 }
+                return 0;
+            }
+            if (g_editRules && HIWORD(wp) == CBN_SELCHANGE && LOWORD(wp) >= IDC_H_XCOMBO &&
+                LOWORD(wp) < IDC_H_XCOMBO + g_rules.size()) {
+                SaveRule(LOWORD(wp) - IDC_H_XCOMBO);
+                return 0;
+            }
+            if (LOWORD(wp) == IDC_H_TYPE && HIWORD(wp) == CBN_SELCHANGE) {
+                LoadHostRules();
+                InvalidateRect(h, nullptr, FALSE);
                 return 0;
             }
             if ((LOWORD(wp) == IDC_H_NET || LOWORD(wp) == IDC_H_WHO) && HIWORD(wp) == CBN_SELCHANGE) {

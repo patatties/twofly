@@ -213,8 +213,19 @@ std::wstring HostNetNote(const Game& g, const std::wstring& net, const std::wstr
 // Form values by key: name, map, type, max, pass, who, net (ids from the Choice lists) and the Extra keys.
 using HostValues = std::map<std::string, std::wstring>;
 
-// Command line and environment that start the game straight into hosting with these values. "for" = "party": for the party of LAN PARTY.
+// Shared by the form and command builder. First choice = default.
+struct HostRule {
+    std::string key;
+    const wchar_t* label;
+    std::vector<Choice> choices;
+    bool matchLimit = false;
+};
+std::vector<HostRule> HostRules(const std::string& id, const std::wstring& mode);
+
+// Command line and environment that start the game straight into hosting. "for" = "party": for LAN PARTY.
+// For CoD an empty result rejects unsafe host text; do not launch.
 void HostCommand(const Game& g, const HostValues& v, std::wstring* args, Env* env);
+
 
 // Joins a LAN/internet server by address. false: the game has no way to join from the command line
 // (TwoFly then just starts it and the player picks the game in its own LAN list).

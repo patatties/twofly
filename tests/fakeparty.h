@@ -192,6 +192,34 @@ bool Press(const std::string& button, const std::string& rest) {
     }
     if (button == "tab") return Go(what == "party" ? kPartyTab : what == "online" ? kJoin : what == "host" ? kHost : kGames), true;
     if (button == "pick") return false;
+    if (button == "hostclick") {  // party form, relative to the panel
+        RECT cr;
+        GetClientRect(g_wnd, &cr);
+        auto l = HostGeometry(cr);
+        int x = l.x + S(what == "hardcore" ? 70 : 235), y = l.firstRow + 3 * RowPitch() + S(15);
+        if (what == "reset" || what == "done") {
+            x = l.panel.right - S(what == "reset" ? 195 : 60);
+            y = l.panel.top + S(32);
+        }
+        UpdateWindow(g_wnd);
+        SendMessageW(g_wnd, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(x, y));
+        SendMessageW(g_wnd, WM_LBUTTONUP, 0, MAKELPARAM(x, y));
+        return true;
+    }
+    if (button == "hostrule") {
+        int i = atoi(what.c_str());
+        if (i >= 0 && i < kExtras && IsWindowVisible(g_hXCombo[i])) {
+            SendMessageW(g_hXCombo[i], CB_SETCURSEL, atoi(arg.c_str()), 0);
+            SendMessageW(g_wnd, WM_COMMAND, MAKEWPARAM(IDC_H_XCOMBO + i, CBN_SELCHANGE), (LPARAM)g_hXCombo[i]);
+        }
+        return true;
+    }
+    if (button == "hostescape") return SendMessageW(g_wnd, WM_COMMAND, IDCANCEL, 0), true;
+    if (button == "hostmode") {
+        SendMessageW(g_hType, CB_SETCURSEL, ComboIndex(g_form.types, W(what)), 0);
+        SendMessageW(g_wnd, WM_COMMAND, MAKEWPARAM(IDC_H_TYPE, CBN_SELCHANGE), (LPARAM)g_hType);
+        return true;
+    }
     if (button == "hostgame") {  // chooses it in the form
         g_hostPick = FindInstalled(what), LayoutControls();
         return true;

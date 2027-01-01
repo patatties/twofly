@@ -193,6 +193,8 @@ CASE("partyui: HOST shows the game to the party until it closes") {
     Until([&] { return Has(Ini(p.args), "cwd="); });  // the stand-in for its getinfo answers at once, the game itself still has to start
     const S args = Ini(p.args);
     Check(Has(args, "--lan") && Has(args, "+set sv_hostname \"Peter's game\"") && Has(args, "+map ") && !Has(args, "g_password"), "it was started as a LAN game", args);
+    Check(Has(args, "+set scr_killcam 1 ") && Has(args, "+set scr_tdm_scorelimit 300 ") && !Has(args, "scr_hardcore"),
+          "LAN PARTY uses CoD2 rules", args);
     t = a.ShotWhen("game\\|mine");
     Check(Has(t, "party|online") && Has(Row(t, "mine"), "|You host  \xC2\xB7  Toujane"), "back on LAN PARTY, with the own game on top of nothing", t);
     game.players = 5;

@@ -1028,6 +1028,63 @@ std::wstring HostNetNote(const Game& g, const std::wstring& net, const std::wstr
     return {};
 }
 
+std::vector<HostRule> HostRules(const std::string& id, const std::wstring& mode) {
+    const bool four = id == "cod4", sd = mode == L"sd";
+    if (!four && id != "cod2") return {};
+    const auto& types = BaseForms().at(id).types;
+    if (std::none_of(types.begin(), types.end(), [&](const Choice& c) { return mode == c.id; })) return {};
+    const std::string prefix = "scr_" + util::N(mode) + "_";
+    const std::vector<Choice> on{{L"1", L"On"}, {L"0", L"Off"}}, off{{L"0", L"Off"}, {L"1", L"On"}};
+    std::vector<HostRule> rules;
+    if (four) rules.push_back({"scr_hardcore", L"Hardcore", off});
+    rules.push_back({four ? "scr_game_allowkillcam" : "scr_killcam", L"Killcam", on});
+    auto numbers = [&](std::string suffix, const wchar_t* label, std::initializer_list<const wchar_t*> values) {
+        HostRule r{prefix + suffix, label, {}, true};
+        for (auto v : values) r.choices.push_back({v, *v == L'0' ? L"Off" : v});
+        rules.push_back(std::move(r));
+    };
+    if (!sd) {
+        if (four)
+            rules.push_back({prefix + "playerrespawndelay", L"Respawn delay",
+                             {{L"0", L"Off"}, {L"1", L"1 s"}, {L"3", L"3 s"}, {L"5", L"5 s"}, {L"10", L"10 s"}, {L"15", L"15 s"}}});
+        else rules.push_back({"scr_forcerespawn", L"Auto respawn", on});
+        if (four && mode == L"sab") {
+            auto& delays = rules.back().choices;
+            delays.insert(delays.begin(), {L"default", L"Default (7.5 s)"});
+        }
+    }
+    if (mode != L"dm") {
+        rules.push_back({four ? "scr_team_fftype" : "scr_friendlyfire", L"Friendly fire",
+                         {{L"0", L"Off"}, {L"1", L"On"}, {L"2", L"Reflect"}, {L"3", L"Shared"}}});
+        rules.push_back({"scr_teambalance", L"Team balance", off});
+    }
+    // Stock defaults first. CoD2 SD has a match clock AND a round clock.
+    auto limits = [&](std::initializer_list<const wchar_t*> times, std::initializer_list<const wchar_t*> scores) {
+        numbers("timelimit", four && sd ? L"Round (min)" : L"Time limit (min)", times);
+        numbers("scorelimit", sd ? L"Wins needed" : L"Score limit", scores);
+    };
+    if (four) {
+        if (mode == L"war") limits({L"10", L"0", L"5", L"20", L"30"}, {L"750", L"0", L"250", L"500", L"1000", L"1500"});
+        if (mode == L"dm") limits({L"10", L"0", L"5", L"20", L"30"}, {L"150", L"0", L"100", L"300", L"500", L"700"});
+        if (mode == L"dom") limits({L"0", L"5", L"10", L"20", L"30"}, {L"200", L"0", L"50", L"100", L"500", L"750"});
+        if (mode == L"sab") limits({L"20", L"0", L"2.5", L"5", L"10", L"30"}, {L"1", L"0", L"2", L"4", L"8", L"12"});
+        if (sd) limits({L"2.5", L"0", L"3", L"5", L"8", L"10"}, {L"4", L"0", L"1", L"8", L"12", L"24"});
+        if (mode == L"koth") limits({L"15", L"0", L"5", L"10", L"20", L"30"}, {L"250", L"0", L"100", L"500", L"750", L"1000"});
+    } else if (sd) {
+        limits({L"0", L"5", L"10", L"15", L"20", L"30"}, {L"10", L"0", L"4", L"6", L"8", L"12", L"16"});
+        numbers("roundlength", L"Round (min)", {L"4", L"1", L"2", L"3", L"5", L"6", L"8", L"10"});
+        numbers("roundlimit", L"Round limit", {L"0", L"4", L"6", L"8", L"10", L"12", L"16", L"20"});
+        numbers("bombtimer", L"Bomb timer (s)", {L"60", L"30", L"45", L"90", L"120"});
+    } else {
+        numbers("timelimit", L"Time limit (min)", {L"30", L"0", L"5", L"10", L"15", L"20", L"45", L"60"});
+        if (mode == L"tdm") numbers("scorelimit", L"Score limit", {L"300", L"0", L"50", L"100", L"200", L"500"});
+        if (mode == L"dm") numbers("scorelimit", L"Score limit", {L"50", L"0", L"10", L"25", L"75", L"100"});
+        if (mode == L"ctf") numbers("scorelimit", L"Captures", {L"5", L"0", L"1", L"3", L"7", L"10"});
+        if (mode == L"hq") numbers("scorelimit", L"Score limit", {L"600", L"0", L"100", L"300", L"500", L"1000"});
+    }
+    return rules;
+}
+
 void HostCommand(const Game& g, const HostValues& v, std::wstring* args, Env* env) {
     args->clear();
     env->clear();
@@ -1038,6 +1095,18 @@ void HostCommand(const Game& g, const HostValues& v, std::wstring* args, Env* en
     std::wstring who = Val(v, "who");
     std::wstring name = Clean(Val(v, "name")), pass = Clean(Val(v, "pass"));
     if (id == "cod4" || id == "cod2") {
+        const auto& form = BaseForms().at(id);
+        auto listed = [&](const char* key, const std::vector<Choice>& choices) {
+            for (const auto& c : choices) if (Val(v, key) == c.id) return c.id;
+            return choices.front().id;
+        };
+        const std::wstring mode = listed("type", form.types);
+        const std::wstring map = listed("map", form.maps);
+        // The launchers parse switches even inside quotes. Never silently change a password.
+        name.erase(std::remove(name.begin(), name.end(), L'+'), name.end());
+        name = Clean(name);
+        if (name.rfind(L"--", 0) == 0 || pass.rfind(L"--", 0) == 0 || pass.find(L'+') != std::wstring::npos ||
+            pass != Val(v, "pass")) return;
         if (id == "cod4") {
             // 0.5.0: --lobby-type before --play (none = LAN only, no Steam lobby)
             if (fresh)
@@ -1048,14 +1117,28 @@ void HostCommand(const Game& g, const HostValues& v, std::wstring* args, Env* en
         if (id == "cod2")  // LAN or Steam only: no fixed port, no public-internet server settings
             *args = std::wstring(L"--no-prelauncher ") + (lan ? L"--lan" : L"--steam");
         if (!name.empty()) *args += L" +set sv_hostname " + Q(name);
-        if (!Val(v, "type").empty()) *args += L" +set g_gametype " + Clean(Val(v, "type"));
-        if (!Val(v, "max").empty()) *args += L" +set sv_maxclients " + Clean(Val(v, "max"));
+        *args += L" +set g_gametype " + mode;
+        for (int n : form.maxes)
+            if (Val(v, "max") == std::to_wstring(n)) *args += L" +set sv_maxclients " + std::to_wstring(n);
         if (!pass.empty()) *args += L" +set g_password " + Q(pass);
         if (id == "cod2") {
             *args += std::wstring(L" +set steam_host ") + (lan ? L"0" : L"1");
             *args += std::wstring(L" +set steam_friendsonly ") + (!lan && who == L"friends" ? L"1" : L"0");
         }
-        *args += L" +map " + Clean(Val(v, "map"));
+        const std::wstring prefix = L"scr_" + mode + L"_";
+        for (const auto& rule : HostRules(id, mode)) {
+            std::wstring value = listed(rule.key.c_str(), rule.choices);
+            const std::wstring key = util::W(rule.key);
+            if (key == L"scr_sab_playerrespawndelay" && value == L"default")
+                value = Val(v, "scr_hardcore") == L"1" ? L"0" : L"7.5";
+            // CoD4 TimeUntilSpawn substitutes ten seconds for zero in Hardcore.
+            // -1 is nonzero but has no countdown. Never override SD's one-life rounds.
+            if (key == prefix + L"playerrespawndelay" && value == L"0" && Val(v, "scr_hardcore") == L"1") value = L"-1";
+            *args += L" +set " + key + L" " + value;
+        }
+        if (id == "cod4" && mode != L"sd")
+            *args += L" +set " + prefix + L"waverespawndelay 0 +set scr_player_forcerespawn 1";
+        *args += L" +map " + map;
         return;
     }
     if (id == "gta2") {
